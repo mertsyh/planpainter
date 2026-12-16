@@ -11,7 +11,7 @@ Order follows `TECHNICAL_REVIEW.md` §12. Fixture generator first, because every
 - [x] 0.3 Minimal Cargo workspace skeleton for spikes + synthetic plan fixture generator (rooms, door gaps, furniture, text, hatches, rotation, CropBox, UserUnit, OCG, white background rectangle) with ground-truth masks. Rendering of the generated PDFs is verified in 0.4.
 - [x] 0.4 PDFium spike: inspect boxes/rotation/UserUnit, whole-page and tiled render, path and text extraction; time and peak memory for A3/A1/A0 at 150/300/600 DPI. Includes dependency and license notes for PDFium binaries and binding. **First step:** render every testkit fixture and confirm it matches its ground truth (validates both the generator and the D-017 rotation direction).
 - [x] 0.5 Coordinate spike: typed coordinates; page ↔ raster ↔ PDF user space round-trip tests over all rotation/box fixtures.
-- [ ] 0.6 Export spike: compare multiply overlay, underlay, raster overlay with soft mask, full rasterization; re-render and diff, text extractability, file size, opaque white fills.
+- [x] 0.6 Export spike: compare multiply overlay, underlay, raster overlay with soft mask, full rasterization; re-render and diff, text extractability, file size, opaque white fills.
 - [ ] 0.7 Vision spike (Rust-native): threshold → close → label → containment; IoU, spill, door-gap leakage on fixtures and 1–2 private local plans.
 - [ ] 0.8 Define quality metrics implementation and baseline visual regression procedure.
 - [ ] 0.9 ADRs for D-017 to D-021; resolve D-010, D-012, D-013 as evidence allows. D-009 stays deferred.
@@ -89,6 +89,20 @@ For each completed task, record:
 - **Limitations:** box geometry only (no form/annotation matrices); vector path coordinates not yet compared (Codex F03); synthetic PDFs only.
 - **Follow-up:** 0.6 export spike uses `page_to_user` for overlay placement. 0.9 writes the D-017 ADR, including the invalid-page policy.
 - **Decisions affected:** evidence for D-017; none changed.
+
+### 0.6 — Export spike (2026-12-16)
+- **Changed:** `spikes/pdfium-render/src/export.rs` (`export` command) and `EXPORT_RESULTS.md`. The command compares 4 methods plus a no-isolation ablation on 4 inputs, including a new "dirty graphics state" input, re-rendered with PDFium at 150 and 300 dpi.
+- **Dependencies:** none new (uses lopdf `IncrementalDocument` and `spike-coordinates`).
+- **Tests:** `cargo clippy -p spike-pdfium-render --all-targets -D warnings` OK. Every output re-parses and keeps its geometry.
+- **Findings:**
+  1. **Multiply overlay** written as `[q] + original + [Q] + paint` is correct on all inputs: ≥ 99.98% of room pixels have the right colour, there is no spill, all text remains extractable, the original bytes are a prefix of the output, and the file grows by about 700 B.
+  2. Without the q/Q isolation, only 21% of the paint is correct on the dirty-state input.
+  3. **Underlay** fails on opaque white fills: 0.4% correct.
+  4. **Raster overlay** is exact on the analysis grid but about 10× larger.
+  5. **Full raster** loses all text and blurs lines.
+- **Limitations:** PDFium is the only viewer checked; no signed, encrypted or annotated inputs; no PDF validator.
+- **Follow-up:** check D-018 in other viewers (Acrobat, pdf.js, Preview) before accepting it; signed-PDF policy; 0.7 vision spike.
+- **Decisions affected:** evidence for D-018 (the Multiply overlay default is supported); none changed.
 
 ## Rules
 
