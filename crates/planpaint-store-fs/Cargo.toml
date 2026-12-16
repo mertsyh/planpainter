@@ -1,0 +1,17 @@
+[package]
+name = "planpaint-store-fs"
+description = "Directory project format: layout, versioned DTOs, atomic writes (ADR 0003)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+planpaint-domain = { path = "../planpaint-domain" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"

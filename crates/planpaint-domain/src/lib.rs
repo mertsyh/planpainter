@@ -9,7 +9,9 @@
 //! with the PDF adapter (`planpaint-pdf-pdfium`, task 1.3).
 
 pub mod geometry;
+pub mod project;
 pub mod space;
 
 pub use geometry::{GeometryError, PageGeometry, RasterGrid, Rotation, UserRect, Window};
+pub use project::{Project, Sha256, SourceDocument};
 pub use space::{Affine, Page, PdfUser, Point, Raster, Tile};

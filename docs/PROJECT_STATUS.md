@@ -1,13 +1,13 @@
 # Project Status
 
 **Current stage:** Phase 1 — project and PDF foundation  
-**Current phase:** Phase 1 (1.1–1.3 and 1.10 done)  
-**Implementation status:** Production workspace skeleton exists (ADR 0005 crates, xtask dependency check, Windows CI); typed geometry in `planpaint-domain`; PDFium adapter with a single worker thread (`planpaint-pdf-pdfium`). Dev-only fixture generator (`crates/planpaint-testkit`) and three throwaway spikes (`spikes/pdfium-render`, `spikes/coordinates`, `spikes/vision`) exist.
+**Current phase:** Phase 1 (1.1–1.4 and 1.10 done)  
+**Implementation status:** Production workspace skeleton exists (ADR 0005 crates, xtask dependency check, Windows CI); typed geometry in `planpaint-domain`; PDFium adapter with a single worker thread (`planpaint-pdf-pdfium`); project format v1 (`planpaint-store-fs`). Dev-only fixture generator (`crates/planpaint-testkit`) and three throwaway spikes (`spikes/pdfium-render`, `spikes/coordinates`, `spikes/vision`) exist.
 
 ## Current focus
 
 1. Maintainer review of ADRs 0001–0005 (`docs/adr/`) and of `docs/PHASE0_REPORT.md`.
-2. Phase 1 task 1.4 — versioned project schema and project creation/opening (ADR 0003).
+2. Phase 1 task 1.5 — page rendering with render profile and cache.
 3. Task 1.10 done: light CAD ink likely breaks the 50% threshold on real plans (`spikes/pdfium-render/LAYERS_RESULTS.md`); labelled truth for one real plan is the next evidence gap.
 
 ## Latest handoff
@@ -19,7 +19,7 @@
 - How to run the spike: download PDFium `chromium/8179` (see RESULTS.md, verify SHA-256) to `%LOCALAPPDATA%\planpaint-dev\pdfium\chromium-8179\` or set `PLANPAINT_PDFIUM_DLL`; then `cargo build -p spike-pdfium-render --release` and run `target/release/spike-pdfium-render <fixtures|tiles|extract|bench>`. The spike needs Rust ≥ 1.88 (lopdf → weezl).
 - Known issues: PDFium ignores `/UserUnit` (engine must read it); tiled ≠ whole-page output by rare 1 px edge flips (tile grid belongs in the render profile); A0 at 600 dpi requires tiling; hidden OCG content is still extracted. Spike evidence is synthetic only — real-plan check (CX-01) still open.
 - Independent review: `docs/CODEX_PDFIUM_REVIEW.md` (CX-01..CX-12) was the input plan; the Codex review of the 0.4 results is integrated.
-- Next recommended task: 1.4 — project schema. Summary of Phase 0: `docs/PHASE0_REPORT.md`. Private test PDFs live in `testpdfs/` (git-ignored); currently a section (`kesit.pdf`) and a roof-terrace floor plan plotted from AutoCAD (`ezgi-cati.pdf`).
+- Next recommended task: 1.5 — render profile and cache. Summary of Phase 0: `docs/PHASE0_REPORT.md`. Private test PDFs live in `testpdfs/` (git-ignored); currently a section (`kesit.pdf`) and a roof-terrace floor plan plotted from AutoCAD (`ezgi-cati.pdf`).
 - Review workflow: Claude runs Codex CLI itself in read-only mode for risky tasks and phase ends; short Critical/High-only reviews saved under `docs/`.
 - Independent review of results: `docs/CODEX_0.4_RESULTS_REVIEW.md` (F01–F10); corrections summarised at the top of RESULTS.md; benchmark mode bug (F02) fixed.
 - Decisions requiring maintainer input: review of ADRs 0001–0005; D-013 stays PROPOSED (needs F01 binding fix, path-coordinate checks, real floor plan); D-017 to D-021, D-024, D-026 direction-approved and awaiting remaining Phase 0 evidence.

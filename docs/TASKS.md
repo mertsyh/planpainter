@@ -24,7 +24,7 @@ Order follows ROADMAP Phase 1 and `docs/PHASE0_REPORT.md` §4.
 - [x] 1.1 Production workspace skeleton (ADR 0005): `planpaint-domain`, `planpaint-raster`, `planpaint-application`, `planpaint-pdf-pdfium`, `apps/planpaint-cli`; `xtask` allowed-dependency check; CI (Windows x64), `cargo-deny` licenses and advisories.
 - [x] 1.2 Typed geometry and `PageGeometry` in domain (from `spikes/coordinates`), with its tests.
 - [x] 1.3 PDFium adapter: worker thread, bitmap safety (Codex F06), F01 resolution, lopdf metadata reader with cross-check, invalid-page errors.
-- [ ] 1.4 Versioned project schema and project creation/opening (ADR 0003 skeleton).
+- [x] 1.4 Versioned project schema and project creation/opening (ADR 0003 skeleton).
 - [ ] 1.5 Page rendering with render profile and cache; tiled path under a memory budget.
 - [ ] 1.6 PNG export.
 - [ ] 1.7 CLI: create, import, inspect, render, export.
@@ -206,6 +206,22 @@ For each completed task, record:
   1. **f32 matrix scale could misalign huge grids by about 21 px.** Fixed: renders are rejected when the worst displacement exceeds 1/32 px, with a regression test. A0 at 600 dpi stays below 0.01 px.
   2. **A second PDFium owner could destroy the library.** Fixed structurally: `xtask check-deps` now forbids `pdfium-render` in every engine crate except `planpaint-pdf-pdfium`.
   3. **Unbounded lopdf memory on hostile PDFs.** Mitigated only: a 512 MiB input limit. A decompression budget is not possible with lopdf; subprocess isolation is recorded as an open risk in ADR 0004.
+
+### 1.4 — Project schema v1 and create/open (2026-12-16)
+- **Changed:**
+  - `planpaint-domain::project`: `Project`, `SourceDocument`, `Sha256`.
+  - New crate `planpaint-store-fs`, the directory format per ADR 0003: `project.json`, `source/original.pdf` (managed copy, SHA-256), `history.jsonl` (empty), and `assets/`, `cache/`, `exports/`.
+    - Writes are atomic (temp file, fsync, rename), and `project.json` is written last.
+    - `create` refuses a non-empty directory.
+    - `open` verifies the source hash and length.
+    - DTOs reject unknown fields. A newer `schema_version` gives `UnsupportedVersion`, and only namespaced `extensions` are allowed.
+    - `source.path` is fixed, which prevents path traversal.
+  - New dependency `sha2` (MIT/Apache).
+- **Deferred:** the single-writer lock and `expected_revision` checks (D-024); preserving extensions on rewrite (nothing rewrites the manifest yet); history and analysis assets (Phase 2/3); page count in the manifest (set by the import use case in 1.7).
+- **Tests:**
+  - store-fs: 5 tests — round trip after moving the directory; the SHA-256 "abc" vector; a non-empty directory; 10 rejection cases (tampered source, future and zero version, format, unknown fields, traversal, bad hash, bare extension key, truncated JSON); namespaced extensions.
+  - domain: hex round trip.
+  - clippy, check-deps and deny are clean.
 
 ## Rules
 
