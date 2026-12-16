@@ -53,6 +53,8 @@ pub struct StoredAnalysis {
     pub page: usize,
     /// SHA-256 of [`AnalysisIdentity::canonical_bytes`].
     pub identity: Sha256,
+    /// Render resolution, from the identity.
+    pub dpi: f64,
     pub algorithm: String,
     pub parameters: String,
     /// Barriers with provenance, as saved.
@@ -68,6 +70,8 @@ pub struct AnalysisSummary {
     pub page: usize,
     pub identity: Sha256,
     pub source: Sha256,
+    /// Render resolution, from the identity.
+    pub dpi: f64,
     pub algorithm: String,
     pub parameters: String,
     pub barriers: Vec<Barrier>,
@@ -531,6 +535,7 @@ fn summary(r: Record) -> AnalysisSummary {
         page: r.facts.render.page as usize, // checked in read_record
         identity: r.identity,
         source: r.facts.render.source,
+        dpi: r.facts.render.dpi,
         algorithm: r.facts.algorithm,
         parameters: r.facts.parameters,
         barriers: r.barriers,
@@ -673,6 +678,7 @@ pub fn load_analysis(dir: &Path, revision: u64) -> Result<StoredAnalysis> {
         revision: s.revision,
         page: s.page,
         identity: s.identity,
+        dpi: s.dpi,
         algorithm: s.algorithm,
         parameters: s.parameters,
         barriers: s.barriers,

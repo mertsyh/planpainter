@@ -54,7 +54,7 @@ Split into stages; each stage ends green (tests, clippy, check-deps, deny) and w
 
 **2E — Interfaces and evaluation**
 - [x] 2.9 Region preview and annotated overview images.
-- [ ] 2.10 CLI `analyze` and `regions` commands (`--json`).
+- [x] 2.10 CLI `analyze` and `regions` commands (`--json`).
 - [ ] 2.11 Visual regression set, including one real plan with labelled truth (maintainer-provided room outlines).
 - [ ] 2.12 Thin MCP slice: open project, inspect page, list regions (D-025).
 
@@ -612,6 +612,41 @@ Codex reported 5 High findings for stage 2D, none Critical (`docs/CODEX_2D_REVIE
 - The L-shape test asserts that the anchor lies inside the L.
 - Fixture and real-plan overviews are written via `export_png`, and copied out when `PLANPAINT_PREVIEW_OUT` is set. They were checked visually: apartment rooms are tinted and numbered, BATH hatch is grey, and the basic-two-rooms proposal crosses the opening. The roof-terrace overview is legible at 1600 px.
 - Workspace with PDFium: 192 passed. fmt, clippy, check-deps and deny are clean.
+
+### 2.10 CLI `analyze` and `regions` (2026-12-16)
+- **Facade:** `Engine::analyze`, `Engine::regions` and `Engine::region_preview`. The facade now depends on `planpaint-vision`, which ADR 0005 allows.
+- **`analyze`:**
+  - Renders the page (whole layout, cached) at a whole-number dpi, draws the given barriers, segments and stores the analysis.
+  - An identical analysis keeps its revision.
+  - Assesses the regions with the page's words and writes `exports/analysis-<rev>-overview.png`.
+- **`regions`:** loads a stored analysis (the latest by default) and assesses it again. Its report equals the `analyze` report apart from the overview path; tested on fixtures and both real plans.
+- **Report** (`AnalysisReport`):
+  - Header: revision, page, dpi, canvas, algorithm, parameters, assessment version and profile, barriers.
+  - Per region: state, parent, area, bbox and anchor in page points, inscribed radius, bbox fill, descendants, words, proposal count.
+  - Per proposal: a `barrier` line, width, the two side areas, `open`.
+  - Coordinates are rounded to 0.01 pt.
+- **Approving a proposal:** copy its `barrier` into `analyze --barrier X0,Y0,X1,Y1`, which is repeatable. The text output prints each proposal in that form.
+- **CLI:**
+  - `analyze <dir> [--page] [--dpi] [--barrier]... [--budget-mib]`.
+  - `regions <dir> [--revision] [--preview ID] [--budget-mib]`.
+  - Every command takes `--json`. Usage errors exit with 2, other errors with 1.
+  - `--preview` writes `exports/analysis-<rev>-region-<id>.png`.
+  - `AnalysisSummary` and `StoredAnalysis` now expose `dpi`.
+- **Tests** (`apps/planpaint-cli/tests/analyze.rs`), on basic-two-rooms:
+  - Usage errors.
+  - `regions` before any analysis is an input error.
+  - The first analysis gives one merged region holding LEFT and RIGHT, plus one proposal in the opening.
+  - Re-running keeps the revision.
+  - Approving the proposal gives revision 2 with two candidates, one word each, and no proposals.
+  - `regions` equals `analyze` for both revisions.
+  - Region preview works; an unknown id or revision is an error.
+  - A mutation that ignores barriers fails the test.
+- **Real plans (release):**
+  - Roof terrace: 0.64 s for analyze, 0.48 s for regions, 31 KB of JSON.
+  - Section: 2.63 s for analyze, 1.35 s for regions, 247 KB of JSON.
+  - States and proposals are unchanged from 2.8.
+  - The section's JSON is large for an agent context. The MCP slice (2.12) should page or filter it, for example by omitting fragments.
+- Workspace with PDFium: 194 passed. fmt, clippy, check-deps and deny are clean.
 
 ## Rules
 
