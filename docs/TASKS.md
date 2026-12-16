@@ -95,10 +95,10 @@ For each completed task, record:
 - **Dependencies:** none new (uses lopdf `IncrementalDocument` and `spike-coordinates`).
 - **Tests:** `cargo clippy -p spike-pdfium-render --all-targets -D warnings` OK. Every output re-parses and keeps its geometry.
 - **Findings:**
-  1. **Multiply overlay** written as `[q] + original + [Q] + paint` is correct on all inputs: ≥ 99.98% of room pixels have the right colour, there is no spill, all text remains extractable, the original bytes are a prefix of the output, and the file grows by about 700 B.
+  1. **Multiply overlay** written as `[q] + original + [Q] + paint` is correct on all inputs: 99.98% of room interiors and 99.91% of all room pixels have the right colour, with a ≤ 1 px PDFium edge band and doorway bleed. There is no spill outside rooms, all text remains extractable, the original bytes are a prefix of the output, and the file grows by about 700 B. Codex review (`docs/CODEX_0.6_REVIEW.md`, 3 High) corrected the metrics and added a soft-mask control.
   2. Without the q/Q isolation, only 21% of the paint is correct on the dirty-state input.
   3. **Underlay** fails on opaque white fills: 0.4% correct.
-  4. **Raster overlay** is exact on the analysis grid but about 10× larger.
+  4. **Raster overlay** is within 1/255 of the intended colour on the analysis grid, and its soft mask is verified; it is about 9× larger.
   5. **Full raster** loses all text and blurs lines.
 - **Limitations:** PDFium is the only viewer checked; no signed, encrypted or annotated inputs; no PDF validator.
 - **Follow-up:** check D-018 in other viewers (Acrobat, pdf.js, Preview) before accepting it; signed-PDF policy; 0.7 vision spike.

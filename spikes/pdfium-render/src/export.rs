@@ -28,11 +28,12 @@ const COLOURS: [[f64; 3]; 5] = [
 const PAINT_DPI: u32 = 150;
 /// `multiply-overlay-nowrap` is an ablation: the overlay without q/Q isolation of the
 /// original content (the fixture content leaves its own `cm` on the stack).
-const METHODS: [&str; 5] = [
+const METHODS: [&str; 6] = [
     "multiply-overlay",
     "multiply-overlay-nowrap",
     "underlay",
     "raster-overlay",
+    "raster-overlay-nomask",
     "full-raster",
 ];
 
@@ -74,7 +75,10 @@ fn room_fills(scene: &Scene) -> String {
 /// RGB image (and alpha) of the paint on the grid at `dpi`, from region labels.
 fn paint_image(labels: &LabelMap) -> (Vec<u8>, Vec<u8>) {
     let n = (labels.width * labels.height) as usize;
-    let (mut rgb, mut alpha) = (vec![255u8; n * 3], vec![0u8; n]);
+    // Under transparent pixels the image is a conspicuous dark magenta, not white:
+    // white is neutral under Multiply and would hide a missing or broken soft mask.
+    let mut rgb: Vec<u8> = [200u8, 0, 200].repeat(n);
+    let mut alpha = vec![0u8; n];
     for (i, &l) in labels.data.iter().enumerate() {
         if let Some(c) = room_colour(l) {
             for k in 0..3 {
@@ -200,12 +204,13 @@ fn export(
             )?;
             [vec![paint], original].concat()
         }
-        "raster-overlay" => {
+        "raster-overlay" | "raster-overlay-nomask" => {
             let labels = rasterize(scene, PAINT_DPI)?;
             let (rgb, alpha) = paint_image(&labels);
             let mask = image_xobject(labels.width, labels.height, "DeviceGray", alpha, None)?;
             let mask = inc.new_document.add_object(mask);
-            let img = image_xobject(labels.width, labels.height, "DeviceRGB", rgb, Some(mask))?;
+            let smask = (method == "raster-overlay").then_some(mask);
+            let img = image_xobject(labels.width, labels.height, "DeviceRGB", rgb, smask)?;
             let img = inc.new_document.add_object(img);
             inc.add_xobject(page_id, "PPimg", img).map_err(e)?;
             let open = stream(&mut inc, "q\n".into())?;
@@ -282,15 +287,25 @@ fn core(labels: &LabelMap, r: u32) -> Vec<bool> {
 
 #[derive(serde::Serialize)]
 struct Metrics {
-    /// Room-core pixels whose colour is within 6/255 of original × paint.
+    /// Room-core pixels (away from label changes) within 6/255 of original × paint.
     paint_ok: f64,
     paint_mean_abs: f64,
-    /// Non-room core pixels changed by more than 6/255 (spill).
+    /// Largest channel error on room-core pixels, and core pixels not exactly equal.
+    core_max_err: u8,
+    core_inexact: usize,
+    /// All room pixels, including the boundary band, within 6/255.
+    room_all_ok: f64,
+    /// Room pixels in the boundary band (not core) outside 6/255.
+    room_edge_bad: usize,
+    /// Non-room core pixels changed by more than 6/255.
     spill: f64,
+    /// Non-room, non-doorway pixels in the boundary band changed by more than 6/255.
+    edge_spill_px: usize,
+    /// Doorway (ignore-label) pixels changed by more than 6/255.
+    doorway_changed_px: usize,
     /// Mean darkness of wall-core pixels, output / original.
     wall_darkness: f64,
-    /// Of the room-core pixels that are ink (lines, text, furniture) in the original,
-    /// the share still at least as dark as the original × paint (+12/255).
+    /// Room-core ink pixels still at least as dark as original × paint (+12/255).
     ink_kept: f64,
     labels_found: usize,
 }
@@ -306,33 +321,44 @@ fn measure(
     let (mut ok, mut n_room, mut abs, mut spill, mut n_out) =
         (0usize, 0usize, 0f64, 0usize, 0usize);
     let (mut dark_o, mut dark_n, mut ink, mut ink_ok) = (0f64, 0f64, 0usize, 0usize);
+    let (mut max_err, mut inexact, mut all_ok, mut all_room, mut edge_bad) =
+        (0u8, 0usize, 0usize, 0usize, 0usize);
+    let (mut edge_spill, mut door) = (0usize, 0usize);
     for (i, &l) in labels.data.iter().enumerate() {
-        if !core[i] {
-            continue;
-        }
         let o = &orig[i * 3..i * 3 + 3];
         let n = &out[i * 3..i * 3 + 3];
+        let changed = o.iter().zip(n).any(|(a, b)| a.abs_diff(*b) > 6);
         if let Some(c) = room_colour(l) {
-            n_room += 1;
-            let mut worst = 0u8;
-            let mut ink_px = false;
-            for k in 0..3 {
-                let expected = (f64::from(o[k]) * c[k]).round();
-                let d = (f64::from(n[k]) - expected).abs();
-                abs += d;
-                worst = worst.max(d as u8);
-                ink_px |= o[k] < 200;
-                if ink_px && k == 2 {
-                    ink += 1;
-                    let exp_sum: f64 = (0..3).map(|j| (f64::from(o[j]) * c[j]).round()).sum();
-                    let got: f64 = n.iter().map(|&v| f64::from(v)).sum();
-                    ink_ok += usize::from(got <= exp_sum + 36.0);
-                }
+            let exp: Vec<f64> = (0..3).map(|k| (f64::from(o[k]) * c[k]).round()).collect();
+            let worst = (0..3)
+                .map(|k| (f64::from(n[k]) - exp[k]).abs() as u8)
+                .max()
+                .unwrap_or(0);
+            all_room += 1;
+            all_ok += usize::from(worst <= 6);
+            if !core[i] {
+                edge_bad += usize::from(worst > 6);
+                continue;
             }
+            n_room += 1;
+            abs += (0..3)
+                .map(|k| (f64::from(n[k]) - exp[k]).abs())
+                .sum::<f64>();
+            max_err = max_err.max(worst);
+            inexact += usize::from(worst > 0);
             ok += usize::from(worst <= 6);
+            if o.iter().any(|&v| v < 200) {
+                ink += 1;
+                let got: f64 = n.iter().map(|&v| f64::from(v)).sum();
+                ink_ok += usize::from(got <= exp.iter().sum::<f64>() + 36.0);
+            }
+        } else if l == u16::MAX {
+            door += usize::from(changed);
+        } else if !core[i] {
+            edge_spill += usize::from(changed);
         } else {
             n_out += 1;
-            spill += usize::from(o.iter().zip(n).any(|(a, b)| a.abs_diff(*b) > 6));
+            spill += usize::from(changed);
             if l == planpaint_testkit::raster::LABEL_WALL {
                 dark_o += o.iter().map(|&v| 255.0 - f64::from(v)).sum::<f64>();
                 dark_n += n.iter().map(|&v| 255.0 - f64::from(v)).sum::<f64>();
@@ -342,7 +368,13 @@ fn measure(
     Metrics {
         paint_ok: ok as f64 / n_room.max(1) as f64,
         paint_mean_abs: abs / (3 * n_room.max(1)) as f64,
+        core_max_err: max_err,
+        core_inexact: inexact,
+        room_all_ok: all_ok as f64 / all_room.max(1) as f64,
+        room_edge_bad: edge_bad,
         spill: spill as f64 / n_out.max(1) as f64,
+        edge_spill_px: edge_spill,
+        doorway_changed_px: door,
         wall_darkness: if dark_o > 0.0 { dark_n / dark_o } else { 0.0 },
         ink_kept: ink_ok as f64 / ink.max(1) as f64,
         labels_found: scene
@@ -358,14 +390,18 @@ pub fn run() -> Result<(), E> {
     let dir = out_dir()?.join("export");
     let mut rows = Vec::new();
     println!(
-        "{:<20} {:<17} {:>3} {:>9} {:>7} {:>7} {:>7} {:>7} {:>6} {:>9} {:>6}",
+        "{:<21} {:<21} {:>3} {:>8} {:>4} {:>7} {:>8} {:>6} {:>6} {:>5} {:>6} {:>5} {:>4} {:>6} {:>5}",
         "fixture",
         "method",
         "dpi",
-        "paint_ok",
-        "|err|",
+        "core_ok",
+        "max",
+        "inexact",
+        "all_ok",
+        "edgeX",
         "spill",
-        "walls",
+        "eSpl",
+        "door",
         "ink",
         "text",
         "bytes",
@@ -419,11 +455,15 @@ pub fn run() -> Result<(), E> {
                 let c = core(&truth, (dpi / 75).max(1));
                 let m = measure(&o_rgb, &n_rgb, &truth, &c, &text, &spec.scene);
                 println!(
-                    "{name:<20} {method:<17} {dpi:>3} {:>9.4} {:>7.2} {:>7.4} {:>7.3} {:>7.4} {:>3}/{} {:>9} {:>6}",
+                    "{name:<21} {method:<21} {dpi:>3} {:>8.4} {:>4} {:>7} {:>8.4} {:>6} {:>6.4} {:>5} {:>6} {:>5.3} {:>2}/{} {:>6} {:>5}",
                     m.paint_ok,
-                    m.paint_mean_abs,
+                    m.core_max_err,
+                    m.core_inexact,
+                    m.room_all_ok,
+                    m.room_edge_bad,
                     m.spill,
-                    m.wall_darkness,
+                    m.edge_spill_px,
+                    m.doorway_changed_px,
                     m.ink_kept,
                     m.labels_found,
                     spec.scene.texts.len(),
