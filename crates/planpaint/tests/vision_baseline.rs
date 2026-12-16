@@ -33,16 +33,25 @@ fn segmenter_matches_its_baseline_on_fixtures() {
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
     let bless = std::env::var_os("PLANPAINT_BLESS").is_some();
-    // Spike 0.7 settings.
-    let profile_v = Profile {
+    // Spike 0.7 settings for the black fixtures; the default profile for the
+    // light-ink fixtures of task 2.2.
+    let spike = Profile {
         ink_threshold: 128,
         close_radius_cpt: 0,
         min_area_pt2: 100,
     };
-    let params = profile_v.params(f64::from(DPI)).unwrap();
+    let cases = [
+        ("basic-two-rooms", spike),
+        ("apartment", spike),
+        ("apartment-combined", spike),
+        ("apartment-grey-hairlines", Profile::DEFAULT),
+        ("apartment-coloured-pens", Profile::DEFAULT),
+    ];
 
     let mut reports = BTreeMap::new();
-    for name in ["basic-two-rooms", "apartment", "apartment-combined"] {
+    let mut images = BTreeMap::new();
+    for (name, profile_v) in cases {
+        let params = profile_v.params(f64::from(DPI)).unwrap();
         let spec = planpaint_testkit::catalog()
             .into_iter()
             .find(|s| s.name == name)
@@ -98,6 +107,7 @@ fn segmenter_matches_its_baseline_on_fixtures() {
             report.boundary.f_score
         );
         reports.insert(name, report);
+        images.insert(name, (image, truth));
     }
 
     // Known failures, asserted so the baseline cannot silently mean something else.
@@ -117,5 +127,29 @@ fn segmenter_matches_its_baseline_on_fixtures() {
     let clean = apt.rooms.iter().filter(|r| r.iou >= 0.95).count();
     assert!(clean >= 3, "solid-wall rooms are found cleanly: {clean}");
     assert!(apt.rooms.iter().all(|r| r.label >= LABEL_FIRST_ROOM));
+
+    // Light ink (task 1.10 failure). Negative control: the spike threshold loses
+    // the rooms; the default profile recovers them to the black-ink level.
+    for name in ["apartment-grey-hairlines", "apartment-coloured-pens"] {
+        let (image, truth) = &images[name];
+        let seg = segment(image, spike.params(f64::from(DPI)).unwrap()).unwrap();
+        let (w, h) = (truth.width, truth.height);
+        let bad = metrics::regions(&truth.data, &seg.room_labels(), w, h).unwrap();
+        assert!(
+            bad.mean_iou.unwrap_or(0.0) < 0.2,
+            "{name}: threshold 128 should fail on light ink: {:?}",
+            bad.mean_iou
+        );
+        let good = &reports[name].regions;
+        let black = apt.mean_iou.unwrap();
+        assert!(
+            (good.mean_iou.unwrap() - black).abs() < 0.02,
+            "{name}: default profile {:?} vs black {black}",
+            good.mean_iou
+        );
+        // Known failure: outlined walls are hollow, so their interiors are found
+        // as extra enclosed regions and spill onto wall pixels.
+        assert!(good.detected_rooms > apt.detected_rooms && good.spill_px > 0);
+    }
     std::fs::remove_dir_all(&work).unwrap();
 }

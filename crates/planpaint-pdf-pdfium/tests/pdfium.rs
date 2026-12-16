@@ -50,6 +50,23 @@ fn mixed_document() -> Vec<u8> {
     output
 }
 
+/// Probe both edges of the upper wall and its interior. Thin strokes can
+/// cover adjacent pixels differently depending on rasterization and DPI.
+fn check_wall(image: &planpaint_raster::Gray8, scale: u32, outlined: bool, name: &str) {
+    let x = 30 * scale;
+    let centre = image.get(x, 10 * scale);
+
+    if outlined {
+        assert_eq!(centre, Some(255), "{name}: unfilled wall interior");
+        for edge in [5 * scale, 15 * scale] {
+            let visible = (edge - 1..=edge + 1).any(|y| image.get(x, y).is_some_and(|v| v < 255));
+            assert!(visible, "{name}: missing outline near row {edge}");
+        }
+    } else {
+        assert_eq!(centre, Some(0), "{name}: black wall interior");
+    }
+}
+
 #[test]
 fn native_worker_lifecycle_geometry_and_rendering() {
     if std::env::var_os("PLANPAINT_PDFIUM_DLL").is_none() {
@@ -73,6 +90,7 @@ fn native_worker_lifecycle_geometry_and_rendering() {
 
     for fixture in catalog() {
         let setup = &fixture.scene.page;
+        let outlined = !setup.wall_pens.is_empty();
         let id = worker.open(pdf::write_pdf(&fixture.scene)).unwrap();
 
         assert_eq!(worker.page_count(id).unwrap(), 1);
@@ -101,7 +119,7 @@ fn native_worker_lifecycle_geometry_and_rendering() {
         // Global (95,97) is paper, (120,105) is a wall,
         // and (120,117) is inside a room.
         assert_eq!(image.get(5, 2), Some(255), "{}", fixture.name);
-        assert_eq!(image.get(30, 10), Some(0), "{}", fixture.name);
+        check_wall(&image, 1, outlined, fixture.name);
         assert_eq!(image.get(30, 22), Some(255), "{}", fixture.name);
 
         assert_eq!(worker.render_window(id, 0, 72.0, win).unwrap(), image);
@@ -115,7 +133,7 @@ fn native_worker_lifecycle_geometry_and_rendering() {
 
         let image_144 = worker.render_window(id, 0, 144.0, doubled).unwrap();
 
-        assert_eq!(image_144.get(60, 20), Some(0));
+        check_wall(&image_144, 2, outlined, fixture.name);
         assert_eq!(image_144.get(60, 44), Some(255));
 
         assert_eq!(worker.inspect(id, 1), Err(Error::PageOutOfRange(1)));

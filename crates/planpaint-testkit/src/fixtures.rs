@@ -1,11 +1,10 @@
 //! Catalog of synthetic plan fixtures.
 //!
-//! Each fixture is a scene in canonical page space. Page variants (rotation, CropBox,
-//! UserUnit, white background, optional-content layers) reuse the same drawing, so
-//! they share identical ground truth and differ only in how the PDF is written.
+//! Page transforms and pen variants reuse the same canonical drawing and
+//! ground-truth geometry.
 
 use crate::geometry::{PagePoint, Polygon};
-use crate::page::{LayerVisibility, PageSetup, Rotation, mm_to_pt};
+use crate::page::{LayerVisibility, PageSetup, Pen, Rotation, mm_to_pt};
 use crate::scene::{DoorSwing, Hatch, Opening, Room, Scene, TextItem};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -219,6 +218,29 @@ pub fn catalog() -> Vec<FixtureSpec> {
                 user_unit: 2.0,
                 white_background: true,
                 furniture_layer: Some(LayerVisibility::Visible),
+                ..base.clone()
+            }),
+        },
+        FixtureSpec {
+            name: "apartment-grey-hairlines",
+            description: "Apartment with unfilled 0.1 pt mid-grey wall outlines (RGB 0.55).",
+            scene: apartment(PageSetup {
+                wall_pens: vec![Pen::new([0.55; 3], 0.1)],
+                ..base.clone()
+            }),
+        },
+        FixtureSpec {
+            name: "apartment-coloured-pens",
+            description: "Apartment with 0.1 pt red, yellow, cyan and green CAD-style wall outlines.",
+            scene: apartment(PageSetup {
+                // Synthetic light pens for the threshold failure observed in 1.10.
+                // Full-coverage darkness is 85–111 using 255 minus mean RGB.
+                wall_pens: vec![
+                    Pen::new([1.0, 0.35, 0.35], 0.1),
+                    Pen::new([1.0, 1.0, 0.0], 0.1),
+                    Pen::new([0.0, 1.0, 1.0], 0.1),
+                    Pen::new([0.35, 1.0, 0.35], 0.1),
+                ],
                 ..base
             }),
         },

@@ -38,7 +38,7 @@ Split into stages; each stage ends green (tests, clippy, check-deps, deny) and w
 
 **2A — Baseline detection in the engine**
 - [x] 2.1 `planpaint-vision`: promote the spike segmenter (ink test, optional closing, labelling, border/min-area, containment) onto `planpaint-raster`; score it on testkit fixtures with the 1.8 metrics.
-- [ ] 2.2 Preprocessing profile (ink threshold/colour test, closing, min area) as part of the analysis identity; testkit fixtures with grey and coloured hairlines (the 1.10 failure) as negative controls.
+- [x] 2.2 Preprocessing profile (ink threshold/colour test, closing, min area) as part of the analysis identity; testkit fixtures with grey and coloured hairlines (the 1.10 failure) as negative controls.
 
 **2B — Region model and storage**
 - [ ] 2.3 Domain region model: analysis identity (render identity + profile + algorithm version), regions (id, area, bbox, parent, flags).
@@ -341,6 +341,30 @@ For each completed task, record:
   Known failures are asserted explicitly: the plain wall gap merges two rooms, hatching shatters a room into ≥10 fragments, and at least 3 rooms are clean (IoU ≥ 0.95).
 - **Negative control:** a tampered golden (`detected_rooms` 63 → 64) fails the test.
 - **Tests:** workspace with PDFium, 125 passed. fmt, clippy, check-deps and deny are clean.
+
+### 2.2 — Preprocessing profile and light-ink fixtures (2026-12-16)
+- **Changed:**
+  - `planpaint_vision::Profile` is set in page units, independent of dpi. It holds the threshold, the closing radius in 1/100 pt and the minimum area in pt². `params(dpi)` converts it to pixel parameters, rounding the radius to the nearest pixel and truncating the area, as in spike 0.7. `canonical()` gives the stable identity text.
+  - Profile `DEFAULT` = thr 32, r 0, min 100 pt².
+  - Testkit `Pen`, `PageSetup::wall_pens` and `line_pen` were drafted by Codex (read-only) and verified by Claude.
+  - New fixtures:
+    - `apartment-grey-hairlines`: 0.1 pt walls in RGB 0.55, unfilled;
+    - `apartment-coloured-pens`: 0.1 pt walls cycling light red, yellow, cyan and green.
+  - Both have truth identical to `apartment`.
+  - The PDFium test checks the hollow wall interior and the outline edges for outlined fixtures.
+- **Unchanged:** all 44 previously generated fixture files (PDF, truth and PNG at 72 dpi) are byte-identical. They were checked by generating them before and after the change.
+- **Measured** at 150 dpi, min 100 pt² (fixtures only):
+
+  | Fixture | thr 128 | thr 64 | thr 32 |
+  |---|---:|---:|---:|
+  | apartment (black) | 0.783 | 0.781 | 0.780 |
+  | grey hairlines | **0.072** | 0.818 | 0.777 |
+  | coloured pens | **0.072** | 0.496 (4 merged) | 0.777 |
+
+  Values are mean IoU. Threshold 128 reproduces the 1.10 real-plan failure, and 32 restores the black-ink level.
+- **New known failure:** outlined walls are hollow, so at thr 32 their interiors become 14 extra enclosed "rooms" (77 vs 63), with about 150 k px of spill onto wall pixels. Detecting walls drawn as pairs of lines belongs to 2.7/2.8 (vector evidence and confidence).
+- **Goldens:** `vision-apartment-grey-hairlines-150.json` and `vision-apartment-coloured-pens-150.json`, both with the default profile. The test asserts three things: thr 128 has mean IoU < 0.2 on both light-ink fixtures (negative control); the default profile is within 0.02 of black; and the hollow-wall failure is present.
+- **Tests:** workspace with PDFium, 131 passed. fmt, clippy, check-deps and deny are clean.
 
 ## Rules
 

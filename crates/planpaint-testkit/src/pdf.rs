@@ -5,7 +5,7 @@
 //! identical bytes.
 
 use crate::geometry::{PagePoint, Polygon};
-use crate::page::LayerVisibility;
+use crate::page::{LayerVisibility, Pen};
 use crate::scene::{DoorSwing, Hatch, Scene};
 use std::fmt::Write as _;
 
@@ -38,6 +38,47 @@ fn polygon_path(out: &mut String, poly: &Polygon) {
     out.push_str("h\n");
 }
 
+/// Set the stroking colour and width. Leave the fill colour unchanged.
+fn set_pen(out: &mut String, pen: Pen) {
+    let [r, g, b] = pen.rgb;
+    let _ = writeln!(
+        out,
+        "{} {} {} RG\n{} w",
+        num(r),
+        num(g),
+        num(b),
+        num(pen.width_pt)
+    );
+}
+
+fn line_style(out: &mut String, pen: Option<Pen>, default_width: &str) {
+    match pen {
+        Some(pen) => set_pen(out, pen),
+        None => out.push_str(default_width),
+    }
+}
+
+fn walls(out: &mut String, scene: &Scene) {
+    let pens = &scene.page.wall_pens;
+    if pens.is_empty() {
+        // Preserve the original PDF operators and bytes.
+        for wall in &scene.walls {
+            polygon_path(out, wall);
+            out.push_str("f\n");
+        }
+        return;
+    }
+
+    // Keep wall colours and widths local to this drawing group.
+    out.push_str("q\n");
+    for (wall, &pen) in scene.walls.iter().zip(pens.iter().cycle()) {
+        set_pen(out, pen);
+        polygon_path(out, wall);
+        out.push_str("S\n");
+    }
+    out.push_str("Q\n");
+}
+
 fn escape_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -65,11 +106,12 @@ fn door_swing(out: &mut String, s: &DoorSwing) {
     let _ = writeln!(out, "{} m\n{} l\nS", pt(c), pt(p0));
 }
 
-fn hatch(out: &mut String, h: &Hatch) {
+fn hatch(out: &mut String, h: &Hatch, pen: Option<Pen>) {
     let b = h.area.bounds();
     out.push_str("q\n");
     polygon_path(out, &h.area);
-    out.push_str("W n\n0.3 w\n");
+    out.push_str("W n\n");
+    line_style(out, pen, "0.3 w\n");
     // Lines with x - y = k (45° on screen), spaced `spacing` apart perpendicular.
     let step = h.spacing * std::f64::consts::SQRT_2;
     let mut k = b.min_x - b.max_y;
@@ -118,13 +160,10 @@ pub(crate) fn content_stream(scene: &Scene) -> String {
     }
     c.push_str("0 g 0 G 1 J 1 j\n");
 
-    for wall in &scene.walls {
-        polygon_path(&mut c, wall);
-        c.push_str("f\n");
-    }
+    walls(&mut c, scene);
 
     for h in &scene.hatches {
-        hatch(&mut c, h);
+        hatch(&mut c, h, page.line_pen);
     }
 
     if !scene.furniture.is_empty() {
@@ -132,7 +171,7 @@ pub(crate) fn content_stream(scene: &Scene) -> String {
         if layered {
             c.push_str("/OC /OC1 BDC\n");
         }
-        c.push_str("0.6 w\n");
+        line_style(&mut c, page.line_pen, "0.6 w\n");
         for f in &scene.furniture {
             polygon_path(&mut c, f);
             c.push_str("S\n");
@@ -142,7 +181,7 @@ pub(crate) fn content_stream(scene: &Scene) -> String {
         }
     }
 
-    c.push_str("0.35 w\n");
+    line_style(&mut c, page.line_pen, "0.35 w\n");
     for opening in &scene.openings {
         if let Some(s) = &opening.swing {
             door_swing(&mut c, s);

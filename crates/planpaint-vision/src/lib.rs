@@ -44,6 +44,16 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// Default profile (task 2.2). Threshold 32 keeps light CAD pens and grey
+    /// hairlines as ink: on the hairline fixtures 128 drops mean IoU to 0.07
+    /// while 32 restores 0.78, and black fixtures are unaffected (measured).
+    /// On the real plan of task 1.10 the same choice is qualitative only.
+    pub const DEFAULT: Self = Self {
+        ink_threshold: 32,
+        close_radius_cpt: 0,
+        min_area_pt2: 100,
+    };
+
     /// Pixel parameters at `dpi`. The radius rounds to the nearest pixel; the
     /// area truncates, as in spike 0.7, so its baselines are unchanged.
     pub fn params(&self, dpi: f64) -> Result<Params, VisionError> {

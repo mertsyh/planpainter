@@ -1,8 +1,6 @@
 //! Page setup and the transform between canonical page space and PDF user space.
 //!
-//! This is a Phase 0 prototype of the D-017 coordinate convention. The rotation
-//! direction (PDF `/Rotate` turns the page clockwise for display) must still be
-//! confirmed against a real renderer in task 0.5.
+//! Drawing styles affect PDF appearance only. Ground truth uses canonical geometry.
 
 use crate::geometry::PagePoint;
 
@@ -38,6 +36,33 @@ impl Rotation {
 pub enum LayerVisibility {
     Visible,
     Hidden,
+}
+
+/// PDF stroke appearance in canonical page space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pen {
+    /// DeviceRGB components in the inclusive range 0..=1.
+    pub rgb: [f64; 3],
+    /// Stroke width in canonical points.
+    pub width_pt: f64,
+}
+
+impl Pen {
+    pub const fn new(rgb: [f64; 3], width_pt: f64) -> Self {
+        Self { rgb, width_pt }
+    }
+
+    fn validate(self) -> Result<(), String> {
+        if !self.rgb.iter().all(|v| (0.0..=1.0).contains(v)) {
+            return Err("pen RGB components must be finite and in 0..=1".into());
+        }
+        // The PDF writer rounds to four decimal places. Avoid emitting 0 w,
+        // which has device-dependent hairline semantics.
+        if !self.width_pt.is_finite() || self.width_pt < 0.0001 {
+            return Err("pen width must be finite and at least 0.0001 pt".into());
+        }
+        Ok(())
+    }
 }
 
 /// A point in PDF user space (unrotated page, origin bottom-left, y-up, user units).
@@ -124,6 +149,12 @@ pub struct PageSetup {
     pub white_background: bool,
     /// Put furniture into an optional-content group with this default visibility.
     pub furniture_layer: Option<LayerVisibility>,
+    /// Empty preserves solid black wall fills. Otherwise stroke wall polygons
+    /// using these pens cyclically in scene order, leaving their interiors empty.
+    pub wall_pens: Vec<Pen>,
+    /// Override the stroke of hatches, furniture and door swings.
+    /// None preserves their original black strokes and individual widths.
+    pub line_pen: Option<Pen>,
 }
 
 impl PageSetup {
@@ -137,6 +168,8 @@ impl PageSetup {
             crop_margin: 0.0,
             white_background: false,
             furniture_layer: None,
+            wall_pens: Vec::new(),
+            line_pen: None,
         }
     }
 
@@ -243,6 +276,9 @@ impl PageSetup {
         }
         if !self.crop_margin.is_finite() || self.crop_margin < 0.0 {
             return Err("crop margin must be finite and non-negative".into());
+        }
+        for pen in self.wall_pens.iter().chain(self.line_pen.iter()) {
+            pen.validate()?;
         }
         Ok(())
     }
