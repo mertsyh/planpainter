@@ -13,7 +13,7 @@ Order follows `TECHNICAL_REVIEW.md` §12. Fixture generator first, because every
 - [x] 0.5 Coordinate spike: typed coordinates; page ↔ raster ↔ PDF user space round-trip tests over all rotation/box fixtures.
 - [x] 0.6 Export spike: compare multiply overlay, underlay, raster overlay with soft mask, full rasterization; re-render and diff, text extractability, file size, opaque white fills.
 - [x] 0.7 Vision spike (Rust-native): threshold → close → label → containment; IoU, spill, door-gap leakage on fixtures and 1–2 private local plans.
-- [ ] 0.8 Define quality metrics implementation and baseline visual regression procedure.
+- [x] 0.8 Define quality metrics implementation and baseline visual regression procedure.
 - [ ] 0.9 ADRs for D-017 to D-021; resolve D-010, D-012, D-013 as evidence allows. D-009 stays deferred.
 - [ ] 0.10 Phase 0 architecture report; update ROADMAP/TASKS for Phase 1.
 
@@ -121,6 +121,15 @@ For each completed task, record:
 - **Limitations:** the only real input is a section, not a floor plan; no scanned PDFs; coarse parameter sweep.
 - **Follow-up:** a vector-evidence step (stroke width, hatch and pattern objects, layers) to classify boundary lines before labelling (TR-01), and cell merging as a first-class operation (TR-03). A real floor-plan PDF is needed.
 - **Decisions affected:** evidence for D-014 (Rust-native is sufficient for the raster part), D-026 (≤ 150 dpi analysis) and TR-01; none changed.
+
+### 0.8 — Quality metrics and visual regression procedure (2026-12-16)
+- **Changed:** `docs/QUALITY_METRICS.md` (proposal), drafted by Codex CLI read-only in parallel with 0.7, then reviewed by Claude. Additions from 0.7: fragmentation and region-count metrics, and an unlabelled regression class for private real plans.
+- **Contents:**
+  - metric definitions for detection (IoU, precision/recall, spill, door-gap leakage, merge, fragmentation, boundary F-score at 1 px) and for export (core, edge, doorway and ink classes, with exact counts and maximum error);
+  - a dev-only API sketch in `planpaint-testkit`;
+  - golden-file layout, render-profile identity, hash vs tolerance rules, and the golden update policy.
+- **Tests:** none (definition task). The metric implementation lands in Phase 1 together with the detection code.
+- **Decisions affected:** none; the boundary tolerance stays a diagnostic convention until representative labelled data exists.
 
 ## Rules
 
