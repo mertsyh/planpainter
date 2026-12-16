@@ -29,7 +29,7 @@ Order follows ROADMAP Phase 1 and `docs/PHASE0_REPORT.md` §4.
 - [x] 1.6 PNG export.
 - [x] 1.7 CLI: create, import, inspect, render, export.
 - [x] 1.8 Testkit metrics module and first golden baselines (`docs/QUALITY_METRICS.md`).
-- [ ] 1.9 Integration and determinism tests.
+- [x] 1.9 Integration and determinism tests.
 - [x] 1.10 Vector-evidence experiment on a real floor plan (`spikes/pdfium-render/LAYERS_RESULTS.md`).
 
 ## Task reporting format
@@ -289,6 +289,13 @@ For each completed task, record:
   - a stable golden report (sorted keys, floats rounded to 10⁻⁶) and a comparison with per-metric tolerances.
 - **Golden:** `tests/visual-regression/goldens/v1/basic-two-rooms-72.json`. It is the metric-harness baseline for an *ideal* prediction, **not** a renderer or vision baseline; those follow with the engine in Phase 2.
 - **Tests:** 19 metric tests, including mandatory negative controls: a split room, merged rooms, an unmatched 6% bridge, exactly 5% not counted as a merge, a shifted boundary lowering F, erased ink and faded walls failing, and a new candidate with flat mean IoU still failing regression. The EDT is checked against brute force on every 3×3 mask, and values are hand-computed on tiny grids. testkit has 32 unit tests and 8 fixture tests. clippy is clean.
+
+### 1.9 — Determinism and CI with PDFium (2026-12-16)
+- **Changed:**
+  - `apps/planpaint-cli/tests/determinism.rs`: three fixtures, including the rotated, cropped, UserUnit one, exported at 150 dpi as whole and as 256-px tiles. Two separate projects and separate processes, each with its own PDFium worker, must give byte-identical PNGs.
+  - CI downloads PDFium `chromium/8179` and verifies the archive and DLL SHA-256 against the digests recorded in spike 0.4. A mismatch fails the job. The native tests therefore run in CI instead of skipping.
+- **Measured:** whole vs tiled at 150 dpi differ in 455 / 3 337 / 2 892 pixels (0.02–0.08%). This is consistent with 0.4 R4 and is why the tile grid is part of the render identity.
+- **Tests:** workspace with PDFium, 120 passed and 0 failed. The CI extract and digest commands were simulated locally, and both digests match. clippy and fmt are clean.
 
 ## Rules
 

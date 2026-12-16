@@ -30,7 +30,25 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run workspace tests
+      # Pinned PDFium (D-013, spike 0.4). Both digests were recorded in
+      # spikes/pdfium-render/RESULTS.md when the build was first verified; a
+      # mismatch fails the job instead of testing against an unknown binary.
+      - name: Download and verify PDFium chromium/8179
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "pdfium"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $tgz = Join-Path $dir "pdfium-win-x64.tgz"
+          Invoke-WebRequest -Uri "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8179/pdfium-win-x64.tgz" -OutFile $tgz
+          $archive = (Get-FileHash $tgz -Algorithm SHA256).Hash.ToLower()
+          if ($archive -ne "836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6") { throw "PDFium archive digest mismatch: $archive" }
+          & (Join-Path $env:SystemRoot "System32/tar.exe") -xzf $tgz -C $dir
+          $dll = Join-Path $dir "bin\pdfium.dll"
+          $hash = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "b9324fe77556753e24443b8ff1d03b39a3aa01ccd6e56e7debb82922438e8965") { throw "pdfium.dll digest mismatch: $hash" }
+          "PLANPAINT_PDFIUM_DLL=$dll" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run workspace tests (with PDFium)
         run: cargo test --workspace
 
       - name: Install cargo-deny
