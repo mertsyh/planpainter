@@ -5,7 +5,7 @@
 mod ffi;
 
 use crate::{DocId, Error, Gray8, Inspection, PageError, Result, metadata};
-use planpaint_domain::{PageGeometry, RasterGrid, UserRect, Window};
+use planpaint_domain::{PageEvidence, PageGeometry, RasterGrid, UserRect, Window};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +25,7 @@ enum Request {
     PageCount(DocId, Reply<usize>),
     Inspect(DocId, usize, Reply<Inspection>),
     Render(DocId, usize, f64, Window, Reply<Gray8>),
+    Evidence(DocId, usize, Reply<PageEvidence>),
     Close(DocId, Reply<()>),
     Shutdown,
 }
@@ -134,6 +135,11 @@ impl Worker {
         self.call(|reply| Request::Render(doc, page, dpi, window, reply))
     }
 
+    /// Vector paths and text of one page, in canonical page space.
+    pub fn evidence(&self, doc: DocId, page: usize) -> Result<PageEvidence> {
+        self.call(|reply| Request::Evidence(doc, page, reply))
+    }
+
     pub fn close(&self, doc: DocId) -> Result<()> {
         self.call(|reply| Request::Close(doc, reply))
     }
@@ -200,6 +206,11 @@ impl<'a> OpenDocument<'a> {
             .map_err(Error::InvalidPage)
     }
 
+    fn evidence(&self, page: usize) -> Result<PageEvidence> {
+        let geometry = self.inspect(page)?.geometry;
+        self.native.evidence(page, &geometry)
+    }
+
     fn render(&self, page: usize, dpi: f64, window: Window) -> Result<Gray8> {
         let geometry = self.inspect(page)?.geometry;
         let matrix = render_matrix(&geometry, dpi, window)?;
@@ -247,6 +258,13 @@ fn serve(library: &ffi::Library, rx: Receiver<Request>) {
                     .get(&id)
                     .ok_or(Error::UnknownDocument(id))
                     .and_then(|doc| doc.render(page, dpi, window));
+                let _ = reply.send(result);
+            }
+            Request::Evidence(id, page, reply) => {
+                let result = documents
+                    .get(&id)
+                    .ok_or(Error::UnknownDocument(id))
+                    .and_then(|doc| doc.evidence(page));
                 let _ = reply.send(result);
             }
             Request::Close(id, reply) => {

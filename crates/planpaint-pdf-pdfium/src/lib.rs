@@ -42,14 +42,24 @@ pub enum Error {
     InvalidPage(PageError),
     PageLoadFailed(usize),
     InspectionFailed(usize),
-    PageCountMismatch { lopdf: usize, pdfium: usize },
-    GeometryMismatch { page: usize, field: &'static str },
+    PageCountMismatch {
+        lopdf: usize,
+        pdfium: usize,
+    },
+    GeometryMismatch {
+        page: usize,
+        field: &'static str,
+    },
     InvalidGrid(GeometryError),
     InvalidWindow,
     InvalidMatrix,
     BitmapTooLarge,
     BitmapAllocation,
     BitmapLayout,
+    /// PDFium could not report a page's paths or text.
+    EvidenceFailed(usize),
+    /// A page's evidence exceeds the point, character or nesting budget.
+    EvidenceTooLarge(usize),
 }
 
 impl fmt::Display for Error {

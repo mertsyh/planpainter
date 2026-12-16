@@ -11,7 +11,9 @@ use serde::Serialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-pub use planpaint_domain::{Layout, Project, RenderProfile, Rotation};
+pub use planpaint_domain::{
+    Layout, PageEvidence, Project, RenderProfile, Rotation, Stroke, TextChar, VectorPath, Word,
+};
 pub use planpaint_raster::Gray8;
 
 /// Default memory budget for one render window: 1 GiB.
@@ -214,6 +216,16 @@ impl Engine {
                 || false,
             )
             .map_err(render_err)
+        })
+    }
+
+    /// Vector paths and text of one page in canonical page space (task 2.7).
+    /// Evidence is a hint: it lists objects regardless of optional-content
+    /// visibility, and clipped objects keep their unclipped geometry.
+    pub fn evidence(&self, dir: &Path, page: usize) -> Result<PageEvidence> {
+        let (_, bytes) = open_with_source(dir)?;
+        self.with_doc(bytes, |doc| {
+            self.worker.evidence(doc, page).map_err(pdf_err)
         })
     }
 

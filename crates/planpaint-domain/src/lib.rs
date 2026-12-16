@@ -9,6 +9,7 @@
 //! with the PDF adapter (`planpaint-pdf-pdfium`, task 1.3).
 
 pub mod analysis;
+pub mod evidence;
 pub mod geometry;
 pub mod project;
 pub mod render;
@@ -18,6 +19,7 @@ pub use analysis::{
     AnalysisFacts, AnalysisIdentity, Barrier, BarrierError, BarrierSource, Derivation,
     MAX_BARRIER_COORD, Region, RegionError, RegionRef, Regions, barrier_geometry,
 };
+pub use evidence::{PageEvidence, Stroke, TextChar, VectorPath, Word, flatten_cubic};
 pub use geometry::{GeometryError, PageGeometry, RasterGrid, Rotation, UserRect, Window};
 pub use project::{Project, Sha256, SourceDocument};
 pub use render::{Layout, ProfileError, RenderFacts, RenderIdentity, RenderProfile};

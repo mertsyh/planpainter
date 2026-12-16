@@ -49,7 +49,7 @@ Split into stages; each stage ends green (tests, clippy, check-deps, deny) and w
 - [x] 2.6 Merge and split of cells as operations producing derived regions.
 
 **2D — Evidence and confidence**
-- [ ] 2.7 Vector and text evidence port (PDFium path/text extraction) with the D-013 path-coordinate verification.
+- [x] 2.7 Vector and text evidence port (PDFium path/text extraction) with the D-013 path-coordinate verification.
 - [ ] 2.8 Confidence features, uncertainty states, conservative gap analysis and proposed barriers.
 
 **2E — Interfaces and evaluation**
@@ -482,6 +482,48 @@ Codex reported 8 High findings for stage 2C, none Critical (`docs/CODEX_2C_REVIE
 7. **Parent links:** a parent must really enclose its child. The same `planpaint_raster::Exterior` flood is now used by containment, by save/load verification and by split. Tested with an open U shape; disabling the check fails the test; the vision goldens are unchanged.
 8. **Save/load budgets:** save enforces the load limits (PNG and regions JSON) before publishing, so a saved revision always loads. This is not unit-tested, because it needs more than 256 MiB of input.
 - Workspace with PDFium: 167 passed. fmt, clippy, check-deps and deny are clean.
+
+### 2.7 — Vector and text evidence, D-013 path-coordinate check (2026-12-16)
+- **Changed:**
+  - `planpaint_domain::evidence`:
+    - `PageEvidence` holds paths and chars.
+    - `VectorPath` holds per-subpath polylines, stroke (RGBA and width in canonical pt), fill, and `clipped`/`curved` flags.
+    - `TextChar` holds the character, origin, box and the `generated` flag.
+    - `words()` groups characters on real or generated whitespace.
+    - `flatten_cubic` flattens Béziers at a 0.5 pt step, between 1 and 64 pieces.
+    - Everything is in canonical page space (ADR 0001).
+  - `planpaint-pdf-pdfium`:
+    - `Worker::evidence(doc, page)` walks the page objects and descends into form XObjects.
+    - Object matrices are composed with the parent's: object → form → page user → canonical.
+    - Stroke width is scaled by the transform. Text comes from PDFium's text layer.
+    - Budgets: 10 M points, 1 M characters, form depth 32. They fail with `EvidenceTooLarge`; malformed data fails with `EvidenceFailed`.
+  - Facade: `Engine::evidence(dir, page)`.
+- **D-013 path-coordinate verification**, `crates/planpaint-pdf-pdfium/tests/evidence.rs`:
+  - **All 12 catalog fixtures** (rotations, CropBox offset, UserUnit 2, combined, pens, optional content):
+    - every wall and furniture polygon is found vertex for vertex within 0.01 pt;
+    - pen colours are within 1/255 and pen widths within 0.001 pt;
+    - hatches are flagged `clipped`, and only door swings are `curved`;
+    - every text item is found at its baseline origin.
+    - Negative control: a polygon moved by 1 pt is not found.
+  - **Render alignment at 150 dpi:** sampled outlines land on ink at a rate of 1.0000 in every fixture. Shifted by (17.3, 23.9) pt, the rate is 0.024–0.066.
+  - **Nested form XObjects** (`/Matrix` and `cm` at two levels, one a quarter turn): coordinates and width 2 pt match the hand-computed values. Dropping the parent matrix (mutation) fails the test.
+- **Measured on the private real plans** (`crates/planpaint/tests/evidence_real.rs`, gated by `PLANPAINT_REAL_PDF`, aggregates only):
+
+  | Plan | Paths | Filled | Clipped | Curved | Points | Chars / words | Ink on outlines | Shifted |
+  |---|---|---|---|---|---|---|---|---|
+  | Roof terrace | 9 541 | 158 | 10 | 449 | 34 243 | 175 / 24 | 0.9954 (132 506 samples) | 0.2021 |
+  | Section | 11 118 | 355 | 0 | 488 | 43 003 | 190 / 26 | 0.9897 (570 576 samples) | 0.1573 |
+
+  The remaining 0.5–1% is not yet explained. Hypotheses: near-white strokes (the ink test is < 250), hidden optional content, or clipping by an ancestor form.
+- **Known limitations:**
+  - Evidence lists objects regardless of optional-content visibility. The test confirms that hidden furniture is still extracted.
+  - Clipped objects keep their unclipped geometry; only the flag is set.
+  - Text-object glyph outlines and images are not path evidence.
+- **Tests:**
+  - Domain: words and flattening.
+  - FFI: subpath building, including close-then-continue and malformed curves.
+  - Native: the verification above.
+  - Workspace with PDFium: 172 passed. fmt, clippy, check-deps and deny are clean.
 
 ## Rules
 

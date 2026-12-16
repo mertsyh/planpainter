@@ -7,11 +7,16 @@
 //! - No native handle or foreign-memory reference crosses the worker boundary.
 
 use crate::{Error, Gray8, Inspection, Result};
+use pdfium_render::prelude::FPDF_BOOL;
 use pdfium_render::prelude::{
-    FPDF_BITMAP, FPDF_DOCUMENT, FPDF_FILEACCESS, FPDF_PAGE, FS_MATRIX, FS_RECTF, PdfBitmapFormat,
-    Pdfium, PdfiumLibraryBindings,
+    FPDF_BITMAP, FPDF_DOCUMENT, FPDF_FILEACCESS, FPDF_PAGE, FPDF_PAGEOBJ_FORM, FPDF_PAGEOBJ_PATH,
+    FPDF_PAGEOBJECT, FPDF_TEXTPAGE, FS_MATRIX, FS_RECTF, PdfBitmapFormat, Pdfium,
+    PdfiumLibraryBindings,
 };
-use planpaint_domain::{PageGeometry, UserRect, Window};
+use planpaint_domain::{
+    Affine, Page as PageSpace, PageEvidence, PageGeometry, PdfUser, Point, Stroke, TextChar,
+    UserRect, VectorPath, Window, flatten_cubic,
+};
 use std::ffi::{c_int, c_ulong, c_void};
 use std::path::Path;
 use std::rc::Rc;
@@ -211,6 +216,282 @@ impl Document<'_> {
         let page = self.page(index)?;
         page.render(layout, matrix)
     }
+
+    /// Paths and characters of one page in canonical page space.
+    pub(super) fn evidence(&self, index: usize, geometry: &PageGeometry) -> Result<PageEvidence> {
+        let page = self.page(index)?;
+        let to_page = geometry.user_to_page();
+        let mut walk = Walk {
+            bindings: page.bindings,
+            page: index,
+            evidence: PageEvidence::default(),
+            points: 0,
+        };
+        // SAFETY: the page is live; object handles borrow it and are used
+        // only within this call on the worker thread.
+        let count = unsafe { page.bindings.FPDFPage_CountObjects(page.handle) };
+        let count = usize::try_from(count).map_err(|_| Error::EvidenceFailed(index))?;
+        for i in 0..count {
+            // SAFETY: i < count on the live page.
+            let obj = unsafe { page.bindings.FPDFPage_GetObject(page.handle, i as c_int) };
+            if obj.is_null() {
+                return Err(Error::EvidenceFailed(index));
+            }
+            walk.object(obj, &to_page, 0, false)?;
+        }
+        let mut evidence = walk.evidence;
+        evidence.chars = page.chars(index, &to_page)?;
+        Ok(evidence)
+    }
+}
+
+/// Points budget per page (polyline points after flattening).
+pub(crate) const MAX_EVIDENCE_POINTS: usize = 10_000_000;
+/// Characters budget per page.
+pub(crate) const MAX_TEXT_CHARS: usize = 1_000_000;
+/// Nesting limit for form XObjects.
+pub(crate) const MAX_FORM_DEPTH: usize = 32;
+/// Largest distance between flattened curve points, in canonical points.
+const CURVE_STEP_PT: f64 = 0.5;
+
+// Segment types from fpdf_edit.h (not re-exported by the binding).
+const SEGMENT_LINETO: c_int = 0;
+const SEGMENT_BEZIERTO: c_int = 1;
+const SEGMENT_MOVETO: c_int = 2;
+
+/// Local object space; PDFium matrices map it to the parent's space.
+type ToPage = Affine<PdfUser, PageSpace>;
+
+struct Walk<'a> {
+    bindings: &'a Bindings,
+    page: usize,
+    evidence: PageEvidence,
+    points: usize,
+}
+
+impl Walk<'_> {
+    fn failed(&self) -> Error {
+        Error::EvidenceFailed(self.page)
+    }
+
+    /// `parent` maps the object's parent space (page user space for
+    /// top-level objects, form space inside a form) to canonical page space.
+    fn object(
+        &mut self,
+        obj: FPDF_PAGEOBJECT,
+        parent: &ToPage,
+        depth: usize,
+        parent_clipped: bool,
+    ) -> Result<()> {
+        let b = self.bindings;
+        let mut m = FS_MATRIX {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            e: 0.0,
+            f: 0.0,
+        };
+        // SAFETY: obj is a live object of the current page; m is writable.
+        let (kind, ok, clip) = unsafe {
+            (
+                b.FPDFPageObj_GetType(obj),
+                b.FPDFPageObj_GetMatrix(obj, &mut m),
+                b.FPDFPageObj_GetClipPath(obj),
+            )
+        };
+        if ok == 0 {
+            return Err(self.failed());
+        }
+        // SAFETY: clip is null or a clip path owned by obj.
+        let clipped =
+            parent_clipped || (!clip.is_null() && unsafe { b.FPDFClipPath_CountPaths(clip) } > 0);
+        let local: Affine<PdfUser, PdfUser> =
+            Affine::new([m.a, m.b, m.c, m.d, m.e, m.f].map(f64::from));
+        let total = local.then(parent);
+        match kind as u32 {
+            FPDF_PAGEOBJ_PATH => self.path(obj, &total, clipped),
+            FPDF_PAGEOBJ_FORM => {
+                if depth >= MAX_FORM_DEPTH {
+                    return Err(Error::EvidenceTooLarge(self.page));
+                }
+                // SAFETY: obj is a live form object.
+                let n = unsafe { b.FPDFFormObj_CountObjects(obj) };
+                let n = usize::try_from(n).map_err(|_| self.failed())?;
+                for i in 0..n {
+                    // SAFETY: i < n for this live form object.
+                    let child = unsafe { b.FPDFFormObj_GetObject(obj, i as c_ulong) };
+                    if child.is_null() {
+                        return Err(self.failed());
+                    }
+                    self.object(child, &total, depth + 1, clipped)?;
+                }
+                Ok(())
+            }
+            // Text comes from the text layer; images and shadings carry no
+            // usable line evidence.
+            _ => Ok(()),
+        }
+    }
+
+    fn path(&mut self, obj: FPDF_PAGEOBJECT, to_page: &ToPage, clipped: bool) -> Result<()> {
+        let b = self.bindings;
+        let (mut fill_mode, mut stroked): (c_int, FPDF_BOOL) = (0, 0);
+        // SAFETY: obj is a live path object; outputs are writable.
+        if unsafe { b.FPDFPath_GetDrawMode(obj, &mut fill_mode, &mut stroked) } == 0 {
+            return Err(self.failed());
+        }
+        if fill_mode == 0 && stroked == 0 {
+            return Ok(()); // clipping-only or `n`: nothing painted
+        }
+        // SAFETY: as above.
+        let n = unsafe { b.FPDFPath_CountSegments(obj) };
+        let n = usize::try_from(n).map_err(|_| self.failed())?;
+        let mut raw = Vec::with_capacity(n);
+        for i in 0..n {
+            // SAFETY: i < n; the segment borrows the live path.
+            let seg = unsafe { b.FPDFPath_GetPathSegment(obj, i as c_int) };
+            if seg.is_null() {
+                return Err(self.failed());
+            }
+            let (mut x, mut y) = (0_f32, 0_f32);
+            // SAFETY: seg is live; outputs are writable.
+            let (ok, kind, close) = unsafe {
+                (
+                    b.FPDFPathSegment_GetPoint(seg, &mut x, &mut y),
+                    b.FPDFPathSegment_GetType(seg),
+                    b.FPDFPathSegment_GetClose(seg),
+                )
+            };
+            if ok == 0 {
+                return Err(self.failed());
+            }
+            let p = to_page.apply(Point::new(f64::from(x), f64::from(y)));
+            if !p.x.is_finite() || !p.y.is_finite() {
+                return Err(self.failed());
+            }
+            raw.push((kind, p, close != 0));
+        }
+        let (subpaths, curved) = build_subpaths(&raw).ok_or_else(|| self.failed())?;
+        if subpaths.is_empty() {
+            return Ok(());
+        }
+        let added: usize = subpaths.iter().map(Vec::len).sum();
+        self.points = self.points.saturating_add(added);
+        if self.points > MAX_EVIDENCE_POINTS {
+            return Err(Error::EvidenceTooLarge(self.page));
+        }
+        let colour = |stroke: bool| {
+            let (mut r, mut g, mut bl, mut a) = (0, 0, 0, 0);
+            // SAFETY: obj is live; outputs are writable.
+            let ok = unsafe {
+                if stroke {
+                    b.FPDFPageObj_GetStrokeColor(obj, &mut r, &mut g, &mut bl, &mut a)
+                } else {
+                    b.FPDFPageObj_GetFillColor(obj, &mut r, &mut g, &mut bl, &mut a)
+                }
+            };
+            (ok != 0).then(|| [r, g, bl, a].map(|v| v.min(255) as u8))
+        };
+        let stroke = if stroked != 0 {
+            let mut w = 0_f32;
+            // SAFETY: obj is live; w is writable.
+            if unsafe { b.FPDFPageObj_GetStrokeWidth(obj, &mut w) } == 0 {
+                return Err(self.failed());
+            }
+            let scale = to_page.determinant().abs().sqrt();
+            Some(Stroke {
+                rgba: colour(true).ok_or_else(|| self.failed())?,
+                width: f64::from(w) * scale,
+            })
+        } else {
+            None
+        };
+        let fill = if fill_mode != 0 {
+            Some(colour(false).ok_or_else(|| self.failed())?)
+        } else {
+            None
+        };
+        self.evidence.paths.push(VectorPath {
+            subpaths,
+            stroke,
+            fill,
+            clipped,
+            curved,
+        });
+        Ok(())
+    }
+}
+
+/// Turns PDFium path segments (already in page space) into polylines.
+/// Returns `None` for a malformed Bézier sequence.
+fn build_subpaths(
+    raw: &[(c_int, Point<PageSpace>, bool)],
+) -> Option<(Vec<Vec<Point<PageSpace>>>, bool)> {
+    let mut out = Vec::new();
+    let mut cur: Vec<Point<PageSpace>> = Vec::new();
+    let mut curved = false;
+    let finish = |cur: &mut Vec<Point<PageSpace>>, out: &mut Vec<Vec<Point<PageSpace>>>| {
+        if cur.len() >= 2 {
+            out.push(std::mem::take(cur));
+        } else {
+            cur.clear();
+        }
+    };
+    let mut i = 0;
+    while i < raw.len() {
+        let (kind, p, mut close) = raw[i];
+        match kind {
+            SEGMENT_MOVETO => {
+                finish(&mut cur, &mut out);
+                cur.push(p);
+                i += 1;
+            }
+            SEGMENT_LINETO => {
+                // Without a current point the line starts a new subpath.
+                cur.push(p);
+                i += 1;
+            }
+            SEGMENT_BEZIERTO => {
+                let (k2, c2, _) = *raw.get(i + 1)?;
+                let (k3, end, close3) = *raw.get(i + 2)?;
+                if k2 != SEGMENT_BEZIERTO || k3 != SEGMENT_BEZIERTO {
+                    return None;
+                }
+                let start = *cur.last()?;
+                cur.extend(flatten_cubic(start, p, c2, end, CURVE_STEP_PT));
+                curved = true;
+                close = close3;
+                i += 3;
+            }
+            _ => return None,
+        }
+        if close {
+            let first = cur[0];
+            if *cur.last().expect("non-empty") != first {
+                cur.push(first);
+            }
+            finish(&mut cur, &mut out);
+            // Drawing may continue from the subpath's start point.
+            cur.push(first);
+        }
+    }
+    finish(&mut cur, &mut out);
+    Some((out, curved))
+}
+
+/// Owns a text page; closed on drop.
+struct TextPage<'a> {
+    bindings: &'a Bindings,
+    handle: FPDF_TEXTPAGE,
+}
+
+impl Drop for TextPage<'_> {
+    fn drop(&mut self) {
+        // SAFETY: handle came from FPDFText_LoadPage and is closed once,
+        // before its page.
+        unsafe { self.bindings.FPDFText_ClosePage(self.handle) }
+    }
 }
 
 impl Drop for Document<'_> {
@@ -228,6 +509,69 @@ fn checked_rect(index: usize, values: [f32; 4]) -> Result<UserRect> {
 }
 
 impl Page<'_> {
+    fn chars(&self, index: usize, to_page: &ToPage) -> Result<Vec<TextChar>> {
+        let b = self.bindings;
+        // SAFETY: the page is live and outlives the text page (dropped first).
+        let handle = unsafe { b.FPDFText_LoadPage(self.handle) };
+        if handle.is_null() {
+            return Err(Error::EvidenceFailed(index));
+        }
+        let text = TextPage {
+            bindings: b,
+            handle,
+        };
+        // SAFETY: text page is live.
+        let n = unsafe { b.FPDFText_CountChars(text.handle) };
+        let n = usize::try_from(n).map_err(|_| Error::EvidenceFailed(index))?;
+        if n > MAX_TEXT_CHARS {
+            return Err(Error::EvidenceTooLarge(index));
+        }
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n as c_int {
+            let (mut ox, mut oy) = (0.0, 0.0);
+            let (mut l, mut r, mut bt, mut t) = (0.0, 0.0, 0.0, 0.0);
+            // SAFETY: i < n on the live text page; outputs are writable.
+            let (u, generated, has_origin, has_box) = unsafe {
+                (
+                    b.FPDFText_GetUnicode(text.handle, i),
+                    b.FPDFText_IsGenerated(text.handle, i),
+                    b.FPDFText_GetCharOrigin(text.handle, i, &mut ox, &mut oy),
+                    b.FPDFText_GetCharBox(text.handle, i, &mut l, &mut r, &mut bt, &mut t),
+                )
+            };
+            // Characters without a position cannot be placed; skip them.
+            if has_origin == 0 || has_box == 0 {
+                continue;
+            }
+            let Some(ch) = char::from_u32(u) else {
+                continue;
+            };
+            let map = |x: f64, y: f64| to_page.apply(Point::new(x, y));
+            let corners = [map(l, bt), map(r, bt), map(l, t), map(r, t)];
+            let bbox = corners.iter().fold(
+                [
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                ],
+                |a, p| [a[0].min(p.x), a[1].min(p.y), a[2].max(p.x), a[3].max(p.y)],
+            );
+            let origin = map(ox, oy);
+            if !bbox.iter().all(|v| v.is_finite()) || !origin.x.is_finite() || !origin.y.is_finite()
+            {
+                continue;
+            }
+            out.push(TextChar {
+                ch,
+                origin,
+                bbox,
+                generated: generated == 1,
+            });
+        }
+        Ok(out)
+    }
+
     fn read_box(&self, index: usize, crop: bool) -> Result<Option<UserRect>> {
         let (mut l, mut b, mut r, mut t) = (0_f32, 0_f32, 0_f32, 0_f32);
 
@@ -415,6 +759,60 @@ impl Layout {
 
 #[cfg(test)]
 mod tests {
+    fn seg(kind: c_int, x: f64, y: f64, close: bool) -> (c_int, Point<PageSpace>, bool) {
+        (kind, Point::new(x, y), close)
+    }
+
+    #[test]
+    fn subpaths_follow_moves_closes_and_curves() {
+        let (m, l, c) = (SEGMENT_MOVETO, SEGMENT_LINETO, SEGMENT_BEZIERTO);
+        // Rectangle closed on its last lineto, then an open line, then a
+        // lone moveto (dropped), then a curve.
+        let raw = [
+            seg(m, 0.0, 0.0, false),
+            seg(l, 10.0, 0.0, false),
+            seg(l, 10.0, 5.0, false),
+            seg(l, 0.0, 5.0, true),
+            seg(m, 20.0, 0.0, false),
+            seg(l, 30.0, 0.0, false),
+            seg(m, 99.0, 99.0, false),
+            seg(m, 0.0, 10.0, false),
+            seg(c, 10.0, 10.0, false),
+            seg(c, 20.0, 10.0, false),
+            seg(c, 30.0, 10.0, false),
+        ];
+        let (paths, curved) = build_subpaths(&raw).unwrap();
+        assert!(curved);
+        assert_eq!(paths.len(), 3);
+        assert_eq!(paths[0].len(), 5, "closed: first point repeated");
+        assert_eq!(paths[0][0], paths[0][4]);
+        assert_eq!(paths[1], vec![Point::new(20.0, 0.0), Point::new(30.0, 0.0)]);
+        assert_eq!(*paths[2].last().unwrap(), Point::new(30.0, 10.0));
+        assert!(paths[2].iter().all(|p| (p.y - 10.0).abs() < 1e-9));
+
+        // Drawing after a close continues from the subpath start.
+        let raw = [
+            seg(m, 0.0, 0.0, false),
+            seg(l, 5.0, 0.0, true),
+            seg(l, 0.0, 5.0, false),
+        ];
+        let (paths, curved) = build_subpaths(&raw).unwrap();
+        assert!(!curved);
+        assert_eq!(paths[1], vec![Point::new(0.0, 0.0), Point::new(0.0, 5.0)]);
+
+        // Malformed: truncated curve, curve without a start, unknown type.
+        assert!(build_subpaths(&[seg(m, 0.0, 0.0, false), seg(c, 1.0, 1.0, false)]).is_none());
+        assert!(
+            build_subpaths(&[
+                seg(c, 1.0, 1.0, false),
+                seg(c, 1.0, 1.0, false),
+                seg(c, 1.0, 1.0, false)
+            ])
+            .is_none()
+        );
+        assert!(build_subpaths(&[seg(7, 0.0, 0.0, false)]).is_none());
+    }
+
     use super::*;
 
     #[cfg(all(windows, target_pointer_width = "64"))]
