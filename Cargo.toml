@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/planpaint-testkit", "spikes/coordinates", "spikes/pdfium-render"]
+members = ["crates/planpaint-testkit", "spikes/coordinates", "spikes/pdfium-render", "spikes/vision"]
 # Spikes build only when asked for (`-p <spike>`), so `cargo test` never needs PDFium.
 default-members = ["crates/planpaint-testkit"]
 

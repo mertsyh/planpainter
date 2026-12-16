@@ -28,3 +28,6 @@ Thumbs.db
 
 # Project caches are derivable and never committed
 **/cache/
+
+# Private local test plans (never committed)
+/testpdfs/

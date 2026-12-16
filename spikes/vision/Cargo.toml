@@ -1,0 +1,13 @@
+[package]
+name = "spike-vision"
+description = "Phase 0 task 0.7 spike: Rust-native region detection (threshold, close, label, containment). Throwaway."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

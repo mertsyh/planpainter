@@ -617,7 +617,15 @@ dependencies = [
  "serde",
  "serde_json",
  "spike-coordinates",
+ "spike-vision",
  "windows-sys",
+]
+
+[[package]]
+name = "spike-vision"
+version = "0.0.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

@@ -1,0 +1,451 @@
+//! Phase 0 task 0.7 spike: Rust-native region detection on a rendered page.
+//!
+//! Pipeline: coverage → ink mask (threshold) → closing by Euclidean dilation of radius
+//! `r` → 4-connected labelling of free space → regrow regions into the dilation ring
+//! (without crossing original ink) → border regions are "outside" → containment
+//! hierarchy (a region enclosed by another region's outer boundary is its child).
+//! Deterministic: no floats in decisions except the exact integer distance transform,
+//! labels numbered in raster order of their first pixel.
+
+pub mod eval;
+
+use std::collections::VecDeque;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Params {
+    /// Coverage (0–255, 255 = black) at or above which a pixel is ink.
+    pub ink_threshold: u8,
+    /// Closing radius in pixels; gaps narrower than about 2·r are sealed.
+    pub close_radius: u32,
+    /// Regions smaller than this many pixels are dropped (noise, hatch cells).
+    pub min_area: u32,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Region {
+    pub id: u32,
+    pub area: u64,
+    /// [x0, y0, x1, y1), pixels.
+    pub bbox: [u32; 4],
+    pub touches_border: bool,
+    /// False when the region was dropped for being smaller than `min_area`.
+    pub kept: bool,
+    pub parent: Option<u32>,
+}
+
+pub struct Segmentation {
+    pub width: u32,
+    pub height: u32,
+    /// 0 = ink / unassigned; otherwise region id (1-based index into `regions`).
+    pub labels: Vec<u32>,
+    pub regions: Vec<Region>,
+}
+
+impl Segmentation {
+    pub fn region(&self, id: u32) -> &Region {
+        &self.regions[id as usize - 1]
+    }
+
+    /// Top-level id of a region: follow parents up.
+    pub fn root(&self, mut id: u32) -> u32 {
+        while let Some(p) = self.region(id).parent {
+            id = p;
+        }
+        id
+    }
+
+    /// Candidate rooms: top-level regions not touching the page border.
+    pub fn rooms(&self) -> Vec<u32> {
+        self.regions
+            .iter()
+            .filter(|r| r.kept && r.parent.is_none() && !r.touches_border)
+            .map(|r| r.id)
+            .collect()
+    }
+}
+
+/// Squared Euclidean distance to the nearest `true` pixel (exact, Felzenszwalb–Huttenlocher).
+pub fn distance2(mask: &[bool], w: usize, h: usize) -> Vec<u64> {
+    const INF: u64 = u64::MAX / 4;
+    let mut g = vec![INF; w * h];
+    // Columns.
+    let mut f = vec![0u64; h.max(w)];
+    let mut d = vec![0u64; h.max(w)];
+    for x in 0..w {
+        for y in 0..h {
+            f[y] = if mask[y * w + x] { 0 } else { INF };
+        }
+        edt_1d(&f[..h], &mut d[..h]);
+        for y in 0..h {
+            g[y * w + x] = d[y];
+        }
+    }
+    for y in 0..h {
+        f[..w].copy_from_slice(&g[y * w..y * w + w]);
+        edt_1d(&f[..w], &mut d[..w]);
+        g[y * w..y * w + w].copy_from_slice(&d[..w]);
+    }
+    g
+}
+
+#[allow(clippy::needless_range_loop)] // index arithmetic mirrors the published algorithm
+fn edt_1d(f: &[u64], d: &mut [u64]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    const INF: u64 = u64::MAX / 4;
+    // Lower envelope of parabolas, integer arithmetic on intersections (as i128).
+    let mut v = vec![0usize; n];
+    let mut z = vec![0i128; n + 1];
+    let mut k = 0usize;
+    let first = (0..n).find(|&q| f[q] < INF);
+    let Some(first) = first else {
+        d.fill(INF);
+        return;
+    };
+    v[0] = first;
+    z[0] = i128::MIN;
+    z[1] = i128::MAX;
+    // Intersection of parabolas from q and p: s = ((f[q]+q²) − (f[p]+p²)) / (2q − 2p).
+    // Compare with floor to stay in integers: envelope test uses s numerators.
+    let inter = |q: usize, p: usize| -> i128 {
+        let num = (f[q] as i128 + (q * q) as i128) - (f[p] as i128 + (p * p) as i128);
+        let den = 2 * (q as i128 - p as i128);
+        num.div_euclid(den)
+    };
+    for q in first + 1..n {
+        if f[q] >= INF {
+            continue;
+        }
+        let mut s = inter(q, v[k]);
+        while s <= z[k] {
+            if k == 0 {
+                break;
+            }
+            k -= 1;
+            s = inter(q, v[k]);
+        }
+        if s <= z[k] && k == 0 {
+            v[0] = q;
+            z[0] = i128::MIN;
+            z[1] = i128::MAX;
+            continue;
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = i128::MAX;
+    }
+    let mut k = 0usize;
+    for (q, out) in d.iter_mut().enumerate() {
+        while z[k + 1] < q as i128 {
+            k += 1;
+        }
+        let dq = q as i128 - v[k] as i128;
+        *out = (dq * dq) as u64 + f[v[k]];
+    }
+}
+
+/// Run the whole pipeline on a coverage image (row-major, 255 = full ink).
+pub fn segment(cov: &[u8], w: u32, h: u32, p: Params) -> Segmentation {
+    let (wu, hu) = (w as usize, h as usize);
+    let ink: Vec<bool> = cov.iter().map(|&c| c >= p.ink_threshold).collect();
+    let r2 = u64::from(p.close_radius) * u64::from(p.close_radius);
+    let closed: Vec<bool> = if p.close_radius == 0 {
+        ink.clone()
+    } else {
+        distance2(&ink, wu, hu).iter().map(|&d| d <= r2).collect()
+    };
+
+    // Label free space (4-connected), union-find, then renumber in raster order.
+    let mut parent: Vec<u32> = (0..(wu * hu) as u32).collect();
+    fn find(p: &mut [u32], mut x: u32) -> u32 {
+        while p[x as usize] != x {
+            p[x as usize] = p[p[x as usize] as usize];
+            x = p[x as usize];
+        }
+        x
+    }
+    for y in 0..hu {
+        for x in 0..wu {
+            let i = y * wu + x;
+            if closed[i] {
+                continue;
+            }
+            for j in [
+                if x > 0 { Some(i - 1) } else { None },
+                if y > 0 { Some(i - wu) } else { None },
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !closed[j] {
+                    let (a, b) = (find(&mut parent, i as u32), find(&mut parent, j as u32));
+                    if a != b {
+                        let (lo, hi) = (a.min(b), a.max(b));
+                        parent[hi as usize] = lo;
+                    }
+                }
+            }
+        }
+    }
+    let mut labels = vec![0u32; wu * hu];
+    let mut root_to_id = std::collections::HashMap::new();
+    let mut next = 1u32;
+    for i in 0..wu * hu {
+        if closed[i] {
+            continue;
+        }
+        let r = find(&mut parent, i as u32);
+        let id = *root_to_id.entry(r).or_insert_with(|| {
+            next += 1;
+            next - 1
+        });
+        labels[i] = id;
+    }
+    drop(parent);
+
+    // Regrow into the dilation ring (free in `ink`, sealed in `closed`) by multi-source
+    // BFS up to `close_radius` steps, never entering original ink. Raster-order seeds.
+    if p.close_radius > 0 {
+        let mut dist = vec![u32::MAX; wu * hu];
+        let mut q = VecDeque::new();
+        for i in 0..wu * hu {
+            if labels[i] != 0 {
+                dist[i] = 0;
+                q.push_back(i);
+            }
+        }
+        while let Some(i) = q.pop_front() {
+            if dist[i] >= p.close_radius {
+                continue;
+            }
+            let (x, y) = (i % wu, i / wu);
+            let nbrs = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < wu).then(|| i + 1),
+                (y > 0).then(|| i - wu),
+                (y + 1 < hu).then(|| i + wu),
+            ];
+            for j in nbrs.into_iter().flatten() {
+                if !ink[j] && labels[j] == 0 && dist[j] == u32::MAX {
+                    labels[j] = labels[i];
+                    dist[j] = dist[i] + 1;
+                    q.push_back(j);
+                }
+            }
+        }
+    }
+
+    // Region stats.
+    let n = (next - 1) as usize;
+    let mut regions: Vec<Region> = (1..=n as u32)
+        .map(|id| Region {
+            id,
+            area: 0,
+            bbox: [u32::MAX, u32::MAX, 0, 0],
+            touches_border: false,
+            kept: true,
+            parent: None,
+        })
+        .collect();
+    for y in 0..hu {
+        for x in 0..wu {
+            let l = labels[y * wu + x];
+            if l == 0 {
+                continue;
+            }
+            let r = &mut regions[l as usize - 1];
+            r.area += 1;
+            r.bbox[0] = r.bbox[0].min(x as u32);
+            r.bbox[1] = r.bbox[1].min(y as u32);
+            r.bbox[2] = r.bbox[2].max(x as u32 + 1);
+            r.bbox[3] = r.bbox[3].max(y as u32 + 1);
+            if x == 0 || y == 0 || x + 1 == wu || y + 1 == hu {
+                r.touches_border = true;
+            }
+        }
+    }
+
+    // Drop small regions (relabel to 0) but keep ids stable.
+    for r in regions.iter_mut() {
+        r.kept = r.area >= u64::from(p.min_area);
+    }
+    for l in labels.iter_mut() {
+        if *l != 0 && regions[*l as usize - 1].area < u64::from(p.min_area) {
+            *l = 0;
+        }
+    }
+
+    let mut seg = Segmentation {
+        width: w,
+        height: h,
+        labels,
+        regions,
+    };
+    containment(&mut seg, p.min_area);
+    seg
+}
+
+/// For each kept, non-border region A (largest first), flood the complement of A inside
+/// A's bbox (expanded by 1) from the bbox edge; kept regions not reached lie inside A's
+/// outer boundary. Their parent is the smallest such A.
+fn containment(seg: &mut Segmentation, min_area: u32) {
+    let (w, h) = (seg.width as usize, seg.height as usize);
+    let mut order: Vec<u32> = seg
+        .regions
+        .iter()
+        .filter(|r| r.area >= u64::from(min_area) && !r.touches_border)
+        .map(|r| r.id)
+        .collect();
+    // Smallest first, so the first container found is the tightest.
+    order.sort_by_key(|&id| (seg.region(id).area, id));
+    let first_px: Vec<Option<usize>> = {
+        let mut v = vec![None; seg.regions.len()];
+        for (i, &l) in seg.labels.iter().enumerate() {
+            if l != 0 && v[l as usize - 1].is_none() {
+                v[l as usize - 1] = Some(i);
+            }
+        }
+        v
+    };
+    let mut parents: Vec<Option<u32>> = vec![None; seg.regions.len()];
+    for &a in &order {
+        let [bx0, by0, bx1, by1] = seg.region(a).bbox;
+        let (x0, y0) = (
+            bx0.saturating_sub(1) as usize,
+            by0.saturating_sub(1) as usize,
+        );
+        let (x1, y1) = ((bx1 as usize + 1).min(w), (by1 as usize + 1).min(h));
+        let bw = x1 - x0;
+        let mut reached = vec![false; bw * (y1 - y0)];
+        let mut q = VecDeque::new();
+        let is_a = |x: usize, y: usize| seg.labels[y * w + x] == a;
+        for y in y0..y1 {
+            for x in [x0, x1 - 1] {
+                if !is_a(x, y) && !reached[(y - y0) * bw + (x - x0)] {
+                    reached[(y - y0) * bw + (x - x0)] = true;
+                    q.push_back((x, y));
+                }
+            }
+        }
+        for x in x0..x1 {
+            for y in [y0, y1 - 1] {
+                if !is_a(x, y) && !reached[(y - y0) * bw + (x - x0)] {
+                    reached[(y - y0) * bw + (x - x0)] = true;
+                    q.push_back((x, y));
+                }
+            }
+        }
+        while let Some((x, y)) = q.pop_front() {
+            let nb = [
+                (x > x0).then(|| (x - 1, y)),
+                (x + 1 < x1).then(|| (x + 1, y)),
+                (y > y0).then(|| (x, y - 1)),
+                (y + 1 < y1).then(|| (x, y + 1)),
+            ];
+            for (nx, ny) in nb.into_iter().flatten() {
+                let k = (ny - y0) * bw + (nx - x0);
+                if !reached[k] && !is_a(nx, ny) {
+                    reached[k] = true;
+                    q.push_back((nx, ny));
+                }
+            }
+        }
+        for &b in &order {
+            if b == a || parents[b as usize - 1].is_some() {
+                continue;
+            }
+            let rb = seg.region(b);
+            if rb.area >= seg.region(a).area {
+                continue;
+            }
+            let [cx0, cy0, cx1, cy1] = rb.bbox;
+            if cx0 < bx0 || cy0 < by0 || cx1 > bx1 || cy1 > by1 {
+                continue;
+            }
+            if let Some(i) = first_px[b as usize - 1] {
+                let (x, y) = (i % w, i / w);
+                if !reached[(y - y0) * bw + (x - x0)] {
+                    parents[b as usize - 1] = Some(a);
+                }
+            }
+        }
+    }
+    for (r, p) in seg.regions.iter_mut().zip(parents) {
+        r.parent = p;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brute(mask: &[bool], w: usize, h: usize) -> Vec<u64> {
+        (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as i64, (i / w) as i64);
+                (0..w * h)
+                    .filter(|&j| mask[j])
+                    .map(|j| {
+                        let (a, b) = ((j % w) as i64 - x, (j / w) as i64 - y);
+                        (a * a + b * b) as u64
+                    })
+                    .min()
+                    .unwrap_or(u64::MAX / 4)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn distance_transform_is_exact() {
+        let (w, h) = (23, 17);
+        let mut s = 7u64;
+        let mask: Vec<bool> = (0..w * h)
+            .map(|_| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (s >> 60) == 0
+            })
+            .collect();
+        assert_eq!(distance2(&mask, w, h), brute(&mask, w, h));
+    }
+
+    /// Two rooms in a box; a 4-px gap in the partition. r=1 leaks, r=2 seals.
+    #[test]
+    fn closing_seals_small_gaps_and_containment_finds_children() {
+        let (w, h) = (60u32, 40u32);
+        let mut cov = vec![0u8; (w * h) as usize];
+        let mut ink = |x0: u32, y0: u32, x1: u32, y1: u32| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    cov[(y * w + x) as usize] = 255;
+                }
+            }
+        };
+        ink(5, 5, 55, 7);
+        ink(5, 33, 55, 35);
+        ink(5, 5, 7, 35);
+        ink(53, 5, 55, 35);
+        ink(29, 7, 31, 18);
+        ink(29, 22, 31, 33); // gap rows 18..22
+        // A small square inside the left room, 5 px from the walls (more than 2·r for r=2).
+        ink(12, 12, 20, 13);
+        ink(12, 20, 20, 21);
+        ink(12, 12, 13, 21);
+        ink(19, 12, 20, 21);
+        let p = |r| Params {
+            ink_threshold: 128,
+            close_radius: r,
+            min_area: 4,
+        };
+        let leak = segment(&cov, w, h, p(1));
+        assert_eq!(leak.rooms().len(), 1, "gap of 4 px is not sealed by r=1");
+        let sealed = segment(&cov, w, h, p(2));
+        assert_eq!(sealed.rooms().len(), 2);
+        let inner = sealed.labels[(16 * w + 16) as usize];
+        let left = sealed.labels[(28 * w + 10) as usize];
+        assert_ne!(inner, 0);
+        assert_eq!(sealed.region(inner).parent, Some(left));
+    }
+}

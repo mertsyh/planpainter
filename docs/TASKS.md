@@ -12,7 +12,7 @@ Order follows `TECHNICAL_REVIEW.md` §12. Fixture generator first, because every
 - [x] 0.4 PDFium spike: inspect boxes/rotation/UserUnit, whole-page and tiled render, path and text extraction; time and peak memory for A3/A1/A0 at 150/300/600 DPI. Includes dependency and license notes for PDFium binaries and binding. **First step:** render every testkit fixture and confirm it matches its ground truth (validates both the generator and the D-017 rotation direction).
 - [x] 0.5 Coordinate spike: typed coordinates; page ↔ raster ↔ PDF user space round-trip tests over all rotation/box fixtures.
 - [x] 0.6 Export spike: compare multiply overlay, underlay, raster overlay with soft mask, full rasterization; re-render and diff, text extractability, file size, opaque white fills.
-- [ ] 0.7 Vision spike (Rust-native): threshold → close → label → containment; IoU, spill, door-gap leakage on fixtures and 1–2 private local plans.
+- [x] 0.7 Vision spike (Rust-native): threshold → close → label → containment; IoU, spill, door-gap leakage on fixtures and 1–2 private local plans.
 - [ ] 0.8 Define quality metrics implementation and baseline visual regression procedure.
 - [ ] 0.9 ADRs for D-017 to D-021; resolve D-010, D-012, D-013 as evidence allows. D-009 stays deferred.
 - [ ] 0.10 Phase 0 architecture report; update ROADMAP/TASKS for Phase 1.
@@ -103,6 +103,24 @@ For each completed task, record:
 - **Limitations:** PDFium is the only viewer checked; no signed, encrypted or annotated inputs; no PDF validator.
 - **Follow-up:** check D-018 in other viewers (Acrobat, pdf.js, Preview) before accepting it; signed-PDF policy; 0.7 vision spike.
 - **Decisions affected:** evidence for D-018 (the Multiply overlay default is supported); none changed.
+
+### 0.7 — Vision spike (2026-12-16)
+- **Changed:**
+  - New crate `spikes/vision`: exact Euclidean distance transform, closing, deterministic labelling, regrow, containment hierarchy, and ground-truth scoring.
+  - New commands in `spike-pdfium-render`: `vision [file.pdf]` and `probe <file.pdf>`.
+  - `.gitignore` now ignores `/testpdfs/`, where the private plans live; they are never committed.
+  - Report: `spikes/vision/RESULTS.md`.
+- **Dependencies:** none new (`serde` only).
+- **Tests:** `cargo clippy -D warnings` OK; `cargo test -p spike-vision` 2 passed (distance transform vs brute force; gap sealing and containment).
+- **Findings:**
+  1. Clean rooms are found with IoU 0.96–0.98, independent of page transforms.
+  2. The dominant error is over-segmentation by non-boundary lines: hatch splits BATH into 30 strips; the real section yields about 1 200 regions from beyond lines, joists and door elevations.
+  3. Plain wall gaps merge rooms, which needs barriers (TR-04).
+  4. Closing (r > 0) does not help and costs 3–4×.
+  5. An A0 page segments in 0.6 s at 100 dpi (178 MiB).
+- **Limitations:** the only real input is a section, not a floor plan; no scanned PDFs; coarse parameter sweep.
+- **Follow-up:** a vector-evidence step (stroke width, hatch and pattern objects, layers) to classify boundary lines before labelling (TR-01), and cell merging as a first-class operation (TR-03). A real floor-plan PDF is needed.
+- **Decisions affected:** evidence for D-014 (Rust-native is sufficient for the raster part), D-026 (≤ 150 dpi analysis) and TR-01; none changed.
 
 ## Rules
 

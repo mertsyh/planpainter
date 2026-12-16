@@ -18,6 +18,7 @@ mod geometry_check;
 mod inspect;
 mod mem;
 mod render;
+mod vision;
 
 use planpaint_testkit::scene::Scene;
 use planpaint_testkit::{catalog, pdf, raster};
@@ -36,10 +37,12 @@ fn main() -> ExitCode {
         Some("extract") => cmd_extract(),
         Some("geometry") => geometry_check::run(),
         Some("export") => export::run(),
+        Some("probe") => cmd_probe(&args[1..]),
+        Some("vision") => vision::run(&args[1..]),
         Some("bench") => bench::driver(&args[1..]),
         Some("bench-one") => bench::child(&args[1..]),
         _ => {
-            Err("usage: spike-pdfium-render <fixtures|tiles|extract|geometry|export|bench>".into())
+            Err("usage: spike-pdfium-render <fixtures|tiles|extract|geometry|export|probe|vision|bench>".into())
         }
     };
     match result {
@@ -319,4 +322,38 @@ fn cmd_extract() -> Result<(), String> {
     }
     let json = serde_json::to_vec_pretty(&rows).map_err(|e| e.to_string())?;
     write(out_dir()?.join("extract.json"), &json)
+}
+
+/// Inspect a local PDF: page geometry, object counts, text, and a 100-dpi preview.
+fn cmd_probe(args: &[String]) -> Result<(), String> {
+    let path = args.first().ok_or("probe <file.pdf>")?;
+    let bytes = std::fs::read(path).map_err(|e| format!("read {path}: {e}"))?;
+    let geoms = spike_coordinates::pdf::read_geometries(&bytes).map_err(|e| e.to_string())?;
+    let lib = ffi::Lib::load(&dll_path())?;
+    let doc = lib.open(bytes.clone())?;
+    let out = out_dir()?.join("probe");
+    for (i, g) in geoms.iter().enumerate() {
+        println!("page {}: {g:?}", i + 1);
+        let page = doc.page(i as i32)?;
+        let insp = inspect::inspect(&page, &bytes)?;
+        let s = page.object_stats();
+        let text: String = page.text()?.chars().iter().map(|c| c.ch).collect();
+        println!(
+            "  pdfium {:.1}x{:.1} rot {} | text objs {} paths {} segments {} images {} forms {} | chars {}",
+            page.width(),
+            page.height(),
+            page.rotation(),
+            s.text,
+            s.path,
+            s.path_segments,
+            s.image,
+            s.form,
+            text.chars().count()
+        );
+        let sample: String = text.chars().take(300).collect();
+        println!("  text sample: {}", sample.replace(['\r', '\n'], " | "));
+        let g = render::render_gray(&page, &insp, 100, Mode::Matrix)?;
+        write(out.join(format!("page{}-100dpi.png", i + 1)), &g.to_png())?;
+    }
+    Ok(())
 }
