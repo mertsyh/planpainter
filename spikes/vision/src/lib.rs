@@ -299,8 +299,13 @@ fn containment(seg: &mut Segmentation, min_area: u32) {
         .filter(|r| r.area >= u64::from(min_area) && !r.touches_border)
         .map(|r| r.id)
         .collect();
-    // Smallest first, so the first container found is the tightest.
-    order.sort_by_key(|&id| (seg.region(id).area, id));
+    // Tightest container first: order by bounding-box area, not pixel area. A thin
+    // ring can enclose an interior with far more pixels than itself.
+    let bbox_area = |id: u32| {
+        let [x0, y0, x1, y1] = seg.region(id).bbox;
+        u64::from(x1 - x0) * u64::from(y1 - y0)
+    };
+    order.sort_by_key(|&id| (bbox_area(id), id));
     let first_px: Vec<Option<usize>> = {
         let mut v = vec![None; seg.regions.len()];
         for (i, &l) in seg.labels.iter().enumerate() {
@@ -358,11 +363,10 @@ fn containment(seg: &mut Segmentation, min_area: u32) {
                 continue;
             }
             let rb = seg.region(b);
-            if rb.area >= seg.region(a).area {
-                continue;
-            }
             let [cx0, cy0, cx1, cy1] = rb.bbox;
-            if cx0 < bx0 || cy0 < by0 || cx1 > bx1 || cy1 > by1 {
+            // A child's bbox lies inside the container's and is strictly smaller, which
+            // also rules out mutual containment.
+            if cx0 < bx0 || cy0 < by0 || cx1 > bx1 || cy1 > by1 || bbox_area(b) >= bbox_area(a) {
                 continue;
             }
             if let Some(i) = first_px[b as usize - 1] {
@@ -409,6 +413,41 @@ mod tests {
             })
             .collect();
         assert_eq!(distance2(&mask, w, h), brute(&mask, w, h));
+    }
+
+    /// A 1-px free ring between two ink outlines encloses a much larger interior:
+    /// the interior must become the ring's child even though it has more pixels.
+    #[test]
+    fn thin_ring_contains_larger_interior() {
+        let (w, h) = (50u32, 50u32);
+        let mut cov = vec![0u8; (w * h) as usize];
+        let mut outline = |x0: u32, y0: u32, x1: u32, y1: u32| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    if x == x0 || y == y0 || x + 1 == x1 || y + 1 == y1 {
+                        cov[(y * w + x) as usize] = 255;
+                    }
+                }
+            }
+        };
+        outline(5, 5, 45, 45);
+        outline(7, 7, 43, 43); // ring of free pixels at distance 1 between the outlines
+        let seg = segment(
+            &cov,
+            w,
+            h,
+            Params {
+                ink_threshold: 128,
+                close_radius: 0,
+                min_area: 4,
+            },
+        );
+        let ring = seg.labels[(6 * w + 20) as usize];
+        let interior = seg.labels[(25 * w + 25) as usize];
+        assert!(ring != 0 && interior != 0 && ring != interior);
+        assert!(seg.region(interior).area > seg.region(ring).area);
+        assert_eq!(seg.region(interior).parent, Some(ring));
+        assert_eq!(seg.rooms(), vec![ring]);
     }
 
     /// Two rooms in a box; a 4-px gap in the partition. r=1 leaks, r=2 seals.

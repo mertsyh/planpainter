@@ -23,8 +23,11 @@ pub struct Score {
     pub rooms: Vec<RoomScore>,
     pub mean_iou: f64,
     pub min_iou: f64,
-    /// Truth rooms whose matched region also covers >5% of another truth room.
+    /// Truth rooms touched (>5% of their area) by a detection that also covers >5% of
+    /// another truth room — evaluated over every detection, not just best matches.
     pub merged_rooms: usize,
+    /// Detections covering >5% of two or more truth rooms.
+    pub merging_detections: usize,
     /// Detected room pixels on truth outside or wall (excluding ignore).
     pub spill_px: u64,
     pub detected_rooms: usize,
@@ -65,7 +68,6 @@ pub fn score(seg: &Segmentation, truth: &[u16]) -> Score {
         }
     }
     let mut scores = Vec::new();
-    let mut merged = 0;
     for t in 0..n_truth {
         let best = (0..rooms.len()).max_by_key(|&d| (overlap[t][d], std::cmp::Reverse(d)));
         let s = match best.filter(|&d| overlap[t][d] > 0) {
@@ -76,9 +78,6 @@ pub fn score(seg: &Segmentation, truth: &[u16]) -> Score {
                     .filter(|&o| o != t)
                     .map(|o| overlap[o][d])
                     .sum();
-                let merges = (0..n_truth)
-                    .any(|o| o != t && overlap[o][d] as f64 > 0.05 * truth_area[o] as f64);
-                merged += usize::from(merges);
                 RoomScore {
                     truth_label: FIRST_ROOM + t as u16,
                     matched: Some(rooms[d]),
@@ -99,13 +98,71 @@ pub fn score(seg: &Segmentation, truth: &[u16]) -> Score {
         };
         scores.push(s);
     }
+    // Merge/leak over every detection, independent of best-match selection.
+    let big = |t: usize, d: usize| overlap[t][d] as f64 > 0.05 * truth_area[t] as f64;
+    let mut merged_flag = vec![false; n_truth];
+    let mut merging_detections = 0;
+    for d in 0..rooms.len() {
+        let touched: Vec<usize> = (0..n_truth).filter(|&t| big(t, d)).collect();
+        if touched.len() >= 2 {
+            merging_detections += 1;
+            for t in touched {
+                merged_flag[t] = true;
+            }
+        }
+    }
+    let merged = merged_flag.iter().filter(|&&f| f).count();
     let ious: Vec<f64> = scores.iter().map(|s| s.iou).collect();
     Score {
         mean_iou: ious.iter().sum::<f64>() / ious.len().max(1) as f64,
         min_iou: ious.iter().cloned().fold(f64::INFINITY, f64::min),
         merged_rooms: merged,
+        merging_detections,
         spill_px: spill,
         detected_rooms: rooms.len(),
         rooms: scores,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Region, Segmentation};
+
+    /// Two rooms each keep 94% in their own detection; a third detection joins the
+    /// remaining 6% of both. The leak must be reported.
+    #[test]
+    fn leak_outside_best_matches_is_reported() {
+        // 1×100 strip: room A = 0..50, room B = 50..100.
+        let truth: Vec<u16> = (0..100).map(|i| if i < 50 { 2 } else { 3 }).collect();
+        let labels: Vec<u32> = (0..100)
+            .map(|i| {
+                if (47..53).contains(&i) {
+                    3
+                } else if i < 50 {
+                    1
+                } else {
+                    2
+                }
+            })
+            .collect();
+        let region = |id| Region {
+            id,
+            area: 0,
+            bbox: [0, 0, 1, 1],
+            touches_border: false,
+            kept: true,
+            parent: None,
+        };
+        let seg = Segmentation {
+            width: 100,
+            height: 1,
+            labels,
+            regions: vec![region(1), region(2), region(3)],
+        };
+        let s = score(&seg, &truth);
+        assert_eq!(s.merging_detections, 1);
+        assert_eq!(s.merged_rooms, 2);
+        assert!(s.rooms.iter().all(|r| r.iou > 0.9));
     }
 }

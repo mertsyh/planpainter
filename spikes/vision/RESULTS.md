@@ -17,7 +17,7 @@ How far does a plain raster pipeline (threshold → closing → label → contai
 4. **Filtering:** regions touching the border are "outside", and regions under 100 pt² are dropped.
 5. **Containment:** a region enclosed by another region's outer boundary becomes its child. Furniture inside a room is therefore part of that room.
 
-Unit tests check the distance transform against brute force, gap sealing at r = 1 vs r = 2, and parent detection.
+Unit tests check the distance transform against brute force, gap sealing at r = 1 vs r = 2, parent detection including a thin ring around a larger interior, and the merge metric on a leak outside the best matches.
 
 ## Results — fixtures
 
@@ -26,9 +26,9 @@ All at 150 dpi, threshold 128, scored against ground truth with doorway pixels i
 | Fixture | r | Rooms found | Mean IoU | Notes |
 |---|---:|---:|---:|---|
 | basic-two-rooms | 0 | 1 | 0.50 | The two rooms are joined by a plain wall gap with no door symbol, so they **merge** |
-| apartment | 0 | 63 | 0.78 | LIVING 0.97, BEDROOM 0.96, KITCHEN 0.98, CLOSET 0.88, **BATH 0.12 (30 fragments)** |
+| apartment | 0 | 63 | 0.78 | LIVING 0.97, BEDROOM 0.96, KITCHEN 0.98, CLOSET 0.88, **BATH 0.12 (30 fragments)**. One detection, the bath-door swing area, covers more than 5% of both LIVING and BATH: **2 rooms merged**. |
 | apartment | 2 | 66 | 0.77 | Closing does not help; BATH drops to 0.06 |
-| apartment-combined (rot270, CropBox, UserUnit 2, …) | 0 | 63 | 0.78 | Identical to `apartment`: page variants do not affect detection |
+| apartment-combined (rot270, CropBox, UserUnit 2, …) | 0 | 63 | 0.78 | Same as `apartment` within rounding: mean IoU differs by at most 4.6·10⁻⁵ across the 12 configurations at 150 dpi; it is not bit-identical |
 
 From the preview `apartment-150dpi-r2.png`:
 - Rooms with solid walls are found cleanly, and furniture correctly becomes children of their room.
@@ -51,7 +51,8 @@ From the preview `apartment-150dpi-r2.png`:
 Render time is 100 ms (100 dpi) and 197 ms (150 dpi).
 
 From the preview `kesit-100dpi-t64-r0.png`:
-- Closed spaces are found and follow the drawn lines precisely.
+- **Qualitative only.** There is no ground truth for this drawing, so every statement in this subsection is a visual observation, not a measurement.
+- Closed spaces are found and visually follow the drawn lines.
 - **Massive over-segmentation, about 1 200 regions.** Thin lines that are not boundaries split the storey spaces:
   - elevation lines seen beyond the cut;
   - partition and column lines;
@@ -62,14 +63,30 @@ From the preview `kesit-100dpi-t64-r0.png`:
 
 ## Findings
 
-1. **Raster segmentation is accurate where lines are true boundaries.** IoU is 0.96–0.98 for clean rooms, the edges are exact, it is deterministic, and it is independent of the page transform.
-2. **The main error is over-segmentation by non-boundary lines, not leakage.** This holds on both the hatched fixture and the real drawing. Hatching, beyond lines, furniture outlines and joist patterns all create closed cells. Raster processing alone cannot tell a cut wall from an elevation line, because both are thin black lines in the section.
-3. **Closing (r > 0) did not help on either input.** It barely changes the fixture IoU, removes nothing structural, and costs 3–4× more time.
-   - Default: r = 0.
-   - Gaps such as plain wall openings need explicit barriers (TR-04), not morphology.
-4. **TR-01 is confirmed.** Vector evidence (stroke width, dash pattern, layer/OCG, hatch pattern objects) is needed to classify lines as boundary vs non-boundary *before* labelling. The 0.4 extraction already provides the path objects; the next step is reading their stroke widths and grouping them.
-5. **TR-03 is needed.** A region hierarchy with "merge selected cells into one room" as a first-class user/agent operation is required. On a real sheet the unit of work is a cluster of cells, not a single raster component.
-6. **Cost is acceptable for interactive use at 100 dpi.** An A0 page is segmented in 0.6 s with 178 MiB peak at r = 0. 150 dpi costs 3×. This supports analysing at ≤ 150 dpi (D-026). Memory is dominated by u32 labels and union-find, and can be reduced later.
+**Measured on labelled fixtures:**
+
+1. **Clean rooms are segmented well.** Rooms with solid walls and door symbols reach IoU 0.96–0.98, or 0.88 for CLOSET, which loses its door-swing wedge.
+   - The results are nearly independent of the page transform (≤ 4.6·10⁻⁵ difference in mean IoU), but not bit-identical.
+   - No boundary-displacement measurement was made, so no claim is made about edge accuracy.
+2. **Hatching causes over-segmentation:** BATH is split into 30 fragments, IoU 0.12.
+3. **Openings merge rooms.** A plain wall gap merges the two rooms of `basic-two-rooms`, and a door-swing area merges LIVING and BATH in `apartment`. That needs barriers (TR-04).
+4. **Closing (r > 0) did not improve any fixture score** and costs 2–3× more time. Default for now: r = 0. This conclusion holds for these fixtures only; on the real drawing only counts and timings were measured.
+
+**Observed on the real section (no ground truth, qualitative):**
+
+5. **The preview shows many regions split by lines that are not room boundaries:** about 1 200 regions. The lines include elevation lines beyond the cut, joists, door and window elevations, and stair treads. Whether over-segmentation dominates leakage on real drawings is **not measured**; it needs labelled real plans.
+6. **Cost:** an A0 page is segmented in 0.6 s at 100 dpi with a 178 MiB peak at r = 0, and in 2.2 s at 150 dpi. This supports analysing at ≤ 150 dpi (D-026). Memory is dominated by u32 labels and union-find.
+
+**Hypotheses for the next step (untested):**
+
+7. **Vector evidence before labelling (TR-01).** Using stroke width, hatch and pattern objects, and layers to separate boundary from non-boundary lines may remove most of the over-segmentation in 2 and 5. The spike did not test this.
+8. **Cell merging (TR-03).** Making "merge these cells into one room" a first-class user/agent operation is the fallback when the evidence is ambiguous.
+
+## Review fixes (Codex, `docs/CODEX_0.7_REVIEW.md`)
+
+- **Containment** ordered candidate containers by pixel area and required the container to have more pixels than the child. That rejected a thin ring around a larger interior. Containers are now ordered by bounding-box area, and the only requirement is a strictly smaller child bounding box. A regression test covers the thin-ring case.
+- **The merge metric** only looked at each room's best match. It now checks every detection, and reports `merging_detections` and `merged_rooms`. A regression test covers a leak hidden outside the best matches; on `apartment` this new metric exposed the LIVING + BATH merge.
+- **The report** overstated three things: exact edges, transform independence, and conclusions from the unlabelled drawing. Those are now separated into measured, qualitative and hypothesis.
 
 ## Limitations
 

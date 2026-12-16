@@ -111,12 +111,12 @@ For each completed task, record:
   - `.gitignore` now ignores `/testpdfs/`, where the private plans live; they are never committed.
   - Report: `spikes/vision/RESULTS.md`.
 - **Dependencies:** none new (`serde` only).
-- **Tests:** `cargo clippy -D warnings` OK; `cargo test -p spike-vision` 2 passed (distance transform vs brute force; gap sealing and containment).
+- **Tests:** `cargo clippy -D warnings` OK; `cargo test -p spike-vision` 4 passed. Codex review (`docs/CODEX_0.7_REVIEW.md`, 4 High) fixed: containment ordering, a merge metric that missed leaks, and overstated claims in RESULTS.md.
 - **Findings:**
-  1. Clean rooms are found with IoU 0.96–0.98, independent of page transforms.
-  2. The dominant error is over-segmentation by non-boundary lines: hatch splits BATH into 30 strips; the real section yields about 1 200 regions from beyond lines, joists and door elevations.
-  3. Plain wall gaps merge rooms, which needs barriers (TR-04).
-  4. Closing (r > 0) does not help and costs 3–4×.
+  1. Clean rooms are found with IoU 0.96–0.98, nearly independent of page transforms (≤ 5·10⁻⁵).
+  2. Hatching splits BATH into 30 strips. On the real section about 1 200 regions were counted; this is a qualitative observation, since that drawing has no ground truth.
+  3. Openings merge rooms (a plain wall gap; LIVING + BATH via a door-swing area), which needs barriers (TR-04).
+  4. Closing (r > 0) did not improve any fixture score and costs 2–3×.
   5. An A0 page segments in 0.6 s at 100 dpi (178 MiB).
 - **Limitations:** the only real input is a section, not a floor plan; no scanned PDFs; coarse parameter sweep.
 - **Follow-up:** a vector-evidence step (stroke width, hatch and pattern objects, layers) to classify boundary lines before labelling (TR-01), and cell merging as a first-class operation (TR-03). A real floor-plan PDF is needed.
