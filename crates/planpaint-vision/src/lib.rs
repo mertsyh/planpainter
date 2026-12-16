@@ -1,0 +1,611 @@
+//! Rust-native region detection on a rendered page (D-014), promoted from
+//! `spikes/vision` (task 2.1). ADR 0005: depends on `planpaint-domain` and
+//! `planpaint-raster` only.
+//!
+//! Pipeline: intensity → ink mask (coverage = 255 − intensity ≥ threshold) →
+//! optional closing by exact Euclidean dilation of radius `r` → 4-connected
+//! labelling of free space → regrow into the dilation ring without crossing
+//! original ink → regions touching the canvas border are "outside" → small
+//! regions dropped → containment hierarchy (a region enclosed by another
+//! region's outer boundary is its child).
+//!
+//! Deterministic: decisions use integers only (the distance transform is exact),
+//! and region ids follow the raster order of each region's first pixel.
+
+use planpaint_raster::{Gray8, LabelMap};
+use std::collections::VecDeque;
+use std::fmt;
+
+/// Version of this algorithm; part of the analysis identity (task 2.3).
+pub const ALGORITHM_VERSION: &str = "planpaint-vision/segment/1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Params {
+    /// Coverage (1–255, 255 = black) at or above which a pixel is ink. Real CAD
+    /// plots draw most lines grey (task 1.10), so low values are expected.
+    pub ink_threshold: u8,
+    /// Closing radius in pixels; gaps narrower than about 2·r are sealed.
+    pub close_radius: u32,
+    /// Regions smaller than this many pixels are dropped (noise, hatch cells).
+    pub min_area: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VisionError {
+    /// A threshold of 0 would make every pixel ink.
+    ZeroInkThreshold,
+    /// The label map could not be built (size limits of `planpaint-raster`).
+    Raster(String),
+}
+
+impl fmt::Display for VisionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ZeroInkThreshold => f.write_str("ink threshold must be at least 1"),
+            Self::Raster(m) => write!(f, "label map: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for VisionError {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Region {
+    pub id: u32,
+    pub area: u64,
+    /// [x0, y0, x1, y1), pixels.
+    pub bbox: [u32; 4],
+    pub touches_border: bool,
+    /// False when the region was dropped for being smaller than `min_area`.
+    pub kept: bool,
+    pub parent: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Segmentation {
+    /// 0 = ink, dropped or unassigned; otherwise a region id (1-based index into
+    /// `regions`).
+    pub labels: LabelMap,
+    pub regions: Vec<Region>,
+}
+
+impl Segmentation {
+    pub fn region(&self, id: u32) -> &Region {
+        &self.regions[id as usize - 1]
+    }
+
+    /// Label at a pixel; 0 outside the canvas.
+    pub fn label(&self, x: u32, y: u32) -> u32 {
+        self.labels.get(x, y).unwrap_or(0)
+    }
+
+    /// Top-level id of a region: follow parents up.
+    pub fn root(&self, mut id: u32) -> u32 {
+        while let Some(p) = self.region(id).parent {
+            id = p;
+        }
+        id
+    }
+
+    /// Candidate rooms: kept top-level regions not touching the canvas border.
+    pub fn rooms(&self) -> Vec<u32> {
+        self.regions
+            .iter()
+            .filter(|r| r.kept && r.parent.is_none() && !r.touches_border)
+            .map(|r| r.id)
+            .collect()
+    }
+
+    /// Per-pixel candidate room: the pixel's top-level region if that is a room
+    /// (see [`Segmentation::rooms`]), else 0. Children (furniture, symbols) count
+    /// as part of their room.
+    pub fn room_labels(&self) -> Vec<u32> {
+        let rooms: std::collections::BTreeSet<u32> = self.rooms().into_iter().collect();
+        self.labels
+            .data()
+            .iter()
+            .map(|&l| {
+                if l == 0 {
+                    return 0;
+                }
+                let root = self.root(l);
+                if rooms.contains(&root) { root } else { 0 }
+            })
+            .collect()
+    }
+}
+
+/// Squared Euclidean distance to the nearest `true` pixel (exact, Felzenszwalb–Huttenlocher).
+pub fn distance2(mask: &[bool], w: usize, h: usize) -> Vec<u64> {
+    const INF: u64 = u64::MAX / 4;
+    let mut g = vec![INF; w * h];
+    // Columns.
+    let mut f = vec![0u64; h.max(w)];
+    let mut d = vec![0u64; h.max(w)];
+    for x in 0..w {
+        for y in 0..h {
+            f[y] = if mask[y * w + x] { 0 } else { INF };
+        }
+        edt_1d(&f[..h], &mut d[..h]);
+        for y in 0..h {
+            g[y * w + x] = d[y];
+        }
+    }
+    for y in 0..h {
+        f[..w].copy_from_slice(&g[y * w..y * w + w]);
+        edt_1d(&f[..w], &mut d[..w]);
+        g[y * w..y * w + w].copy_from_slice(&d[..w]);
+    }
+    g
+}
+
+#[allow(clippy::needless_range_loop)] // index arithmetic mirrors the published algorithm
+fn edt_1d(f: &[u64], d: &mut [u64]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    const INF: u64 = u64::MAX / 4;
+    // Lower envelope of parabolas, integer arithmetic on intersections (as i128).
+    let mut v = vec![0usize; n];
+    let mut z = vec![0i128; n + 1];
+    let mut k = 0usize;
+    let first = (0..n).find(|&q| f[q] < INF);
+    let Some(first) = first else {
+        d.fill(INF);
+        return;
+    };
+    v[0] = first;
+    z[0] = i128::MIN;
+    z[1] = i128::MAX;
+    // Intersection of parabolas from q and p: s = ((f[q]+q²) − (f[p]+p²)) / (2q − 2p).
+    // Compare with floor to stay in integers: envelope test uses s numerators.
+    let inter = |q: usize, p: usize| -> i128 {
+        let num = (f[q] as i128 + (q * q) as i128) - (f[p] as i128 + (p * p) as i128);
+        let den = 2 * (q as i128 - p as i128);
+        num.div_euclid(den)
+    };
+    for q in first + 1..n {
+        if f[q] >= INF {
+            continue;
+        }
+        let mut s = inter(q, v[k]);
+        while s <= z[k] {
+            if k == 0 {
+                break;
+            }
+            k -= 1;
+            s = inter(q, v[k]);
+        }
+        if s <= z[k] && k == 0 {
+            v[0] = q;
+            z[0] = i128::MIN;
+            z[1] = i128::MAX;
+            continue;
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = i128::MAX;
+    }
+    let mut k = 0usize;
+    for (q, out) in d.iter_mut().enumerate() {
+        while z[k + 1] < q as i128 {
+            k += 1;
+        }
+        let dq = q as i128 - v[k] as i128;
+        *out = (dq * dq) as u64 + f[v[k]];
+    }
+}
+
+/// Segments the free space of `image` (intensity, 0 = black).
+pub fn segment(image: &Gray8, p: Params) -> Result<Segmentation, VisionError> {
+    if p.ink_threshold == 0 {
+        return Err(VisionError::ZeroInkThreshold);
+    }
+    let (w, h) = (image.width(), image.height());
+    let (wu, hu) = (w as usize, h as usize);
+    let ink: Vec<bool> = image
+        .data()
+        .iter()
+        .map(|&v| 255 - v >= p.ink_threshold)
+        .collect();
+    let r2 = u64::from(p.close_radius) * u64::from(p.close_radius);
+    let closed: Vec<bool> = if p.close_radius == 0 {
+        ink.clone()
+    } else {
+        distance2(&ink, wu, hu).iter().map(|&d| d <= r2).collect()
+    };
+
+    // Label free space (4-connected), union-find, then renumber in raster order.
+    let mut parent: Vec<u32> = (0..(wu * hu) as u32).collect();
+    fn find(p: &mut [u32], mut x: u32) -> u32 {
+        while p[x as usize] != x {
+            p[x as usize] = p[p[x as usize] as usize];
+            x = p[x as usize];
+        }
+        x
+    }
+    for y in 0..hu {
+        for x in 0..wu {
+            let i = y * wu + x;
+            if closed[i] {
+                continue;
+            }
+            for j in [
+                if x > 0 { Some(i - 1) } else { None },
+                if y > 0 { Some(i - wu) } else { None },
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !closed[j] {
+                    let (a, b) = (find(&mut parent, i as u32), find(&mut parent, j as u32));
+                    if a != b {
+                        let (lo, hi) = (a.min(b), a.max(b));
+                        parent[hi as usize] = lo;
+                    }
+                }
+            }
+        }
+    }
+    let mut labels = vec![0u32; wu * hu];
+    let mut root_to_id = std::collections::HashMap::new();
+    let mut next = 1u32;
+    for i in 0..wu * hu {
+        if closed[i] {
+            continue;
+        }
+        let r = find(&mut parent, i as u32);
+        let id = *root_to_id.entry(r).or_insert_with(|| {
+            next += 1;
+            next - 1
+        });
+        labels[i] = id;
+    }
+    drop(parent);
+
+    // Regrow into the dilation ring (free in `ink`, sealed in `closed`) by multi-source
+    // BFS up to `close_radius` steps, never entering original ink. Raster-order seeds.
+    if p.close_radius > 0 {
+        let mut dist = vec![u32::MAX; wu * hu];
+        let mut q = VecDeque::new();
+        for i in 0..wu * hu {
+            if labels[i] != 0 {
+                dist[i] = 0;
+                q.push_back(i);
+            }
+        }
+        while let Some(i) = q.pop_front() {
+            if dist[i] >= p.close_radius {
+                continue;
+            }
+            let (x, y) = (i % wu, i / wu);
+            let nbrs = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < wu).then(|| i + 1),
+                (y > 0).then(|| i - wu),
+                (y + 1 < hu).then(|| i + wu),
+            ];
+            for j in nbrs.into_iter().flatten() {
+                if !ink[j] && labels[j] == 0 && dist[j] == u32::MAX {
+                    labels[j] = labels[i];
+                    dist[j] = dist[i] + 1;
+                    q.push_back(j);
+                }
+            }
+        }
+    }
+
+    // Region stats.
+    let n = (next - 1) as usize;
+    let mut regions: Vec<Region> = (1..=n as u32)
+        .map(|id| Region {
+            id,
+            area: 0,
+            bbox: [u32::MAX, u32::MAX, 0, 0],
+            touches_border: false,
+            kept: true,
+            parent: None,
+        })
+        .collect();
+    for y in 0..hu {
+        for x in 0..wu {
+            let l = labels[y * wu + x];
+            if l == 0 {
+                continue;
+            }
+            let r = &mut regions[l as usize - 1];
+            r.area += 1;
+            r.bbox[0] = r.bbox[0].min(x as u32);
+            r.bbox[1] = r.bbox[1].min(y as u32);
+            r.bbox[2] = r.bbox[2].max(x as u32 + 1);
+            r.bbox[3] = r.bbox[3].max(y as u32 + 1);
+            if x == 0 || y == 0 || x + 1 == wu || y + 1 == hu {
+                r.touches_border = true;
+            }
+        }
+    }
+
+    // Drop small regions (relabel to 0) but keep ids stable.
+    for r in regions.iter_mut() {
+        r.kept = r.area >= u64::from(p.min_area);
+    }
+    for l in labels.iter_mut() {
+        if *l != 0 && regions[*l as usize - 1].area < u64::from(p.min_area) {
+            *l = 0;
+        }
+    }
+
+    let parents = containment(w, h, &labels, &regions, p.min_area);
+    for (r, parent) in regions.iter_mut().zip(parents) {
+        r.parent = parent;
+    }
+    let labels = LabelMap::new(w, h, labels).map_err(|e| VisionError::Raster(format!("{e:?}")))?;
+    Ok(Segmentation { labels, regions })
+}
+
+/// For each kept, non-border region A (largest first), flood the complement of A inside
+/// A's bbox (expanded by 1) from the bbox edge; kept regions not reached lie inside A's
+/// outer boundary. Their parent is the smallest such A.
+fn containment(
+    width: u32,
+    height: u32,
+    labels: &[u32],
+    regions: &[Region],
+    min_area: u32,
+) -> Vec<Option<u32>> {
+    let (w, h) = (width as usize, height as usize);
+    let region = |id: u32| &regions[id as usize - 1];
+    let mut order: Vec<u32> = regions
+        .iter()
+        .filter(|r| r.area >= u64::from(min_area) && !r.touches_border)
+        .map(|r| r.id)
+        .collect();
+    // Tightest container first: order by bounding-box area, not pixel area. A thin
+    // ring can enclose an interior with far more pixels than itself.
+    let bbox_area = |id: u32| {
+        let [x0, y0, x1, y1] = region(id).bbox;
+        u64::from(x1 - x0) * u64::from(y1 - y0)
+    };
+    order.sort_by_key(|&id| (bbox_area(id), id));
+    let first_px: Vec<Option<usize>> = {
+        let mut v = vec![None; regions.len()];
+        for (i, &l) in labels.iter().enumerate() {
+            if l != 0 && v[l as usize - 1].is_none() {
+                v[l as usize - 1] = Some(i);
+            }
+        }
+        v
+    };
+    let mut parents: Vec<Option<u32>> = vec![None; regions.len()];
+    for &a in &order {
+        let [bx0, by0, bx1, by1] = region(a).bbox;
+        let (x0, y0) = (
+            bx0.saturating_sub(1) as usize,
+            by0.saturating_sub(1) as usize,
+        );
+        let (x1, y1) = ((bx1 as usize + 1).min(w), (by1 as usize + 1).min(h));
+        let bw = x1 - x0;
+        let mut reached = vec![false; bw * (y1 - y0)];
+        let mut q = VecDeque::new();
+        let is_a = |x: usize, y: usize| labels[y * w + x] == a;
+        for y in y0..y1 {
+            for x in [x0, x1 - 1] {
+                if !is_a(x, y) && !reached[(y - y0) * bw + (x - x0)] {
+                    reached[(y - y0) * bw + (x - x0)] = true;
+                    q.push_back((x, y));
+                }
+            }
+        }
+        for x in x0..x1 {
+            for y in [y0, y1 - 1] {
+                if !is_a(x, y) && !reached[(y - y0) * bw + (x - x0)] {
+                    reached[(y - y0) * bw + (x - x0)] = true;
+                    q.push_back((x, y));
+                }
+            }
+        }
+        while let Some((x, y)) = q.pop_front() {
+            let nb = [
+                (x > x0).then(|| (x - 1, y)),
+                (x + 1 < x1).then(|| (x + 1, y)),
+                (y > y0).then(|| (x, y - 1)),
+                (y + 1 < y1).then(|| (x, y + 1)),
+            ];
+            for (nx, ny) in nb.into_iter().flatten() {
+                let k = (ny - y0) * bw + (nx - x0);
+                if !reached[k] && !is_a(nx, ny) {
+                    reached[k] = true;
+                    q.push_back((nx, ny));
+                }
+            }
+        }
+        for &b in &order {
+            if b == a || parents[b as usize - 1].is_some() {
+                continue;
+            }
+            let rb = region(b);
+            let [cx0, cy0, cx1, cy1] = rb.bbox;
+            // A child's bbox lies inside the container's and is strictly smaller, which
+            // also rules out mutual containment.
+            if cx0 < bx0 || cy0 < by0 || cx1 > bx1 || cy1 > by1 || bbox_area(b) >= bbox_area(a) {
+                continue;
+            }
+            if let Some(i) = first_px[b as usize - 1] {
+                let (x, y) = (i % w, i / w);
+                if !reached[(y - y0) * bw + (x - x0)] {
+                    parents[b as usize - 1] = Some(a);
+                }
+            }
+        }
+    }
+    parents
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Coverage (255 = ink) to an intensity image.
+    fn image(cov: &[u8], w: u32, h: u32) -> Gray8 {
+        Gray8::new(w, h, cov.iter().map(|&c| 255 - c).collect()).unwrap()
+    }
+
+    fn brute(mask: &[bool], w: usize, h: usize) -> Vec<u64> {
+        (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as i64, (i / w) as i64);
+                (0..w * h)
+                    .filter(|&j| mask[j])
+                    .map(|j| {
+                        let (a, b) = ((j % w) as i64 - x, (j / w) as i64 - y);
+                        (a * a + b * b) as u64
+                    })
+                    .min()
+                    .unwrap_or(u64::MAX / 4)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn distance_transform_is_exact() {
+        let (w, h) = (23, 17);
+        let mut s = 7u64;
+        let mask: Vec<bool> = (0..w * h)
+            .map(|_| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (s >> 60) == 0
+            })
+            .collect();
+        assert_eq!(distance2(&mask, w, h), brute(&mask, w, h));
+    }
+
+    /// A 1-px free ring between two ink outlines encloses a much larger interior:
+    /// the interior must become the ring's child even though it has more pixels.
+    #[test]
+    fn thin_ring_contains_larger_interior() {
+        let (w, h) = (50u32, 50u32);
+        let mut cov = vec![0u8; (w * h) as usize];
+        let mut outline = |x0: u32, y0: u32, x1: u32, y1: u32| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    if x == x0 || y == y0 || x + 1 == x1 || y + 1 == y1 {
+                        cov[(y * w + x) as usize] = 255;
+                    }
+                }
+            }
+        };
+        outline(5, 5, 45, 45);
+        outline(7, 7, 43, 43); // ring of free pixels at distance 1 between the outlines
+        let seg = segment(
+            &image(&cov, w, h),
+            Params {
+                ink_threshold: 128,
+                close_radius: 0,
+                min_area: 4,
+            },
+        )
+        .unwrap();
+        let ring = seg.label(20, 6);
+        let interior = seg.label(25, 25);
+        assert!(ring != 0 && interior != 0 && ring != interior);
+        assert!(seg.region(interior).area > seg.region(ring).area);
+        assert_eq!(seg.region(interior).parent, Some(ring));
+        assert_eq!(seg.rooms(), vec![ring]);
+        let rooms = seg.room_labels();
+        assert_eq!(
+            rooms[(25 * w + 25) as usize],
+            ring,
+            "child maps to its room"
+        );
+        assert_eq!(rooms[0], 0, "border region is not a room");
+    }
+
+    /// Two rooms in a box; a 4-px gap in the partition. r=1 leaks, r=2 seals.
+    #[test]
+    fn closing_seals_small_gaps_and_containment_finds_children() {
+        let (w, h) = (60u32, 40u32);
+        let mut cov = vec![0u8; (w * h) as usize];
+        let mut ink = |x0: u32, y0: u32, x1: u32, y1: u32| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    cov[(y * w + x) as usize] = 255;
+                }
+            }
+        };
+        ink(5, 5, 55, 7);
+        ink(5, 33, 55, 35);
+        ink(5, 5, 7, 35);
+        ink(53, 5, 55, 35);
+        ink(29, 7, 31, 18);
+        ink(29, 22, 31, 33); // gap rows 18..22
+        // A small square inside the left room, 5 px from the walls (more than 2·r for r=2).
+        ink(12, 12, 20, 13);
+        ink(12, 20, 20, 21);
+        ink(12, 12, 13, 21);
+        ink(19, 12, 20, 21);
+        let p = |r| Params {
+            ink_threshold: 128,
+            close_radius: r,
+            min_area: 4,
+        };
+        let leak = segment(&image(&cov, w, h), p(1)).unwrap();
+        assert_eq!(leak.rooms().len(), 1, "gap of 4 px is not sealed by r=1");
+        let sealed = segment(&image(&cov, w, h), p(2)).unwrap();
+        assert_eq!(sealed.rooms().len(), 2);
+        let inner = sealed.label(16, 16);
+        let left = sealed.label(10, 28);
+        assert_ne!(inner, 0);
+        assert_eq!(sealed.region(inner).parent, Some(left));
+    }
+
+    #[test]
+    fn zero_threshold_is_rejected_and_intensity_is_inverted() {
+        let img = Gray8::filled(4, 4, 255).unwrap();
+        let p = Params {
+            ink_threshold: 0,
+            close_radius: 0,
+            min_area: 1,
+        };
+        assert_eq!(segment(&img, p), Err(VisionError::ZeroInkThreshold));
+        // A white canvas is one free region touching the border: no rooms.
+        let seg = segment(
+            &img,
+            Params {
+                ink_threshold: 1,
+                ..p
+            },
+        )
+        .unwrap();
+        assert_eq!(seg.regions.len(), 1);
+        assert!(seg.rooms().is_empty());
+        // Intensity 200 is coverage 55: ink at threshold 55, free at 56.
+        let grey = Gray8::filled(4, 4, 200).unwrap();
+        assert!(
+            segment(
+                &grey,
+                Params {
+                    ink_threshold: 55,
+                    ..p
+                }
+            )
+            .unwrap()
+            .regions
+            .is_empty()
+        );
+        assert_eq!(
+            segment(
+                &grey,
+                Params {
+                    ink_threshold: 56,
+                    ..p
+                }
+            )
+            .unwrap()
+            .regions
+            .len(),
+            1
+        );
+    }
+}

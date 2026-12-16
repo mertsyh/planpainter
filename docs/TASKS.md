@@ -32,6 +32,32 @@ Order follows ROADMAP Phase 1 and `docs/PHASE0_REPORT.md` §4.
 - [x] 1.9 Integration and determinism tests.
 - [x] 1.10 Vector-evidence experiment on a real floor plan (`spikes/pdfium-render/LAYERS_RESULTS.md`).
 
+## Phase 2 — Vision and region detection
+
+Split into stages; each stage ends green (tests, clippy, check-deps, deny) and with a Codex review before the next starts. Evidence rules: every metric has a negative control; reports separate measured, qualitative and hypothesis.
+
+**2A — Baseline detection in the engine**
+- [x] 2.1 `planpaint-vision`: promote the spike segmenter (ink test, optional closing, labelling, border/min-area, containment) onto `planpaint-raster`; score it on testkit fixtures with the 1.8 metrics.
+- [ ] 2.2 Preprocessing profile (ink threshold/colour test, closing, min area) as part of the analysis identity; testkit fixtures with grey and coloured hairlines (the 1.10 failure) as negative controls.
+
+**2B — Region model and storage**
+- [ ] 2.3 Domain region model: analysis identity (render identity + profile + algorithm version), regions (id, area, bbox, parent, flags).
+- [ ] 2.4 Analysis revisions in the project: content-addressed label map and region metadata (ADR 0003), immutable once written.
+
+**2C — Edit primitives**
+- [ ] 2.5 Barriers: page-space virtual walls applied before labelling; recorded with provenance.
+- [ ] 2.6 Merge and split of cells as operations producing derived regions.
+
+**2D — Evidence and confidence**
+- [ ] 2.7 Vector and text evidence port (PDFium path/text extraction) with the D-013 path-coordinate verification.
+- [ ] 2.8 Confidence features, uncertainty states, conservative gap analysis and proposed barriers.
+
+**2E — Interfaces and evaluation**
+- [ ] 2.9 Region preview and annotated overview images.
+- [ ] 2.10 CLI `analyze` and `regions` commands (`--json`).
+- [ ] 2.11 Visual regression set, including one real plan with labelled truth (maintainer-provided room outlines).
+- [ ] 2.12 Thin MCP slice: open project, inspect page, list regions (D-025).
+
 ## Task reporting format
 
 For each completed task, record:
@@ -296,6 +322,25 @@ For each completed task, record:
   - CI downloads PDFium `chromium/8179` and verifies the archive and DLL SHA-256 against the digests recorded in spike 0.4. A mismatch fails the job. The native tests therefore run in CI instead of skipping.
 - **Measured:** whole vs tiled at 150 dpi differ in 455 / 3 337 / 2 892 pixels (0.02–0.08%). This is consistent with 0.4 R4 and is why the tile grid is part of the render identity.
 - **Tests:** workspace with PDFium, 120 passed and 0 failed. The CI extract and digest commands were simulated locally, and both digests match. clippy and fmt are clean.
+
+### 2.1 — Baseline segmenter in the engine (2026-12-16)
+- **Changed:** new crate `planpaint-vision`, the spike 0.7 segmenter ported onto `planpaint-raster`. It changes no algorithm decisions.
+  - Input is a `Gray8` intensity image, and ink means coverage (255 − intensity) ≥ threshold. A threshold of 0 is rejected.
+  - Output is a `LabelMap` plus regions (id, area, bbox, border flag, kept, parent).
+  - `room_labels()` maps each pixel to its top-level room, so children such as furniture count as part of that room.
+  - `ALGORITHM_VERSION` = `planpaint-vision/segment/1`, for the analysis identity (2.3).
+  - Dependencies: domain and raster only. check-deps passes.
+- **Baseline:** `crates/planpaint/tests/vision_baseline.rs` renders three fixtures through the facade with PDFium at 150 dpi (thr 128, r 0, min 100 pt²) and scores them with the 1.8 metrics. Goldens are `tests/visual-regression/goldens/v1/vision-*-150.json`; an intended change is re-blessed with `PLANPAINT_BLESS=1`. The results reproduce spike 0.7 exactly:
+
+  | Fixture | Rooms found | Mean IoU | Merged | Fragments | Boundary F |
+  |---|---:|---:|---:|---:|---:|
+  | basic-two-rooms | 1 | 0.50 | 2 | 0 | 0.93 |
+  | apartment | 63 | 0.78 | 2 | 62 | 0.40 |
+  | apartment-combined | 63 | 0.78 | 2 | 62 | 0.40 |
+
+  Known failures are asserted explicitly: the plain wall gap merges two rooms, hatching shatters a room into ≥10 fragments, and at least 3 rooms are clean (IoU ≥ 0.95).
+- **Negative control:** a tampered golden (`detected_rooms` 63 → 64) fails the test.
+- **Tests:** workspace with PDFium, 125 passed. fmt, clippy, check-deps and deny are clean.
 
 ## Rules
 

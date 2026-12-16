@@ -17,3 +17,8 @@ planpaint-pdf-pdfium = { path = "../planpaint-pdf-pdfium" }
 planpaint-raster = { path = "../planpaint-raster" }
 planpaint-store-fs = { path = "../planpaint-store-fs" }
 serde.workspace = true
+
+[dev-dependencies]
+planpaint-testkit = { path = "../planpaint-testkit" }
+planpaint-vision = { path = "../planpaint-vision" }
+serde_json.workspace = true

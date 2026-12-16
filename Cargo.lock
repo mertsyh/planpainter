@@ -531,7 +531,10 @@ dependencies = [
  "planpaint-pdf-pdfium",
  "planpaint-raster",
  "planpaint-store-fs",
+ "planpaint-testkit",
+ "planpaint-vision",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -599,6 +602,15 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "planpaint-vision"
+version = "0.0.0"
+dependencies = [
+ "planpaint-domain",
+ "planpaint-raster",
+ "planpaint-testkit",
 ]
 
 [[package]]

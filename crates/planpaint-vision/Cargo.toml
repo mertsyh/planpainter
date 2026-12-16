@@ -1,0 +1,18 @@
+[package]
+name = "planpaint-vision"
+description = "Rust-native region detection (D-014): ink mask, closing, labelling, containment."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+planpaint-domain = { path = "../planpaint-domain" }
+planpaint-raster = { path = "../planpaint-raster" }
+
+[dev-dependencies]
+planpaint-testkit = { path = "../planpaint-testkit" }
