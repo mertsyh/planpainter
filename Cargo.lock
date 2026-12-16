@@ -523,6 +523,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ad78bf43dcf80e8f950c92b84f938a0fc7590b7f6866fbcbeca781609c115590"
 
 [[package]]
+name = "planpaint"
+version = "0.0.0"
+dependencies = [
+ "planpaint-application",
+ "planpaint-domain",
+ "planpaint-pdf-pdfium",
+ "planpaint-raster",
+ "planpaint-store-fs",
+ "serde",
+]
+
+[[package]]
 name = "planpaint-application"
 version = "0.0.0"
 dependencies = [
@@ -533,6 +545,13 @@ dependencies = [
 [[package]]
 name = "planpaint-cli"
 version = "0.0.0"
+dependencies = [
+ "planpaint",
+ "planpaint-testkit",
+ "png",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "planpaint-domain"

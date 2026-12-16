@@ -37,11 +37,16 @@ pub struct Worker {
 }
 
 impl Worker {
+    /// Starts the worker with the DLL named by `PLANPAINT_PDFIUM_DLL`.
     pub fn start() -> Result<Self> {
         let path = std::env::var_os("PLANPAINT_PDFIUM_DLL")
             .map(PathBuf::from)
             .ok_or(Error::MissingDll)?;
+        Self::start_with_path(path)
+    }
 
+    /// Starts the worker with an explicit absolute DLL path.
+    pub fn start_with_path(path: PathBuf) -> Result<Self> {
         if !path.is_absolute() {
             return Err(Error::RelativeDllPath);
         }

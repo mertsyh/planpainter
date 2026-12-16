@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/planpaint-domain",
     "crates/planpaint-raster",
+    "crates/planpaint",
     "crates/planpaint-application",
     "crates/planpaint-pdf-pdfium",
     "crates/planpaint-store-fs",
@@ -18,6 +19,7 @@ members = [
 default-members = [
     "crates/planpaint-domain",
     "crates/planpaint-raster",
+    "crates/planpaint",
     "crates/planpaint-application",
     "crates/planpaint-pdf-pdfium",
     "crates/planpaint-store-fs",

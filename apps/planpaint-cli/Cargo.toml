@@ -8,3 +8,16 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[[bin]]
+name = "planpaint"
+path = "src/main.rs"
+
+[dependencies]
+planpaint = { path = "../../crates/planpaint" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+planpaint-testkit = { path = "../../crates/planpaint-testkit" }
+png = "0.18.1"

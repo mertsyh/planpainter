@@ -27,7 +27,7 @@ Order follows ROADMAP Phase 1 and `docs/PHASE0_REPORT.md` §4.
 - [x] 1.4 Versioned project schema and project creation/opening (ADR 0003 skeleton).
 - [x] 1.5 Page rendering with render profile and cache; tiled path under a memory budget.
 - [x] 1.6 PNG export.
-- [ ] 1.7 CLI: create, import, inspect, render, export.
+- [x] 1.7 CLI: create, import, inspect, render, export.
 - [ ] 1.8 Testkit metrics module and first golden baselines (`docs/QUALITY_METRICS.md`).
 - [ ] 1.9 Integration and determinism tests.
 - [x] 1.10 Vector-evidence experiment on a real floor plan (`spikes/pdfium-render/LAYERS_RESULTS.md`).
@@ -257,6 +257,28 @@ For each completed task, record:
   - store-fs cache: 3 tests — round trip, corrupt file, dimension mismatch.
   - PDFium: tiled equals whole on an axis-aligned fixture at 72 dpi. This control does not claim general equivalence (0.4 R4).
   - All workspace tests pass with the DLL; clippy, check-deps and deny are clean.
+
+### 1.7 — Facade and CLI (2026-12-16)
+- **Changed:**
+  - New facade crate `planpaint` (ADR 0005):
+    - `Engine::start(dll)` (one per process), `create_project` (the PDF is opened and cross-checked before any directory is written), `inspect` (per-page size, rotation and UserUnit, or the explicit rejection reason), `render` (through `render_page` and the project cache) and `export_png`.
+    - Errors have kinds (engine, pdf, project, input, io).
+    - `Worker::start_with_path` was added.
+  - `apps/planpaint-cli`, binary `planpaint`:
+    - Commands `create`, `inspect`, `render` and `export-png`. Import is part of `create`.
+    - Options `--page` (1-based), `--dpi`, `--tile`, `--budget-mib`, `--out`, `--json` and the global `--pdfium`. There are no CLI dependencies beyond serde_json.
+    - Exit codes: 0 ok, 1 error, 2 usage. With `--json`, errors print as `{"error":{"kind","message"}}`.
+- **Tests:**
+  - CLI end to end on the rotated, cropped, UserUnit fixture:
+    - `inspect` returns the same data as `create`, with sizes matching the fixture;
+    - the PNG size is `round(size · dpi / 72)`;
+    - a second export is served from the cache, with identical bytes and still one cache entry;
+    - a tiled export at another dpi gets a new cache entry;
+    - a missing page reports 1-based numbers;
+    - a non-empty directory, a tampered source and a non-PDF are rejected, and a failed import leaves no directory.
+  - Usage errors are tested without the engine.
+  - Manual run on the private real plan: create, inspect, then 150 dpi export in 0.8 s, served from the cache the second time.
+  - clippy, check-deps and deny are clean.
 
 ## Rules
 

@@ -1,0 +1,19 @@
+[package]
+name = "planpaint"
+description = "Facade: wires the engine crates and adapters; the only crate apps depend on (ADR 0005)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+planpaint-application = { path = "../planpaint-application" }
+planpaint-domain = { path = "../planpaint-domain" }
+planpaint-pdf-pdfium = { path = "../planpaint-pdf-pdfium" }
+planpaint-raster = { path = "../planpaint-raster" }
+planpaint-store-fs = { path = "../planpaint-store-fs" }
+serde.workspace = true
