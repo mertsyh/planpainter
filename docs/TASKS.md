@@ -330,7 +330,7 @@ For each completed task, record:
   - `room_labels()` maps each pixel to its top-level room, so children such as furniture count as part of that room.
   - `ALGORITHM_VERSION` = `planpaint-vision/segment/1`, for the analysis identity (2.3).
   - Dependencies: domain and raster only. check-deps passes.
-- **Baseline:** `crates/planpaint/tests/vision_baseline.rs` renders three fixtures through the facade with PDFium at 150 dpi (thr 128, r 0, min 100 pt²) and scores them with the 1.8 metrics. Goldens are `tests/visual-regression/goldens/v1/vision-*-150.json`; an intended change is re-blessed with `PLANPAINT_BLESS=1`. The results reproduce spike 0.7 exactly:
+- **Baseline:** `crates/planpaint/tests/vision_baseline.rs` renders three fixtures through the facade with PDFium at 150 dpi (thr 128, r 0, min 100 pt²) and scores them with the 1.8 metrics. Goldens are `tests/visual-regression/goldens/v1/vision-*-150.json`; an intended change is re-blessed with `PLANPAINT_BLESS=1`. Rooms found and mean IoU match spike 0.7. The fragment counts are **not** comparable: the 1.8 metric counts every distinct intersecting candidate minus one (BATH 58), while the spike counted overlaps above 1% (BATH 30). Matching also changed from largest overlap to highest IoU (Codex 2A review):
 
   | Fixture | Rooms found | Mean IoU | Merged | Fragments | Boundary F |
   |---|---:|---:|---:|---:|---:|
@@ -365,6 +365,15 @@ For each completed task, record:
 - **New known failure:** outlined walls are hollow, so at thr 32 their interiors become 14 extra enclosed "rooms" (77 vs 63), with about 150 k px of spill onto wall pixels. Detecting walls drawn as pairs of lines belongs to 2.7/2.8 (vector evidence and confidence).
 - **Goldens:** `vision-apartment-grey-hairlines-150.json` and `vision-apartment-coloured-pens-150.json`, both with the default profile. The test asserts three things: thr 128 has mean IoU < 0.2 on both light-ink fixtures (negative control); the default profile is within 0.02 of black; and the hollow-wall failure is present.
 - **Tests:** workspace with PDFium, 131 passed. fmt, clippy, check-deps and deny are clean.
+
+### 2A review fixes (2026-12-16)
+- **Codex review** (read-only, Critical/High only): `docs/CODEX_2A_REVIEW.md`, two High findings, both fixed.
+  - **`Profile::params` used f64 and flipped exact boundaries.** 0.36 pt at 100 dpi gave 0.49999… px, so a radius of 0 instead of 1. 1296 pt² at 110 dpi gave 3024 instead of 3025 px². Now:
+    - the conversion is exact integer arithmetic: the radius rounds half up, the area truncates;
+    - analysis requires a whole-number dpi in 1..=10 000, and fractional dpi is rejected;
+    - both boundaries are regression tests (the old formula fails them), and every value 0..2000 at 8 dpis is checked against exact rational arithmetic.
+  - **The 2.1 log claimed exact reproduction of spike 0.7.** Fragment counts use a different definition, and matching changed. The entry is corrected.
+- Baseline goldens are unchanged (all profiles in them use r 0 at 150 dpi).
 
 ## Rules
 

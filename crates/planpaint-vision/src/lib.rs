@@ -19,6 +19,9 @@ use std::fmt;
 /// Version of this algorithm; part of the analysis identity (task 2.3).
 pub const ALGORITHM_VERSION: &str = "planpaint-vision/segment/1";
 
+/// Largest dpi accepted for analysis.
+pub const MAX_DPI: u32 = 10_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Params {
     /// Coverage (1–255, 255 = black) at or above which a pixel is ink. Real CAD
@@ -54,25 +57,27 @@ impl Profile {
         min_area_pt2: 100,
     };
 
-    /// Pixel parameters at `dpi`. The radius rounds to the nearest pixel; the
-    /// area truncates, as in spike 0.7, so its baselines are unchanged.
+    /// Pixel parameters at `dpi`, computed exactly in integers: the radius
+    /// rounds half up to the nearest pixel, the area truncates (as in spike
+    /// 0.7, so its baselines are unchanged). Analysis needs a whole-number dpi
+    /// so that boundary cases cannot flip on floating-point error (Codex 2A
+    /// review); fractional values are rejected.
     pub fn params(&self, dpi: f64) -> Result<Params, VisionError> {
-        if !(dpi.is_finite() && dpi > 0.0) {
+        if !(dpi.is_finite() && dpi >= 1.0 && dpi <= f64::from(MAX_DPI) && dpi.fract() == 0.0) {
             return Err(VisionError::InvalidDpi);
         }
         if self.ink_threshold == 0 {
             return Err(VisionError::ZeroInkThreshold);
         }
-        let scale = dpi / 72.0;
-        let radius = (f64::from(self.close_radius_cpt) / 100.0 * scale).round();
-        let area = (f64::from(self.min_area_pt2) * scale * scale).floor();
-        if radius > f64::from(u32::MAX) || area > f64::from(u32::MAX) {
-            return Err(VisionError::InvalidDpi);
-        }
+        let dpi = dpi as u128;
+        // radius_px = cpt / 100 · dpi / 72, rounded half up.
+        let radius = (2 * u128::from(self.close_radius_cpt) * dpi + 7200) / 14400;
+        // area_px = pt² · (dpi / 72)², truncated.
+        let area = u128::from(self.min_area_pt2) * dpi * dpi / 5184;
         Ok(Params {
             ink_threshold: self.ink_threshold,
-            close_radius: radius as u32,
-            min_area: area as u32,
+            close_radius: u32::try_from(radius).map_err(|_| VisionError::InvalidDpi)?,
+            min_area: u32::try_from(area).map_err(|_| VisionError::InvalidDpi)?,
         })
     }
 
@@ -89,7 +94,8 @@ impl Profile {
 pub enum VisionError {
     /// A threshold of 0 would make every pixel ink.
     ZeroInkThreshold,
-    /// The render resolution is not a positive finite number, or too large.
+    /// The dpi is not a whole number in 1..=MAX_DPI, or the profile does not
+    /// fit in pixel parameters at that dpi.
     InvalidDpi,
     /// The label map could not be built (size limits of `planpaint-raster`).
     Raster(String),
@@ -99,7 +105,7 @@ impl fmt::Display for VisionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ZeroInkThreshold => f.write_str("ink threshold must be at least 1"),
-            Self::InvalidDpi => f.write_str("dpi must be positive, finite and in range"),
+            Self::InvalidDpi => write!(f, "analysis needs a whole-number dpi in 1..={MAX_DPI}"),
             Self::Raster(m) => write!(f, "label map: {m}"),
         }
     }
@@ -640,7 +646,41 @@ mod tests {
             "1.5 px rounds half away from zero"
         );
         assert_eq!(p.canonical(), "thr128-r150cpt-min100pt2");
-        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e300] {
+        // Exact boundaries that f64 arithmetic got wrong (Codex 2A review):
+        // 0.36 pt at 100 dpi is exactly 0.5 px -> 1; 1296 pt² at 110 dpi is
+        // exactly 3025 px².
+        let edge = Profile {
+            ink_threshold: 1,
+            close_radius_cpt: 36,
+            min_area_pt2: 1296,
+        };
+        assert_eq!(edge.params(100.0).unwrap().close_radius, 1);
+        assert_eq!(edge.params(110.0).unwrap().min_area, 3025);
+        // Exhaustive check against exact rational arithmetic.
+        for dpi in [1u128, 71, 72, 100, 110, 150, 300, 600] {
+            for v in 0..2000u32 {
+                let q = Profile {
+                    ink_threshold: 1,
+                    close_radius_cpt: v,
+                    min_area_pt2: v,
+                };
+                let got = q.params(dpi as f64).unwrap();
+                let (n, d) = (u128::from(v) * dpi, 7200u128);
+                let want_r = n / d + u128::from(2 * (n % d) >= d);
+                assert_eq!(u128::from(got.close_radius), want_r, "r {v} @ {dpi}");
+                assert_eq!(u128::from(got.min_area), u128::from(v) * dpi * dpi / 5184);
+            }
+        }
+        for bad in [
+            0.0,
+            -1.0,
+            0.5,
+            150.5,
+            10_001.0,
+            f64::NAN,
+            f64::INFINITY,
+            1e300,
+        ] {
             assert_eq!(p.params(bad), Err(VisionError::InvalidDpi), "{bad}");
         }
         let zero = Profile {
