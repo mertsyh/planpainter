@@ -1,0 +1,30 @@
+/target
+/dist
+/build
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.env
+.env.*
+!.env.example
+
+# Local plans and generated project data
+/private-fixtures/
+/local-projects/
+/outputs/
+*.pdf
+*.psd
+*.tif
+*.tiff
+
+# Small, license-clear test fixtures may be committed.
+# Prefer generating fixtures at test time (see docs/TASKS.md 0.3).
+!/tests/fixtures/**/*.pdf
+!/tests/fixtures/**/*.tif
+!/tests/fixtures/**/*.tiff
+
+# Project caches are derivable and never committed
+**/cache/

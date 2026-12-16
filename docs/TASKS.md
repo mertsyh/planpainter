@@ -1,0 +1,70 @@
+# Task Board
+
+This is the shared task source for all contributors and coding agents. Keep it current. Do not mark a task done without tests or evidence. Phase and handoff status live in `PROJECT_STATUS.md`.
+
+## Phase 0 — Architecture validation
+
+Order follows `TECHNICAL_REVIEW.md` §12. Fixture generator first, because every spike measures against it.
+
+- [x] 0.1 Repository hygiene: `git init`, fixture-friendly `.gitignore`, `AGENTS.md`/`CLAUDE.md` pointers, low-priority doc conflicts fixed.
+- [x] 0.2 Record cheap decisions: D-007, D-014 (amended), D-016 accepted; other review items recorded (D-017 to D-026).
+- [x] 0.3 Minimal Cargo workspace skeleton for spikes + synthetic plan fixture generator (rooms, door gaps, furniture, text, hatches, rotation, CropBox, UserUnit, OCG, white background rectangle) with ground-truth masks. Rendering of the generated PDFs is verified in 0.4.
+- [ ] 0.4 PDFium spike: inspect boxes/rotation/UserUnit, whole-page and tiled render, path and text extraction; time and peak memory for A3/A1/A0 at 150/300/600 DPI. Includes dependency and license notes for PDFium binaries and binding. **First step:** render every testkit fixture and confirm it matches its ground truth (validates both the generator and the D-017 rotation direction).
+- [ ] 0.5 Coordinate spike: typed coordinates; page ↔ raster ↔ PDF user space round-trip tests over all rotation/box fixtures.
+- [ ] 0.6 Export spike: compare multiply overlay, underlay, raster overlay with soft mask, full rasterization; re-render and diff, text extractability, file size, opaque white fills.
+- [ ] 0.7 Vision spike (Rust-native): threshold → close → label → containment; IoU, spill, door-gap leakage on fixtures and 1–2 private local plans.
+- [ ] 0.8 Define quality metrics implementation and baseline visual regression procedure.
+- [ ] 0.9 ADRs for D-017 to D-021; resolve D-010, D-012, D-013 as evidence allows. D-009 stays deferred.
+- [ ] 0.10 Phase 0 architecture report; update ROADMAP/TASKS for Phase 1.
+
+## Phase 1 — Foundation
+
+- [ ] Define versioned project schema.
+- [ ] Implement project creation/opening.
+- [ ] Implement PDF metadata inspection.
+- [ ] Implement page rendering and cache.
+- [ ] Implement PNG export.
+- [ ] Add CLI interface.
+- [ ] Add unit and integration tests.
+
+## Task reporting format
+
+For each completed task, record:
+- What changed.
+- Files/modules changed.
+- Tests run and results.
+- Known limitations.
+- Follow-up tasks.
+- Any architecture decision affected.
+
+## Completed task log
+
+### 0.1 + 0.2 — Repository hygiene and decision recording (2026-12-16)
+- **Changed:** git repository initialized; `.gitignore` allows fixture files under `tests/fixtures/`; added `AGENTS.md` and `CLAUDE.md` pointers; canonical reading list in `AI_WORKFLOW.md`; README/CONTRIBUTING link to it; status moved out of TASKS; spec §5.2/§5.5/§5.7/§8 and FILE_FORMATS updated per approved review items; `DECISIONS.md` updated (D-007, D-013, D-014, D-016 to D-026); `docs/adr/README.md` added.
+- **Tests:** none (documentation only).
+- **Limitations:** ADRs for D-017 to D-021 still to be written with Phase 0 evidence.
+- **Follow-up:** task 0.3. (Rust 1.100.1 installed on the dev machine 2026-12-16.)
+
+### 0.3 — Workspace skeleton and synthetic fixture generator (2026-12-16)
+- **Changed:** root `Cargo.toml` (workspace, edition 2024, `unsafe_code` forbidden, clippy warnings), `rust-toolchain.toml` (stable + rustfmt/clippy), `spikes/README.md`, new dev-only crate `crates/planpaint-testkit`:
+  - `geometry` — `PagePoint`, `Polygon` in canonical page space.
+  - `page` — `PageSetup`, MediaBox/CropBox, `/Rotate`, `/UserUnit`, canonical → PDF user space transform (D-017 prototype).
+  - `scene` — walls, rooms, openings with door swings, furniture, hatches, text; validation.
+  - `pdf` — minimal deterministic PDF writer (uncompressed, no timestamps), optional-content layer support.
+  - `raster` — exact ground-truth label maps (outside 0, wall 1, rooms 2.., ignore 65535), pixel-centre convention.
+  - `truth` — `*.truth.json` schema (`planpaint-fixture-truth` v1).
+  - `fixtures` — catalog of 11 fixtures: `basic-two-rooms`, `apartment` and 9 page variants (rot90/180/270, cropbox, userunit2, white-bg, ocg-visible, ocg-hidden, combined).
+  - `bin/planpaint-fixtures` — writes PDF, truth JSON, 16-bit label maps, and colour previews (default `target/fixtures`, DPI 72 and 150).
+- **Dependencies:** `png` (label-map and preview PNGs), `serde` + `serde_json` (truth JSON). All MIT/Apache-2.0, pure Rust (D-016). No PDF library: the writer is ~250 lines.
+- **Tests:** `cargo fmt --all --check` OK; `cargo clippy --all-targets -- -D warnings` OK; `cargo test`: 21 passed (13 unit, 8 integration): PDF structure (xref offsets, `/Length`, trailer), determinism (byte-identical PDF/PNG/JSON), exact room areas at 72 dpi (no wall/opening overlap), identical ground truth across all page variants, room labels inside their rooms, page attributes written as declared, transform round-trip and CropBox corner mapping for all rotations/UserUnits/margins.
+- **Visual check:** label-map preview of `apartment` inspected: 5 rooms, walls, 5 openings as expected. The PDFs themselves were **not** rendered (no renderer on the machine yet).
+- **Limitations:** the `/Rotate` direction assumption (clockwise) and PDF render output are unverified until 0.4; text bounding boxes are not in the truth (only baseline start and size); no curved/irregular walls or hatched walls yet; fixtures only cover A4/A3.
+- **Follow-up:** 0.4 — render all fixtures with PDFium and compare against ground truth.
+- **Decisions affected:** none changed; provides the test bed for D-013, D-017, D-018, D-026.
+
+## Rules
+
+- Do not implement future-phase features just because they seem convenient.
+- Do not introduce a dependency without explaining why it is needed.
+- Do not silently change an accepted decision.
+- If a task reveals a conflict in the specification, stop and propose an update before implementing a broad change.

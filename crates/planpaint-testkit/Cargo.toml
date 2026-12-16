@@ -1,0 +1,15 @@
+[package]
+name = "planpaint-testkit"
+description = "Development-only test kit: synthetic architectural plan fixtures with ground truth (Phase 0, task 0.3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+png = "0.18.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
