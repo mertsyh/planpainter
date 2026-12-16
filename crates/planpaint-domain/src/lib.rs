@@ -8,11 +8,13 @@
 //! Promoted from `spikes/coordinates` (task 1.2). The PDF metadata reader stays
 //! with the PDF adapter (`planpaint-pdf-pdfium`, task 1.3).
 
+pub mod analysis;
 pub mod geometry;
 pub mod project;
 pub mod render;
 pub mod space;
 
+pub use analysis::{AnalysisIdentity, Region, RegionError, RegionRef, Regions};
 pub use geometry::{GeometryError, PageGeometry, RasterGrid, Rotation, UserRect, Window};
 pub use project::{Project, Sha256, SourceDocument};
 pub use render::{Layout, ProfileError, RenderIdentity, RenderProfile};

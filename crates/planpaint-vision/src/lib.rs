@@ -12,6 +12,7 @@
 //! Deterministic: decisions use integers only (the distance transform is exact),
 //! and region ids follow the raster order of each region's first pixel.
 
+pub use planpaint_domain::{Region, RegionError, Regions};
 use planpaint_raster::{Gray8, LabelMap};
 use std::collections::VecDeque;
 use std::fmt;
@@ -97,6 +98,8 @@ pub enum VisionError {
     /// The dpi is not a whole number in 1..=MAX_DPI, or the profile does not
     /// fit in pixel parameters at that dpi.
     InvalidDpi,
+    /// Internal invariant broken: the region list failed domain validation.
+    Region(RegionError),
     /// The label map could not be built (size limits of `planpaint-raster`).
     Raster(String),
 }
@@ -107,6 +110,7 @@ impl fmt::Display for VisionError {
             Self::ZeroInkThreshold => f.write_str("ink threshold must be at least 1"),
             Self::InvalidDpi => write!(f, "analysis needs a whole-number dpi in 1..={MAX_DPI}"),
             Self::Raster(m) => write!(f, "label map: {m}"),
+            Self::Region(e) => write!(f, "region list: {e}"),
         }
     }
 }
@@ -114,28 +118,18 @@ impl fmt::Display for VisionError {
 impl std::error::Error for VisionError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Region {
-    pub id: u32,
-    pub area: u64,
-    /// [x0, y0, x1, y1), pixels.
-    pub bbox: [u32; 4],
-    pub touches_border: bool,
-    /// False when the region was dropped for being smaller than `min_area`.
-    pub kept: bool,
-    pub parent: Option<u32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segmentation {
     /// 0 = ink, dropped or unassigned; otherwise a region id (1-based index into
     /// `regions`).
     pub labels: LabelMap,
-    pub regions: Vec<Region>,
+    pub regions: Regions,
 }
 
 impl Segmentation {
     pub fn region(&self, id: u32) -> &Region {
-        &self.regions[id as usize - 1]
+        self.regions
+            .get(id)
+            .expect("region id from this segmentation")
     }
 
     /// Label at a pixel; 0 outside the canvas.
@@ -144,20 +138,13 @@ impl Segmentation {
     }
 
     /// Top-level id of a region: follow parents up.
-    pub fn root(&self, mut id: u32) -> u32 {
-        while let Some(p) = self.region(id).parent {
-            id = p;
-        }
-        id
+    pub fn root(&self, id: u32) -> u32 {
+        self.regions.root(id)
     }
 
     /// Candidate rooms: kept top-level regions not touching the canvas border.
     pub fn rooms(&self) -> Vec<u32> {
-        self.regions
-            .iter()
-            .filter(|r| r.kept && r.parent.is_none() && !r.touches_border)
-            .map(|r| r.id)
-            .collect()
+        self.regions.rooms()
     }
 
     /// Per-pixel candidate room: the pixel's top-level region if that is a room
@@ -406,6 +393,7 @@ pub fn segment(image: &Gray8, p: Params) -> Result<Segmentation, VisionError> {
         r.parent = parent;
     }
     let labels = LabelMap::new(w, h, labels).map_err(|e| VisionError::Raster(format!("{e:?}")))?;
+    let regions = Regions::new(w, h, regions).map_err(VisionError::Region)?;
     Ok(Segmentation { labels, regions })
 }
 

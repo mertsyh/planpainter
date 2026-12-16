@@ -41,7 +41,7 @@ Split into stages; each stage ends green (tests, clippy, check-deps, deny) and w
 - [x] 2.2 Preprocessing profile (ink threshold/colour test, closing, min area) as part of the analysis identity; testkit fixtures with grey and coloured hairlines (the 1.10 failure) as negative controls.
 
 **2B — Region model and storage**
-- [ ] 2.3 Domain region model: analysis identity (render identity + profile + algorithm version), regions (id, area, bbox, parent, flags).
+- [x] 2.3 Domain region model: analysis identity (render identity + profile + algorithm version), regions (id, area, bbox, parent, flags).
 - [ ] 2.4 Analysis revisions in the project: content-addressed label map and region metadata (ADR 0003), immutable once written.
 
 **2C — Edit primitives**
@@ -374,6 +374,15 @@ For each completed task, record:
     - both boundaries are regression tests (the old formula fails them), and every value 0..2000 at 8 dpis is checked against exact rational arithmetic.
   - **The 2.1 log claimed exact reproduction of spike 0.7.** Fragment counts use a different definition, and matching changed. The entry is corrected.
 - Baseline goldens are unchanged (all profiles in them use r 0 at 150 dpi).
+
+### 2.3 — Domain region model and analysis identity (2026-12-16)
+- **Changed:** `planpaint_domain::analysis`.
+  - **`Region`** (id, area, bbox, touches_border, kept, parent).
+  - **`Regions`**, a validated list for a canvas, built with `Regions::new`. It rejects ids that are not dense and 1-based, a parent that is missing, the region itself or 0, parent cycles, a bbox that is empty, inverted or off the canvas, a zero-area region with a non-zero bbox, and an area larger than its bbox. It provides `root`, `rooms`, `get`, `len` and `is_empty`.
+  - **`AnalysisIdentity`**: render identity + algorithm + parameters, with canonical bytes v1 (`planpaint/analysis/1 `, every field length-prefixed, barrier count 0 until 2.5).
+  - **`RegionRef`** `(analysis_revision, region)`, per ADR 0003.
+- `planpaint-vision` now returns the domain `Regions`; its own copy is removed. Segmentation output passes the same validation as stored data.
+- **Tests:** a valid hierarchy with roots and rooms; each invalid record as a negative case (10 cases); identity bytes differ when any field changes, including a character moved between length-prefixed fields. The vision baseline goldens are unchanged. clippy is clean.
 
 ## Rules
 
