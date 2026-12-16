@@ -328,5 +328,90 @@ impl CropMask {
     }
 }
 
+/// Pixels of a window that lie outside the outer boundary of one label.
+///
+/// The window is `bbox` grown by one pixel on each side (clamped to the
+/// canvas). A breadth-first flood starts from every window-edge pixel that
+/// does not carry `label` and moves 4-connected through pixels that do not
+/// carry `label`. Pixels it reaches are outside; pixels it cannot reach
+/// (other than `label` itself) are enclosed by the region (holes: furniture,
+/// symbols and their ink). Shared by containment, its verification on load,
+/// and cell splitting, so all three agree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exterior {
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+    reached: Vec<bool>,
+}
+
+impl Exterior {
+    pub fn of(labels: &LabelMap, label: u32, bbox: [u32; 4]) -> Self {
+        let (w, h) = (labels.width(), labels.height());
+        let x0 = bbox[0].saturating_sub(1);
+        let y0 = bbox[1].saturating_sub(1);
+        let x1 = bbox[2].saturating_add(1).min(w).max(x0);
+        let y1 = bbox[3].saturating_add(1).min(h).max(y0);
+        let bw = (x1 - x0) as usize;
+        let bh = (y1 - y0) as usize;
+        let mut reached = vec![false; bw * bh];
+        let mut queue = std::collections::VecDeque::new();
+        let is_label = |x: u32, y: u32| labels.get(x, y) == Some(label);
+        let seed = |x: u32,
+                    y: u32,
+                    reached: &mut Vec<bool>,
+                    q: &mut std::collections::VecDeque<(u32, u32)>| {
+            let k = (y - y0) as usize * bw + (x - x0) as usize;
+            if !is_label(x, y) && !reached[k] {
+                reached[k] = true;
+                q.push_back((x, y));
+            }
+        };
+        if bw > 0 && bh > 0 {
+            for y in y0..y1 {
+                seed(x0, y, &mut reached, &mut queue);
+                seed(x1 - 1, y, &mut reached, &mut queue);
+            }
+            for x in x0..x1 {
+                seed(x, y0, &mut reached, &mut queue);
+                seed(x, y1 - 1, &mut reached, &mut queue);
+            }
+        }
+        while let Some((x, y)) = queue.pop_front() {
+            let nb = [
+                (x > x0).then(|| (x - 1, y)),
+                (x + 1 < x1).then(|| (x + 1, y)),
+                (y > y0).then(|| (x, y - 1)),
+                (y + 1 < y1).then(|| (x, y + 1)),
+            ];
+            for (nx, ny) in nb.into_iter().flatten() {
+                let k = (ny - y0) as usize * bw + (nx - x0) as usize;
+                if !reached[k] && !is_label(nx, ny) {
+                    reached[k] = true;
+                    queue.push_back((nx, ny));
+                }
+            }
+        }
+        Self {
+            x0,
+            y0,
+            x1,
+            y1,
+            reached,
+        }
+    }
+
+    /// Whether `(x, y)` is enclosed: inside the window and not reached.
+    /// Pixels of the label itself also count as enclosed.
+    pub fn encloses(&self, x: u32, y: u32) -> bool {
+        if !(self.x0..self.x1).contains(&x) || !(self.y0..self.y1).contains(&y) {
+            return false;
+        }
+        let bw = (self.x1 - self.x0) as usize;
+        !self.reached[(y - self.y0) as usize * bw + (x - self.x0) as usize]
+    }
+}
+
 #[cfg(test)]
 mod tests;

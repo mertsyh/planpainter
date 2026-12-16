@@ -259,6 +259,14 @@ impl Barrier {
         self.source
     }
 
+    /// Endpoints in canonical order (by x, then y, -0 as 0). Everything that
+    /// rasterizes a barrier must use this order, so that two barriers with
+    /// the same identity draw the same pixels (Codex 2C review).
+    pub fn canonical_endpoints(&self) -> (Point<Page>, Point<Page>) {
+        let k = self.key();
+        (Point::new(k[0], k[1]), Point::new(k[2], k[3]))
+    }
+
     /// Direction-independent geometry with negative zero canonicalized:
     /// endpoints ordered by (x, y).
     fn key(&self) -> [f64; 4] {

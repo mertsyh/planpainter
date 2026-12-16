@@ -12,7 +12,7 @@
 
 use crate::barrier_cells;
 use planpaint_domain::{Barrier, Derivation, RasterGrid, Regions};
-use planpaint_raster::{CropMask, LabelMap, Mask};
+use planpaint_raster::{CropMask, Exterior, LabelMap, Mask};
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 
@@ -79,49 +79,74 @@ fn check_cell(regions: &Regions, id: u32) -> Result<(), EditError> {
     Ok(())
 }
 
-/// Whether `label` is `id` or one of its descendants.
-fn within(regions: &Regions, mut label: u32, id: u32) -> bool {
-    loop {
-        if label == id {
-            return true;
-        }
-        match regions.get(label).and_then(|r| r.parent) {
-            Some(p) => label = p,
-            None => return false,
-        }
+/// `member[l]` for every label `l` (index 0 = no label): whether `l` is one
+/// of `selected` or a descendant of one; and `nested[l]`: whether `l` has a
+/// proper ancestor in `selected`. One pass, parents before children (a
+/// parent's box is strictly larger, so ordering by box area descending puts
+/// ancestors first). O(n log n) regardless of depth (Codex 2C review).
+fn membership(regions: &Regions, selected: &BTreeSet<u32>) -> (Vec<bool>, Vec<bool>) {
+    let n = regions.len();
+    let mut order: Vec<u32> = (1..=n as u32).collect();
+    let box_area = |id: u32| {
+        let b = regions.get(id).expect("dense ids").bbox;
+        u64::from(b[2] - b[0]) * u64::from(b[3] - b[1])
+    };
+    order.sort_by_key(|&id| (std::cmp::Reverse(box_area(id)), id));
+    let mut member = vec![false; n + 1];
+    let mut nested = vec![false; n + 1];
+    for id in order {
+        let parent = regions.get(id).expect("dense ids").parent;
+        let inherited = parent.is_some_and(|p| member[p as usize]);
+        nested[id as usize] = inherited;
+        member[id as usize] = inherited || selected.contains(&id);
     }
+    (member, nested)
 }
 
-/// Builds a crop mask from canvas pixels satisfying `inside`, scanning only
-/// `bbox`; `None` when no pixel is set.
-fn crop(
+fn label_at(labels: &LabelMap, x: u32, y: u32) -> usize {
+    labels.get(x, y).unwrap_or(0) as usize
+}
+
+/// Builds one crop mask per part from a per-pixel part index over `bbox`
+/// (0 = none), in a single pass plus one pass per part's own box.
+fn crops(
     bbox: [u32; 4],
-    mut inside: impl FnMut(u32, u32) -> bool,
-) -> Result<Option<CropMask>, EditError> {
+    parts: u32,
+    part_at: impl Fn(u32, u32) -> u32,
+) -> Result<Vec<CropMask>, EditError> {
     let [x0, y0, x1, y1] = bbox;
-    let (mut mx0, mut my0, mut mx1, mut my1) = (u32::MAX, u32::MAX, 0, 0);
+    let mut boxes = vec![[u32::MAX, u32::MAX, 0u32, 0u32]; parts as usize];
     for y in y0..y1 {
         for x in x0..x1 {
-            if inside(x, y) {
-                mx0 = mx0.min(x);
-                my0 = my0.min(y);
-                mx1 = mx1.max(x + 1);
-                my1 = my1.max(y + 1);
+            let k = part_at(x, y);
+            if k != 0 {
+                let b = &mut boxes[k as usize - 1];
+                b[0] = b[0].min(x);
+                b[1] = b[1].min(y);
+                b[2] = b[2].max(x + 1);
+                b[3] = b[3].max(y + 1);
             }
         }
     }
-    if mx0 == u32::MAX {
-        return Ok(None);
-    }
-    let (w, h) = (mx1 - mx0, my1 - my0);
-    let mut data = Vec::with_capacity((w as usize) * (h as usize));
-    for y in my0..my1 {
-        for x in mx0..mx1 {
-            data.push(u8::from(inside(x, y)));
-        }
-    }
-    let mask = Mask::new(w, h, data).map_err(raster_err)?;
-    CropMask::new(mx0, my0, mask).map(Some).map_err(raster_err)
+    boxes
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            if b[0] == u32::MAX {
+                return Err(EditError::Raster("empty part".into()));
+            }
+            let k = i as u32 + 1;
+            let (w, h) = (b[2] - b[0], b[3] - b[1]);
+            let mut data = Vec::with_capacity(w as usize * h as usize);
+            for y in b[1]..b[3] {
+                for x in b[0]..b[2] {
+                    data.push(u8::from(part_at(x, y) == k));
+                }
+            }
+            let mask = Mask::new(w, h, data).map_err(raster_err)?;
+            CropMask::new(b[0], b[1], mask).map_err(raster_err)
+        })
+        .collect()
 }
 
 fn check_sizes(labels: &LabelMap, regions: &Regions) -> Result<(), EditError> {
@@ -148,10 +173,15 @@ pub fn merge_cells(
     if set.len() < 2 {
         return Err(EditError::TooFewCells);
     }
-    for &a in &set {
-        for &b in &set {
-            if a != b && within(regions, b, a) {
-                return Err(EditError::NestedCells { outer: a, inner: b });
+    let (member, nested) = membership(regions, &set);
+    for &inner in &set {
+        if nested[inner as usize] {
+            let mut outer = regions.get(inner).and_then(|r| r.parent);
+            while let Some(o) = outer {
+                if set.contains(&o) {
+                    return Err(EditError::NestedCells { outer: o, inner });
+                }
+                outer = regions.get(o).and_then(|r| r.parent);
             }
         }
     }
@@ -165,11 +195,9 @@ pub fn merge_cells(
             bbox[3].max(b[3]),
         ];
     }
-    let mask = crop(bbox, |x, y| {
-        let l = labels.get(x, y).unwrap_or(0);
-        l != 0 && set.iter().any(|&id| within(regions, l, id))
-    })?
-    .expect("kept cells have pixels");
+    let mask = crops(bbox, 1, |x, y| u32::from(member[label_at(labels, x, y)]))?
+        .pop()
+        .expect("one part");
     Ok(DerivedRegion {
         derivation: Derivation::Merge {
             cells: set.into_iter().collect(),
@@ -180,13 +208,18 @@ pub fn merge_cells(
 
 /// Cuts a cell (with its descendants) along a barrier.
 ///
-/// The barrier's pixels ([`barrier_cells`], the same pixels a barrier would
-/// draw) are removed, the rest of the cell is split into 4-connected parts,
-/// and the removed pixels are then given back to the part that reaches them
-/// first (breadth-first, raster-order seeds), so the parts partition the
-/// cell exactly. Barrier pixels no part reaches go to part 1. Parts are
-/// numbered in raster order of their first pixel. Fails with `NotSplit`
-/// unless at least two parts result.
+/// Connectivity is taken over the cell's **filled area**: its pixels plus
+/// everything its outer boundary encloses ([`Exterior`]), including the ink
+/// around furniture. So a child separated from its room by an ink outline
+/// stays connected to it, and only a cut that really divides the room
+/// produces parts (Codex 2C review). The barrier's pixels
+/// ([`barrier_cells`], the same pixels a barrier draws) are removed from the
+/// filled area, the rest is split into 4-connected components, and the
+/// components containing cell pixels become the parts, numbered in raster
+/// order of their first cell pixel. Removed pixels are given back to the
+/// part that reaches them first (BFS, raster-order seeds); any that no part
+/// reaches go to part 1. The parts partition the cell exactly. Fails with
+/// `NotSplit` unless at least two parts result.
 pub fn split_cell(
     labels: &LabelMap,
     regions: &Regions,
@@ -199,36 +232,34 @@ pub fn split_cell(
         return Err(EditError::SizeMismatch);
     }
     check_cell(regions, cell)?;
-    let [x0, y0, x1, y1] = regions.get(cell).expect("checked").bbox;
+    let bbox = regions.get(cell).expect("checked").bbox;
+    let [x0, y0, x1, y1] = bbox;
     let (bw, bh) = ((x1 - x0) as usize, (y1 - y0) as usize);
     let local = |x: u32, y: u32| (y - y0) as usize * bw + (x - x0) as usize;
+    let (member, _) = membership(regions, &BTreeSet::from([cell]));
+    let exterior = Exterior::of(labels, cell, bbox);
 
-    // 0 = outside the cell, u32::MAX = cut pixel, else part number.
-    const CUT: u32 = u32::MAX;
-    let mut part = vec![0u32; bw * bh];
+    const OUT: u8 = 0; // not in the filled area
+    const FILL: u8 = 1; // filled, not cut
+    const CUT: u8 = 2; // filled and on the barrier
+    let mut state = vec![OUT; bw * bh];
     for y in y0..y1 {
         for x in x0..x1 {
-            let l = labels.get(x, y).unwrap_or(0);
-            if l != 0 && within(regions, l, cell) {
-                part[local(x, y)] = 1; // provisional "in cell"
+            if exterior.encloses(x, y) {
+                state[local(x, y)] = FILL;
             }
         }
     }
-    let mut cut_any = false;
     for (x, y) in barrier_cells(grid, barrier) {
-        if (x0..x1).contains(&x) && (y0..y1).contains(&y) && part[local(x, y)] != 0 {
-            part[local(x, y)] = CUT;
-            cut_any = true;
+        if (x0..x1).contains(&x) && (y0..y1).contains(&y) && state[local(x, y)] == FILL {
+            state[local(x, y)] = CUT;
         }
     }
-    if !cut_any {
-        return Err(EditError::NotSplit);
-    }
+    let is_cell = |i: usize| member[label_at(labels, x0 + (i % bw) as u32, y0 + (i / bw) as u32)];
 
-    // Label the uncut pixels: 4-connected components in raster order. Use a
-    // separate marker so provisional 1s are not confused with part 1.
+    // Components of FILL pixels, in raster order of discovery.
     let mut comp = vec![0u32; bw * bh];
-    let mut parts = 0u32;
+    let mut count = 0u32;
     let mut queue = VecDeque::new();
     let neighbours = |i: usize| {
         let (x, y) = (i % bw, i / bw);
@@ -240,60 +271,73 @@ pub fn split_cell(
         ]
     };
     for start in 0..bw * bh {
-        if part[start] != 1 || comp[start] != 0 {
+        if state[start] != FILL || comp[start] != 0 {
             continue;
         }
-        parts += 1;
-        comp[start] = parts;
+        count += 1;
+        comp[start] = count;
         queue.push_back(start);
         while let Some(i) = queue.pop_front() {
             for j in neighbours(i).into_iter().flatten() {
-                if part[j] == 1 && comp[j] == 0 {
-                    comp[j] = parts;
+                if state[j] == FILL && comp[j] == 0 {
+                    comp[j] = count;
                     queue.push_back(j);
                 }
             }
         }
     }
+    // Parts: components holding cell pixels, numbered by first cell pixel.
+    let mut part_of = vec![0u32; count as usize + 1];
+    let mut parts = 0u32;
+    for (i, &c) in comp.iter().enumerate() {
+        let c = c as usize;
+        if c != 0 && part_of[c] == 0 && is_cell(i) {
+            parts += 1;
+            part_of[c] = parts;
+        }
+    }
     if parts < 2 {
         return Err(EditError::NotSplit);
     }
+    let mut part: Vec<u32> = comp.iter().map(|&c| part_of[c as usize]).collect();
 
     // Give cut pixels back: multi-source BFS from all parts, raster order.
-    for (i, &c) in comp.iter().enumerate() {
-        if c != 0 {
+    for (i, &k) in part.iter().enumerate() {
+        if k != 0 {
             queue.push_back(i);
         }
     }
     while let Some(i) = queue.pop_front() {
         for j in neighbours(i).into_iter().flatten() {
-            if part[j] == CUT && comp[j] == 0 {
-                comp[j] = comp[i];
+            if state[j] == CUT && part[j] == 0 {
+                part[j] = part[i];
                 queue.push_back(j);
             }
         }
     }
-    for (i, c) in comp.iter_mut().enumerate() {
-        if part[i] == CUT && *c == 0 {
-            *c = 1;
+    for i in 0..bw * bh {
+        if state[i] == CUT && part[i] == 0 {
+            part[i] = 1;
         }
     }
 
-    (1..=parts)
-        .map(|k| {
-            let mask = crop([x0, y0, x1, y1], |x, y| comp[local(x, y)] == k)?
-                .expect("every part has pixels");
-            Ok(DerivedRegion {
-                derivation: Derivation::Split {
-                    cell,
-                    barrier: *barrier,
-                    part: k,
-                    parts,
-                },
-                mask,
-            })
+    let masks = crops(bbox, parts, |x, y| {
+        let i = local(x, y);
+        if is_cell(i) { part[i] } else { 0 }
+    })?;
+    Ok(masks
+        .into_iter()
+        .enumerate()
+        .map(|(k, mask)| DerivedRegion {
+            derivation: Derivation::Split {
+                cell,
+                barrier: *barrier,
+                part: k as u32 + 1,
+                parts,
+            },
+            mask,
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -471,5 +515,68 @@ mod tests {
             split_cell(&labels, &regions, &other, 2, &cut(10.5, 0.0, 10.5, 14.0)).unwrap_err(),
             EditError::SizeMismatch
         );
+    }
+
+    /// Codex 2C review: a child separated from its room by an ink outline is
+    /// already its own component; a cut that leaves the room connected must
+    /// still be `NotSplit`, and a real cut keeps the child with its side.
+    #[test]
+    fn ink_outlined_child_stays_with_its_room() {
+        let (mut labels, regions) = sample();
+        // Ring of ink (label 0) around child 3 at [5,5)-[7,7): pixels of the
+        // room at [4,4)-[8,8) minus the child. The room's area shrinks.
+        for y in 4..8 {
+            for x in 4..8 {
+                if labels.get(x, y) == Some(2) {
+                    labels.set(x, y, 0).unwrap();
+                }
+            }
+        }
+        let mut list = regions.into_vec();
+        list[1].area = 116 - 12;
+        let regions = Regions::new(W, H, list).unwrap();
+        let s = |b: Barrier| split_cell(&labels, &regions, &grid(), 2, &b);
+
+        // Short cut from the top wall into the room: the room stays connected.
+        assert_eq!(
+            s(cut(10.5, 0.0, 10.5, 8.0)).unwrap_err(),
+            EditError::NotSplit
+        );
+        // Full vertical cut right of the child: two parts, child on the left.
+        let parts = s(cut(10.5, 0.0, 10.5, 14.0)).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert!(parts[0].mask.contains(5, 5) && !parts[1].mask.contains(5, 5));
+        // Ink pixels are never part of the output.
+        assert!(parts.iter().all(|p| !p.mask.contains(4, 4)));
+        let total: u64 = parts.iter().map(|p| p.mask.area()).sum();
+        assert_eq!(total, 104 + 4);
+    }
+
+    /// Codex 2C review: a deep valid chain merges in linear time.
+    #[test]
+    fn membership_is_linear_on_deep_chains() {
+        let n = 50_000u32;
+        let size = 2 * n + 4;
+        let mut list = vec![{
+            let mut o = region(1, 1, [0, 0, size, size], None);
+            o.touches_border = true;
+            o
+        }];
+        for id in 2..=n {
+            let m = id;
+            list.push(region(
+                id,
+                1,
+                [m, m, size - m, size - m],
+                (id > 2).then(|| id - 1),
+            ));
+        }
+        list.push(region(n + 1, 1, [1, 1, 2, 2], None));
+        let regions = Regions::new(size, size, list).unwrap();
+        let start = std::time::Instant::now();
+        let (member, nested) = membership(&regions, &BTreeSet::from([2, n]));
+        assert!(start.elapsed().as_secs() < 2);
+        assert!(member[n as usize] && nested[n as usize] && !nested[2]);
+        assert!(!member[n as usize + 1]);
     }
 }

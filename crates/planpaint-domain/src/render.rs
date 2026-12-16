@@ -92,13 +92,16 @@ impl RenderFacts {
         }
         let f64_at = |i: usize| f64::from_le_bytes(rest[i..i + 8].try_into().unwrap());
         let u32_at = |i: usize| u32::from_le_bytes(rest[i..i + 4].try_into().unwrap());
-        Some(Self {
+        let facts = Self {
             source: Sha256(*source),
             page: u64::from_le_bytes(*page),
             dpi: f64_at(64 + 1 + 8),
             width: u32_at(64 + 1 + 16),
             height: u32_at(64 + 1 + 16 + 4),
-        })
+        };
+        // Invariants every constructed identity satisfies (Codex 2C review).
+        let valid = facts.dpi.is_finite() && facts.dpi > 0.0 && facts.width > 0 && facts.height > 0;
+        valid.then_some(facts)
     }
 }
 
@@ -304,5 +307,12 @@ mod tests {
         let mut len = bytes.clone();
         len[RENDER_PREFIX.len()] = 0xff;
         assert!(RenderFacts::parse(&len).is_none(), "renderer length");
+        // Zero canvas width (Codex 2C review): canvas width sits 81 bytes into
+        // the tail, which is the last 142 bytes.
+        let mut zero = bytes.clone();
+        let at = bytes.len() - 142 + 81;
+        assert_eq!(&zero[at..at + 4], &417u32.to_le_bytes());
+        zero[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
+        assert!(RenderFacts::parse(&zero).is_none(), "zero width");
     }
 }

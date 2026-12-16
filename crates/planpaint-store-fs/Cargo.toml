@@ -16,5 +16,7 @@ planpaint-domain = { path = "../planpaint-domain" }
 planpaint-raster = { path = "../planpaint-raster" }
 png = "0.18.1"
 serde.workspace = true
-serde_json.workspace = true
+# float_roundtrip: barrier coordinates must parse back to the exact bits
+# hashed into the analysis identity (Codex 2C review).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = "0.10"

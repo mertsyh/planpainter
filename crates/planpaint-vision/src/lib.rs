@@ -13,7 +13,7 @@
 //! and region ids follow the raster order of each region's first pixel.
 
 pub use planpaint_domain::{Barrier, RasterGrid, Region, RegionError, Regions};
-use planpaint_raster::{Gray8, LabelMap};
+use planpaint_raster::{Exterior, Gray8, LabelMap};
 use std::collections::VecDeque;
 use std::fmt;
 
@@ -206,8 +206,9 @@ pub fn apply_barriers(
 pub fn barrier_cells(grid: &RasterGrid, barrier: &Barrier) -> Vec<(u32, u32)> {
     let to_raster = grid.page_to_raster();
     let (w, h) = (i64::from(grid.width), i64::from(grid.height));
-    let a = to_raster.apply(barrier.from());
-    let c = to_raster.apply(barrier.to());
+    let (from, to) = barrier.canonical_endpoints();
+    let a = to_raster.apply(from);
+    let c = to_raster.apply(to);
     let Some(((x0, y0), (x1, y1))) = clip(
         (a.x, a.y),
         (c.x, c.y),
@@ -272,10 +273,18 @@ fn clip(
             }
         }
     }
-    Some((
-        (a.0 + t0 * dx, a.1 + t0 * dy),
-        (a.0 + t1 * dx, a.1 + t1 * dy),
-    ))
+    // Unclipped ends are returned exactly: a + 1·(b − a) need not equal b.
+    let start = if t0 == 0.0 {
+        a
+    } else {
+        (a.0 + t0 * dx, a.1 + t0 * dy)
+    };
+    let end = if t1 == 1.0 {
+        b
+    } else {
+        (a.0 + t1 * dx, a.1 + t1 * dy)
+    };
+    Some((start, end))
 }
 
 /// Squared Euclidean distance to the nearest `true` pixel (exact, Felzenszwalb–Huttenlocher).
@@ -500,26 +509,21 @@ pub fn segment(image: &Gray8, p: Params) -> Result<Segmentation, VisionError> {
         }
     }
 
-    let parents = containment(w, h, &labels, &regions, p.min_area);
+    let labels = LabelMap::new(w, h, labels).map_err(|e| VisionError::Raster(format!("{e:?}")))?;
+    let parents = containment(&labels, &regions, p.min_area);
     for (r, parent) in regions.iter_mut().zip(parents) {
         r.parent = parent;
     }
-    let labels = LabelMap::new(w, h, labels).map_err(|e| VisionError::Raster(format!("{e:?}")))?;
     let regions = Regions::new(w, h, regions).map_err(VisionError::Region)?;
     Ok(Segmentation { labels, regions })
 }
 
-/// For each kept, non-border region A (largest first), flood the complement of A inside
-/// A's bbox (expanded by 1) from the bbox edge; kept regions not reached lie inside A's
-/// outer boundary. Their parent is the smallest such A.
-fn containment(
-    width: u32,
-    height: u32,
-    labels: &[u32],
-    regions: &[Region],
-    min_area: u32,
-) -> Vec<Option<u32>> {
-    let (w, h) = (width as usize, height as usize);
+/// For each kept, non-border region A (tightest bounding box first), the
+/// pixels enclosed by A's outer boundary are found with [`Exterior`]; every
+/// other kept, non-border region whose bbox lies inside A's with a strictly
+/// smaller box area, and whose first pixel is enclosed, gets A as parent
+/// unless it already has a tighter one.
+fn containment(labels: &LabelMap, regions: &[Region], min_area: u32) -> Vec<Option<u32>> {
     let region = |id: u32| &regions[id as usize - 1];
     let mut order: Vec<u32> = regions
         .iter()
@@ -533,9 +537,10 @@ fn containment(
         u64::from(x1 - x0) * u64::from(y1 - y0)
     };
     order.sort_by_key(|&id| (bbox_area(id), id));
+    let w = labels.width() as usize;
     let first_px: Vec<Option<usize>> = {
         let mut v = vec![None; regions.len()];
-        for (i, &l) in labels.iter().enumerate() {
+        for (i, &l) in labels.data().iter().enumerate() {
             if l != 0 && v[l as usize - 1].is_none() {
                 v[l as usize - 1] = Some(i);
             }
@@ -545,62 +550,21 @@ fn containment(
     let mut parents: Vec<Option<u32>> = vec![None; regions.len()];
     for &a in &order {
         let [bx0, by0, bx1, by1] = region(a).bbox;
-        let (x0, y0) = (
-            bx0.saturating_sub(1) as usize,
-            by0.saturating_sub(1) as usize,
-        );
-        let (x1, y1) = ((bx1 as usize + 1).min(w), (by1 as usize + 1).min(h));
-        let bw = x1 - x0;
-        let mut reached = vec![false; bw * (y1 - y0)];
-        let mut q = VecDeque::new();
-        let is_a = |x: usize, y: usize| labels[y * w + x] == a;
-        for y in y0..y1 {
-            for x in [x0, x1 - 1] {
-                if !is_a(x, y) && !reached[(y - y0) * bw + (x - x0)] {
-                    reached[(y - y0) * bw + (x - x0)] = true;
-                    q.push_back((x, y));
-                }
-            }
-        }
-        for x in x0..x1 {
-            for y in [y0, y1 - 1] {
-                if !is_a(x, y) && !reached[(y - y0) * bw + (x - x0)] {
-                    reached[(y - y0) * bw + (x - x0)] = true;
-                    q.push_back((x, y));
-                }
-            }
-        }
-        while let Some((x, y)) = q.pop_front() {
-            let nb = [
-                (x > x0).then(|| (x - 1, y)),
-                (x + 1 < x1).then(|| (x + 1, y)),
-                (y > y0).then(|| (x, y - 1)),
-                (y + 1 < y1).then(|| (x, y + 1)),
-            ];
-            for (nx, ny) in nb.into_iter().flatten() {
-                let k = (ny - y0) * bw + (nx - x0);
-                if !reached[k] && !is_a(nx, ny) {
-                    reached[k] = true;
-                    q.push_back((nx, ny));
-                }
-            }
-        }
+        let exterior = Exterior::of(labels, a, region(a).bbox);
         for &b in &order {
             if b == a || parents[b as usize - 1].is_some() {
                 continue;
             }
-            let rb = region(b);
-            let [cx0, cy0, cx1, cy1] = rb.bbox;
+            let [cx0, cy0, cx1, cy1] = region(b).bbox;
             // A child's bbox lies inside the container's and is strictly smaller, which
             // also rules out mutual containment.
             if cx0 < bx0 || cy0 < by0 || cx1 > bx1 || cy1 > by1 || bbox_area(b) >= bbox_area(a) {
                 continue;
             }
-            if let Some(i) = first_px[b as usize - 1] {
-                let (x, y) = (i % w, i / w);
-                if !reached[(y - y0) * bw + (x - x0)] {
-                    parents[b as usize - 1] = Some(a);
-                }
+            if let Some(i) = first_px[b as usize - 1]
+                && exterior.encloses((i % w) as u32, (i / w) as u32)
+            {
+                parents[b as usize - 1] = Some(a);
             }
         }
     }
@@ -897,6 +861,33 @@ mod tests {
         let mut img = base.clone();
         apply_barriers(&mut img, &grid(w, h), &[barrier(30.0, 19.0, 30.0, 21.9)]).unwrap();
         assert_eq!(segment(&img, p(0)).unwrap().rooms().len(), 1);
+    }
+
+    /// Codex 2C review: barriers with the same identity draw the same pixels,
+    /// and an unclipped endpoint keeps its exact cell.
+    #[test]
+    fn barrier_pixels_do_not_depend_on_direction() {
+        let g = grid(40, 40);
+        let cells = |b: Barrier| {
+            barrier_cells(&g, &b)
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        for (x0, y0, x1, y1) in [
+            (1.0, 1.0, 2.0, 2.0),
+            (0.5, 3.5, 30.5, 17.25),
+            (35.0, 2.0, 3.0, 33.0),
+            (10.0, 10.0, 10.0, 30.0),
+        ] {
+            assert_eq!(
+                cells(barrier(x0, y0, x1, y1)),
+                cells(barrier(x1, y1, x0, y0)),
+                "({x0},{y0})-({x1},{y1})"
+            );
+        }
+        // -0.01 .. 2.0: the end cell (2, 2) must be drawn.
+        let c = barrier_cells(&g, &barrier(-0.01, -0.01, 2.0, 2.0));
+        assert!(c.contains(&(2, 2)), "{c:?}");
     }
 
     #[test]

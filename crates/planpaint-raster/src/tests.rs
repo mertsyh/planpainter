@@ -251,3 +251,37 @@ fn crop_mask_places_and_counts() {
         Err(RasterError::SizeOverflow)
     );
 }
+
+/// A ring of label 1 encloses label 2 and an ink pixel; a U shape (open on
+/// one side) encloses nothing.
+#[test]
+fn exterior_finds_enclosed_pixels() {
+    #[rustfmt::skip]
+    let ring = vec![
+        0, 0, 0, 0, 0, 0, 0,
+        0, 1, 1, 1, 1, 1, 0,
+        0, 1, 2, 0, 2, 1, 0,
+        0, 1, 1, 1, 1, 1, 0,
+        0, 0, 0, 0, 0, 0, 0,
+    ];
+    let labels = LabelMap::new(7, 5, ring).unwrap();
+    let e = Exterior::of(&labels, 1, [1, 1, 6, 4]);
+    assert!(e.encloses(2, 2) && e.encloses(3, 2) && e.encloses(4, 2));
+    assert!(!e.encloses(0, 0) && !e.encloses(6, 4));
+    assert!(e.encloses(1, 1), "the label itself");
+
+    #[rustfmt::skip]
+    let u = vec![
+        0, 0, 0, 0, 0, 0, 0,
+        0, 1, 2, 2, 2, 1, 0,
+        0, 1, 2, 0, 2, 1, 0,
+        0, 1, 1, 1, 1, 1, 0,
+        0, 0, 0, 0, 0, 0, 0,
+    ];
+    let labels = LabelMap::new(7, 5, u).unwrap();
+    let e = Exterior::of(&labels, 1, [1, 1, 6, 4]);
+    assert!(!e.encloses(3, 2) && !e.encloses(2, 1), "open at the top");
+    // Window clamped at the canvas edge.
+    let e = Exterior::of(&labels, 1, [0, 0, 7, 5]);
+    assert!(!e.encloses(3, 0));
+}

@@ -138,6 +138,19 @@ fn hex(b: Vec<u8>) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+fn sha_hex(b: &[u8]) -> String {
+    use sha2::Digest;
+    hex(sha2::Sha256::digest(b).to_vec())
+}
+
+/// Re-points a record at another identity, updating the stored digest too,
+/// so only the checks after the digest are exercised.
+fn swap_identity(dir: &Path, revision: u64, from: &AnalysisIdentity, to: &AnalysisIdentity) {
+    let (a, b) = (from.canonical_bytes(), to.canonical_bytes());
+    edit_record(dir, revision, &sha_hex(&a), &sha_hex(&b));
+    edit_record(dir, revision, &hex(a), &hex(b));
+}
+
 #[test]
 fn round_trip_dedupe_and_immutability() {
     let dir = project("roundtrip");
@@ -317,12 +330,21 @@ fn identity_with_another_canvas_is_rejected() {
         "x".into(),
         vec![],
     );
+    // Without updating the digest, the digest check catches it first.
     edit_record(
         &dir,
         1,
         &hex(a.canonical_bytes()),
         &hex(wider.canonical_bytes()),
     );
+    assert!(invalid_msg(load_analysis(&dir, 1)).contains("does not match its digest"));
+    edit_record(
+        &dir,
+        1,
+        &hex(wider.canonical_bytes()),
+        &hex(a.canonical_bytes()),
+    );
+    swap_identity(&dir, 1, &a, &wider);
     assert!(invalid_msg(load_analysis(&dir, 1)).contains("disagree"));
 
     // Codex 2B: a huge canvas is refused before any asset is read.
@@ -332,12 +354,7 @@ fn identity_with_another_canvas_is_rejected() {
         "x".into(),
         vec![],
     );
-    edit_record(
-        &dir,
-        1,
-        &hex(wider.canonical_bytes()),
-        &hex(huge.canonical_bytes()),
-    );
+    swap_identity(&dir, 1, &wider, &huge);
     for (p, _) in files(&dir) {
         if p.parent().unwrap().ends_with("assets") {
             fs::remove_file(p).unwrap();
@@ -464,5 +481,99 @@ fn only_canonical_record_names_count_as_revisions() {
     );
     assert_eq!(fs::read(dir.join("analyses/01.json")).unwrap(), b"junk");
     assert!(matches!(load_analysis(&dir, 3), Err(Error::Io { .. })));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Codex 2C review: a coordinate whose shortest decimal form is not the
+/// nearest double under a fast parser still reloads to the exact bits.
+#[test]
+fn barrier_coordinates_round_trip_exactly() {
+    let dir = project("floats");
+    let (labels, regions) = sample();
+    let x = 7.4399999999999995_f64;
+    assert_ne!(x, 7.44);
+    let b = Barrier::new(
+        Point::new(x, 0.1 + 0.2),
+        Point::new(x, 8.0),
+        BarrierSource::User,
+    )
+    .unwrap();
+    save_analysis(&dir, &identity_with(&dir, "x", vec![b]), &labels, &regions).unwrap();
+    let loaded = load_analysis(&dir, 1).unwrap();
+    assert_eq!(loaded.barriers[0].from().x.to_bits(), x.to_bits());
+    assert_eq!(
+        loaded.barriers[0].from().y.to_bits(),
+        (0.1_f64 + 0.2).to_bits()
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Codex 2C review: analyses copied into a project for another PDF are
+/// refused on load (they were already refused on save).
+#[test]
+fn analysis_of_another_project_is_refused_on_load() {
+    let a = project("own");
+    let (labels, regions) = sample();
+    save_analysis(&a, &identity(&a, "x"), &labels, &regions).unwrap();
+    let b = std::env::temp_dir().join(format!(
+        "{}-other",
+        a.file_name().unwrap().to_string_lossy()
+    ));
+    planpaint_store_fs::create(&b, "t", b"%PDF-1.7\n%other\n", "t.pdf").unwrap();
+    assert_ne!(source(&a), source(&b));
+    for sub in ["analyses", "assets"] {
+        fs::create_dir_all(b.join(sub)).unwrap();
+        for e in fs::read_dir(a.join(sub)).unwrap() {
+            let e = e.unwrap();
+            fs::copy(e.path(), b.join(sub).join(e.file_name())).unwrap();
+        }
+    }
+    assert!(load_analysis(&a, 1).is_ok(), "negative control");
+    assert!(invalid_msg(load_analysis(&b, 1)).contains("another source PDF"));
+    fs::remove_dir_all(&a).unwrap();
+    fs::remove_dir_all(&b).unwrap();
+}
+
+/// Codex 2C review: a parent must really enclose its child. Label 1 is a U
+/// open at the top; label 2 sits in the opening, inside the U's bbox, so the
+/// bbox rules alone accept the link. Saving and loading must refuse it.
+#[test]
+fn parent_that_does_not_enclose_is_rejected() {
+    let dir = project("open-u");
+    let mut data = vec![0u32; (W * H) as usize];
+    for y in 2..6 {
+        for x in 2..8 {
+            let opening = (4..6).contains(&x) && y < 5;
+            if !opening {
+                data[(y * W + x) as usize] = 1;
+            }
+        }
+    }
+    for y in 3..5 {
+        for x in 4..6 {
+            data[(y * W + x) as usize] = 2;
+        }
+    }
+    let labels = LabelMap::new(W, H, data).unwrap();
+    let with_parent = |parent| {
+        Regions::new(
+            W,
+            H,
+            vec![
+                region(1, 18, [2, 2, 8, 6], None),
+                region(2, 4, [4, 3, 6, 5], parent),
+            ],
+        )
+        .unwrap()
+    };
+    let msg = invalid_msg(save_analysis(
+        &dir,
+        &identity(&dir, "x"),
+        &labels,
+        &with_parent(Some(1)),
+    ));
+    assert!(msg.contains("not enclosed"), "{msg}");
+    // Negative control: without the false link the same analysis saves.
+    save_analysis(&dir, &identity(&dir, "x"), &labels, &with_parent(None)).unwrap();
     fs::remove_dir_all(&dir).unwrap();
 }

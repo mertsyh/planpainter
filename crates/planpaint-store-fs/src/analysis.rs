@@ -26,7 +26,7 @@ use planpaint_domain::{
     AnalysisFacts, AnalysisIdentity, Barrier, BarrierSource, Region, Regions, Sha256,
     barrier_geometry,
 };
-use planpaint_raster::LabelMap;
+use planpaint_raster::{Exterior, LabelMap};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{ErrorKind, Read};
@@ -84,6 +84,8 @@ struct RecordDto {
     revision: u64,
     /// Lowercase hex of the analysis identity canonical bytes.
     identity: String,
+    /// SHA-256 of those bytes; must match on load (catches corruption).
+    identity_sha256: String,
     barriers: Vec<BarrierDto>,
     region_count: u64,
     label_map_sha256: String,
@@ -194,6 +196,9 @@ fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>> {
 
 fn check_size(width: u32, height: u32) -> Result<u64> {
     let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0 {
+        return Err(invalid(format!("canvas {width} x {height} is empty")));
+    }
     if pixels > MAX_ANALYSIS_PIXELS {
         return Err(invalid(format!(
             "canvas {width} x {height} exceeds {MAX_ANALYSIS_PIXELS} pixels"
@@ -227,6 +232,34 @@ fn check_consistency(labels: &LabelMap, regions: &Regions) -> Result<()> {
         b[1] = b[1].min(y);
         b[2] = b[2].max(x + 1);
         b[3] = b[3].max(y + 1);
+    }
+    // Parents must really enclose their children (Codex 2C review): the
+    // child's first pixel must be enclosed by the parent's outer boundary,
+    // using the same flood as containment. A connected child disjoint from
+    // its parent is then wholly inside it.
+    let mut first = vec![None; n];
+    for (i, &l) in labels.data().iter().enumerate() {
+        if l != 0 && first[l as usize - 1].is_none() {
+            first[l as usize - 1] = Some(((i % w) as u32, (i / w) as u32));
+        }
+    }
+    let mut children: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
+    for r in regions.as_slice() {
+        if let Some(p) = r.parent {
+            children.entry(p).or_default().push(r.id);
+        }
+    }
+    for (parent, kids) in children {
+        let bbox = regions.get(parent).expect("validated parent").bbox;
+        let exterior = Exterior::of(labels, parent, bbox);
+        for kid in kids {
+            let enclosed = first[kid as usize - 1].is_some_and(|(x, y)| exterior.encloses(x, y));
+            if !enclosed {
+                return Err(invalid(format!(
+                    "region {kid} is not enclosed by its parent {parent}"
+                )));
+            }
+        }
     }
     for r in regions.as_slice() {
         let i = r.id as usize - 1;
@@ -264,8 +297,13 @@ fn encode_labels(labels: &LabelMap) -> Result<Vec<u8>> {
 /// row, and generous room for deflate and chunk overhead.
 fn max_png_bytes(width: u32, height: u32) -> u64 {
     let raw = u64::from(width) * u64::from(height) * 4 + u64::from(height);
-    raw + raw / 64 + (1 << 20)
+    (raw + raw / 64 + (1 << 20)).min(MAX_PNG_BYTES)
 }
+
+/// Absolute ceiling for a label PNG, independent of any recorded size:
+/// the largest canvas, one filter byte per row of a 1-pixel-wide canvas,
+/// and overhead.
+const MAX_PNG_BYTES: u64 = MAX_ANALYSIS_PIXELS * 5 + (MAX_ANALYSIS_PIXELS * 5) / 64 + (1 << 20);
 
 /// Decodes only an RGBA8 PNG of exactly `width × height`; the decoder may
 /// allocate no more than that image needs, so a hostile file cannot dictate
@@ -413,6 +451,9 @@ fn read_record(dir: &Path, revision: u64) -> Result<Record> {
         return Err(at("version or revision mismatch"));
     }
     let identity_bytes = unhex(&dto.identity).ok_or_else(|| at("identity is not hex"))?;
+    if parse_sha(&dto.identity_sha256, "identity_sha256")? != digest(&identity_bytes) {
+        return Err(at("identity does not match its digest"));
+    }
     let facts = AnalysisFacts::parse(&identity_bytes).ok_or_else(|| at("identity is malformed"))?;
     check_size(facts.render.width, facts.render.height)?;
     usize::try_from(facts.render.page).map_err(|_| at("page out of range"))?;
@@ -544,8 +585,18 @@ pub fn save_analysis(
         }
     }
 
-    let label_sha = put_asset(dir, &encode_labels(labels)?, "png")?;
-    let regions_sha = put_asset(dir, &encode_regions(regions)?, "json")?;
+    // Enforce the load limits before publishing, so a saved revision can
+    // always be loaded (Codex 2C review).
+    let label_png = encode_labels(labels)?;
+    let regions_json = encode_regions(regions)?;
+    if label_png.len() as u64 > max_png_bytes(canvas.width, canvas.height) {
+        return Err(invalid("label map PNG exceeds the load limit"));
+    }
+    if regions_json.len() as u64 > MAX_REGIONS_BYTES {
+        return Err(invalid("region list exceeds the load limit"));
+    }
+    let label_sha = put_asset(dir, &label_png, "png")?;
+    let regions_sha = put_asset(dir, &regions_json, "json")?;
 
     let adir = analyses_dir(dir);
     fs::create_dir_all(&adir).map_err(io(&adir))?;
@@ -564,6 +615,7 @@ pub fn save_analysis(
             schema_version: RECORD_VERSION,
             revision,
             identity: hex(&identity_bytes),
+            identity_sha256: identity_sha.to_hex(),
             barriers: identity.barriers().iter().map(barrier_dto).collect(),
             region_count: regions.len() as u64,
             label_map_sha256: label_sha.to_hex(),
@@ -598,7 +650,11 @@ pub fn save_analysis(
 /// Loads and fully verifies one analysis: record against its identity bytes,
 /// size limits, asset digests, region validation and label-map consistency.
 pub fn load_analysis(dir: &Path, revision: u64) -> Result<StoredAnalysis> {
+    let project = crate::open(dir)?;
     let r = read_record(dir, revision)?;
+    if r.facts.render.source != project.source.sha256 {
+        return Err(invalid("the analysis belongs to another source PDF"));
+    }
     let (width, height) = (r.facts.render.width, r.facts.render.height);
     let label_sha = parse_sha(&r.dto.label_map_sha256, "label_map_sha256")?;
     let regions_sha = parse_sha(&r.dto.regions_sha256, "regions_sha256")?;
