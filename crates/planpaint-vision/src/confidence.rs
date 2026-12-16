@@ -63,6 +63,9 @@ pub struct RegionFeatures {
     pub bbox_fill: f64,
     /// Largest distance from a filled pixel to the filled area's boundary, pt.
     pub inscribed_pt: f64,
+    /// Centre of the first pixel (raster order) at that distance: a label
+    /// point that lies inside the region even for L or U shapes.
+    pub anchor: Point<Page>,
     /// Number of descendant regions.
     pub descendants: u32,
     /// Words whose box centre lies in this region's filled area and in no
@@ -279,13 +282,14 @@ fn assess_within(
         let outside: Vec<bool> = inside.iter().map(|&v| !v).collect();
         let d2 = distance2(&outside, win.w, win.h);
         drop(outside);
-        let max_d2 = inside
-            .iter()
-            .zip(&d2)
-            .filter(|(i, _)| **i)
-            .map(|(_, &d)| d)
-            .max()
-            .unwrap_or(0);
+        // Largest distance and its first pixel (strictly greater keeps the
+        // first in raster order).
+        let (mut max_d2, mut anchor_i) = (0u64, 0usize);
+        for (i, (&inn, &d)) in inside.iter().zip(&d2).enumerate() {
+            if inn && d > max_d2 {
+                (max_d2, anchor_i) = (d, i);
+            }
+        }
         let box_area = u64::from(r.bbox[2] - r.bbox[0]) * u64::from(r.bbox[3] - r.bbox[1]);
 
         if !r.touches_border {
@@ -331,6 +335,11 @@ fn assess_within(
                 area_pt2: cell_area[r.id as usize] as f64 / (scale * scale),
                 bbox_fill: cell_area[r.id as usize] as f64 / box_area as f64,
                 inscribed_pt: (max_d2 as f64).sqrt() / scale,
+                anchor: {
+                    let (x, y) = win.xy(anchor_i);
+                    grid.raster_to_page()
+                        .apply(Point::<Raster>::new(f64::from(x) + 0.5, f64::from(y) + 0.5))
+                },
                 descendants: descendants[r.id as usize],
                 words: Vec::new(),
                 proposals: found.len() as u32,
@@ -726,10 +735,19 @@ mod tests {
         let mut walls = frame(10, 10, 150, 150);
         walls.push([74, 74, 150, 150]);
         let (image, grid) = draw(160, 160, &walls);
-        let (_, a) = run(&image, &grid, &[]);
+        let (seg, a) = run(&image, &grid, &[]);
         assert_eq!(rooms(&a).len(), 1);
         assert!(a.proposals.is_empty(), "{:?}", a.proposals);
         assert_eq!(rooms(&a)[0].state, RegionState::Candidate);
+        // The anchor lies inside the L (its bbox centre, 80,80, does not).
+        let anchor = rooms(&a)[0].anchor;
+        let (x, y) = (anchor.x as u32, anchor.y as u32);
+        assert!(
+            !(74..150).contains(&x) || !(74..150).contains(&y),
+            "{anchor:?}"
+        );
+        let label = seg.labels.get(x, y).unwrap();
+        assert_eq!(label, rooms(&a)[0].region);
     }
 
     /// Rooms of 96 × 96 pt in a row (frame 4 pt thick), separated by 4 pt

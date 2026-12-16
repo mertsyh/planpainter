@@ -95,6 +95,35 @@ fn majority(run: &Run) -> BTreeMap<u32, u16> {
         .collect()
 }
 
+/// Task 2.9: writes the annotated overview into the fixture's project and,
+/// when `PLANPAINT_PREVIEW_OUT` names a directory, a copy there for review.
+fn export_overview(work: &std::path::Path, name: &str, r: &Run) {
+    let out = planpaint_vision::preview::overview(
+        &r.image,
+        &r.seg.labels,
+        &r.seg.regions,
+        &r.assessment,
+        &r.grid,
+        planpaint_vision::preview::OVERVIEW_MAX_SIDE,
+    )
+    .unwrap();
+    assert!(out.width().max(out.height()) <= planpaint_vision::preview::OVERVIEW_MAX_SIDE);
+    let path = planpaint_store_fs::export_png(
+        &work.join(name),
+        "overview",
+        planpaint_store_fs::ExportImage::Rgb(&out),
+        f64::from(DPI),
+    )
+    .unwrap();
+    if let Some(dir) = std::env::var_os("PLANPAINT_PREVIEW_OUT") {
+        std::fs::copy(
+            &path,
+            std::path::Path::new(&dir).join(format!("{name}-overview.png")),
+        )
+        .unwrap();
+    }
+}
+
 fn states(a: &Assessment) -> [usize; 3] {
     let n = |s| a.regions.iter().filter(|f| f.state == s).count();
     [
@@ -118,6 +147,7 @@ fn states_words_and_proposals_on_fixtures() {
     // 1. basic-two-rooms: the two rooms merge through the plain gap; one
     //    proposal lies in the opening and, once approved, separates them.
     let (spec, r) = run(&engine, &work, "basic-two-rooms");
+    export_overview(&work, "basic-two-rooms", &r);
     let a = &r.assessment;
     eprintln!(
         "basic-two-rooms: states {:?}, proposals {:?}",
@@ -173,6 +203,7 @@ fn states_words_and_proposals_on_fixtures() {
         "apartment-coloured-pens",
     ] {
         let (spec, r) = run(&engine, &work, name);
+        export_overview(&work, name, &r);
         let a = &r.assessment;
         let owner = majority(&r);
         let mut by_truth: BTreeMap<&str, [usize; 3]> = BTreeMap::new();

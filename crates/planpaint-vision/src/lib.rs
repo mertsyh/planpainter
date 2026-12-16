@@ -19,6 +19,7 @@ use std::fmt;
 
 pub mod confidence;
 pub mod edit;
+pub mod preview;
 
 /// Version of this algorithm; part of the analysis identity (task 2.3).
 pub const ALGORITHM_VERSION: &str = "planpaint-vision/segment/1";
@@ -109,6 +110,8 @@ pub enum VisionError {
     Raster(String),
     /// Assessment would exceed its memory or work budget (task 2.8).
     WorkBudget,
+    /// No region with this id has pixels.
+    UnknownRegion(u32),
 }
 
 impl fmt::Display for VisionError {
@@ -120,6 +123,7 @@ impl fmt::Display for VisionError {
             Self::Region(e) => write!(f, "region list: {e}"),
             Self::GridMismatch => f.write_str("image size differs from the raster grid"),
             Self::WorkBudget => f.write_str("region assessment exceeds its work budget"),
+            Self::UnknownRegion(id) => write!(f, "region {id} does not exist or has no pixels"),
         }
     }
 }

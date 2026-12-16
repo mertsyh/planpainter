@@ -53,7 +53,7 @@ Split into stages; each stage ends green (tests, clippy, check-deps, deny) and w
 - [x] 2.8 Confidence features, uncertainty states, conservative gap analysis and proposed barriers.
 
 **2E — Interfaces and evaluation**
-- [ ] 2.9 Region preview and annotated overview images.
+- [x] 2.9 Region preview and annotated overview images.
 - [ ] 2.10 CLI `analyze` and `regions` commands (`--json`).
 - [ ] 2.11 Visual regression set, including one real plan with labelled truth (maintainer-provided room outlines).
 - [ ] 2.12 Thin MCP slice: open project, inspect page, list regions (D-025).
@@ -593,6 +593,25 @@ Codex reported 5 High findings for stage 2D, none Critical (`docs/CODEX_2D_REVIE
    - Window expansion saturates; tested at `u32::MAX`.
 - Fixture and real-plan measurements are unchanged. The section's release run dropped from 3.4 s to 2.1 s.
 - Workspace with PDFium: 187 passed. fmt, clippy, check-deps and deny are clean.
+
+### 2.9 Region previews and annotated overview (2026-12-16)
+- `planpaint-vision::preview` (`PREVIEW_VERSION` "planpaint-vision/preview/1").
+- `overview`:
+  - Each cell (a kept non-border region with its descendants) is tinted from a 12-colour palette that is multiplied with the ink.
+  - Fragments are light grey and gap proposals are red lines.
+  - Every non-fragment cell is labelled with its id in a built-in 3 × 5 digit font. The label is placed at the region's new `anchor`, a point that lies inside the region even for L and U shapes.
+  - Overlapping labels are moved down or up by one label height.
+  - The image is box-filtered to at most `OVERVIEW_MAX_SIDE` (1600 px) using integer arithmetic only, so output is deterministic.
+- `region_preview`: one cell cropped to its bbox plus a margin, highlighted against grey context, at most `REGION_MAX_SIDE` (512 px). An unknown or empty id returns `VisionError::UnknownRegion`.
+- Tests: 5 unit tests on exact pixels.
+  - Tint, fragment, ink and background colours.
+  - The proposal crossing the door.
+  - Label box and digit glyphs.
+  - Size cap and grid mismatch.
+  - Label collision. A mutation that disables collision avoidance fails this test.
+- The L-shape test asserts that the anchor lies inside the L.
+- Fixture and real-plan overviews are written via `export_png`, and copied out when `PLANPAINT_PREVIEW_OUT` is set. They were checked visually: apartment rooms are tinted and numbered, BATH hatch is grey, and the basic-two-rooms proposal crosses the opening. The roof-terrace overview is legible at 1600 px.
+- Workspace with PDFium: 192 passed. fmt, clippy, check-deps and deny are clean.
 
 ## Rules
 

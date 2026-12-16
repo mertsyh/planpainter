@@ -129,6 +129,25 @@ fn real_plan_evidence_lines_up_with_the_render() {
         a.regions.iter().map(|f| f.words.len()).sum::<usize>(),
         words.len()
     );
+    if let Some(dir) = std::env::var_os("PLANPAINT_PREVIEW_OUT") {
+        let out = planpaint_vision::preview::overview(
+            &image,
+            &seg.labels,
+            &seg.regions,
+            &a,
+            &grid,
+            planpaint_vision::preview::OVERVIEW_MAX_SIDE,
+        )
+        .unwrap();
+        let path = planpaint_store_fs::export_png(
+            &work,
+            "overview",
+            planpaint_store_fs::ExportImage::Rgb(&out),
+            dpi,
+        )
+        .unwrap();
+        std::fs::copy(&path, std::path::Path::new(&dir).join("real-overview.png")).unwrap();
+    }
     std::fs::remove_dir_all(&work).unwrap();
     assert!(n > 1000);
     assert!(aligned > 0.98, "aligned {aligned}");
