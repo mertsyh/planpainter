@@ -9,3 +9,4 @@ Detailed Architecture Decision Records live in this directory as `NNNN-short-tit
 | [0003](0003-project-region-history-model.md) | Project, region, and history model | D-019 | Proposed (drafted by Codex) |
 | [0004](0004-execution-model.md) | Execution model | D-020 | Proposed (drafted by Codex) |
 | [0005](0005-crate-structure.md) | Crate structure | D-021 | Proposed |
+| [0006](0006-mcp-scope-and-transport.md) | MCP filesystem scope and transport | D-027 | Proposed |

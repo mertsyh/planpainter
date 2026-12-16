@@ -380,23 +380,15 @@ impl Engine {
         let revision = planpaint_store_fs::save_analysis(dir, &identity, &seg.labels, &seg.regions)
             .map_err(store_err)?;
         let assessment = assess(&seg.labels, &seg.regions, &grid, &words)?;
-        let out = preview::overview(
+        let path = write_overview(
+            dir,
+            revision,
             &image,
             &seg.labels,
             &seg.regions,
             &assessment,
             &grid,
-            preview::OVERVIEW_MAX_SIDE,
-        )
-        .map_err(vision_err)?;
-        let out_dpi = dpi_f * f64::from(out.width()) / f64::from(grid.width);
-        let path = planpaint_store_fs::export_png(
-            dir,
-            &format!("analysis-{revision}-overview"),
-            ExportImage::Rgb(&out),
-            out_dpi,
-        )
-        .map_err(store_err)?;
+        )?;
         let mut report = report(
             revision,
             page,
@@ -435,17 +427,45 @@ impl Engine {
         ))
     }
 
-    /// Writes `exports/analysis-<revision>-region-<id>.png`: one region with
-    /// its descendants, highlighted (task 2.9). Returns the file path.
-    pub fn region_preview(
+    /// Writes `exports/analysis-<revision>-overview.png` for a stored
+    /// analysis (the latest if `revision` is `None`), as [`Self::analyze`]
+    /// does. Returns the file path.
+    pub fn overview(
         &self,
         dir: &Path,
         revision: Option<u64>,
-        region: u32,
         budget_bytes: u64,
     ) -> Result<PathBuf> {
         let stored = load_stored(dir, revision)?;
         let grid = stored_grid(&stored);
+        let image = self.stored_image(dir, &stored, &grid, budget_bytes)?;
+        let (_, bytes) = open_with_source(dir)?;
+        let words = self
+            .with_doc(bytes, |doc| {
+                self.worker.evidence(doc, stored.page).map_err(pdf_err)
+            })?
+            .words();
+        let assessment = assess(&stored.labels, &stored.regions, &grid, &words)?;
+        write_overview(
+            dir,
+            stored.revision,
+            &image,
+            &stored.labels,
+            &stored.regions,
+            &assessment,
+            &grid,
+        )
+    }
+
+    /// The page as the stored analysis saw it: rendered at its dpi, with its
+    /// barriers drawn.
+    fn stored_image(
+        &self,
+        dir: &Path,
+        stored: &planpaint_store_fs::StoredAnalysis,
+        grid: &RasterGrid,
+        budget_bytes: u64,
+    ) -> Result<Gray8> {
         if stored.dpi.fract() != 0.0 {
             return Err(err(
                 ErrorKind::Input,
@@ -461,8 +481,22 @@ impl Engine {
                 "the render differs from the stored analysis canvas",
             ));
         }
-        planpaint_vision::apply_barriers(&mut image, &grid, &stored.barriers)
-            .map_err(vision_err)?;
+        planpaint_vision::apply_barriers(&mut image, grid, &stored.barriers).map_err(vision_err)?;
+        Ok(image)
+    }
+
+    /// Writes `exports/analysis-<revision>-region-<id>.png`: one region with
+    /// its descendants, highlighted (task 2.9). Returns the file path.
+    pub fn region_preview(
+        &self,
+        dir: &Path,
+        revision: Option<u64>,
+        region: u32,
+        budget_bytes: u64,
+    ) -> Result<PathBuf> {
+        let stored = load_stored(dir, revision)?;
+        let grid = stored_grid(&stored);
+        let image = self.stored_image(dir, &stored, &grid, budget_bytes)?;
         let out = preview::region_preview(
             &image,
             &stored.labels,
@@ -507,6 +541,40 @@ fn render_err<C: fmt::Display>(e: RenderError<planpaint_pdf_pdfium::Error, C>) -
         RenderError::BudgetExceeded { .. } => err(ErrorKind::Input, e),
         other => err(ErrorKind::Pdf, other),
     }
+}
+
+/// Opens a project's manifest without PDFium and without verifying its
+/// source (for listings; [`Engine::inspect`] verifies).
+pub fn open_project(dir: &Path) -> Result<Project> {
+    planpaint_store_fs::open(dir).map_err(store_err)
+}
+
+fn write_overview(
+    dir: &Path,
+    revision: u64,
+    image: &Gray8,
+    labels: &planpaint_raster::LabelMap,
+    regions: &planpaint_domain::Regions,
+    assessment: &Assessment,
+    grid: &RasterGrid,
+) -> Result<PathBuf> {
+    let out = preview::overview(
+        image,
+        labels,
+        regions,
+        assessment,
+        grid,
+        preview::OVERVIEW_MAX_SIDE,
+    )
+    .map_err(vision_err)?;
+    let dpi = grid.dpi * f64::from(out.width()) / f64::from(grid.width);
+    planpaint_store_fs::export_png(
+        dir,
+        &format!("analysis-{revision}-overview"),
+        ExportImage::Rgb(&out),
+        dpi,
+    )
+    .map_err(store_err)
 }
 
 fn assess(

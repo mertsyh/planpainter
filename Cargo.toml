@@ -10,6 +10,7 @@ members = [
     "crates/planpaint-vision",
     "crates/planpaint-testkit",
     "apps/planpaint-cli",
+    "apps/planpaint-mcp",
     "xtask",
     "spikes/coordinates",
     "spikes/pdfium-render",
@@ -27,6 +28,7 @@ default-members = [
     "crates/planpaint-vision",
     "crates/planpaint-testkit",
     "apps/planpaint-cli",
+    "apps/planpaint-mcp",
     "xtask",
 ]
 

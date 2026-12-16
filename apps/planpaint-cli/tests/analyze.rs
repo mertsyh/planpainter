@@ -83,6 +83,7 @@ fn analyze_approve_and_list() {
     //    proposal across the opening.
     let first = ok(&["analyze", p, "--json"]);
     assert_eq!(first["revision"], 1);
+    assert_eq!(first["page"], 1, "1-based like the command line");
     assert_eq!(first["dpi"], 150.0);
     assert_eq!(states(&first), ["merged"]);
     assert_eq!(

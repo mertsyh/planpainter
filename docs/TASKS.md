@@ -56,7 +56,7 @@ Split into stages; each stage ends green (tests, clippy, check-deps, deny) and w
 - [x] 2.9 Region preview and annotated overview images.
 - [x] 2.10 CLI `analyze` and `regions` commands (`--json`).
 - [ ] 2.11 Visual regression set, including one real plan with labelled truth (maintainer-provided room outlines).
-- [ ] 2.12 Thin MCP slice: open project, inspect page, list regions (D-025).
+- [x] 2.12 Thin MCP slice: open project, inspect page, list regions (D-025).
 
 ## Task reporting format
 
@@ -647,6 +647,41 @@ Codex reported 5 High findings for stage 2D, none Critical (`docs/CODEX_2D_REVIE
   - States and proposals are unchanged from 2.8.
   - The section's JSON is large for an agent context. The MCP slice (2.12) should page or filter it, for example by omitting fragments.
 - Workspace with PDFium: 194 passed. fmt, clippy, check-deps and deny are clean.
+
+### 2.12 Thin MCP slice (2026-12-16)
+- **ADR and binary:** ADR 0006 / D-027 (Proposed) records the filesystem scope and transport. `apps/planpaint-mcp` adds the `planpaint-mcp --root <dir> [--pdfium <dll>]` binary, which depends only on the facade.
+- **Protocol:**
+  - Synchronous newline-delimited JSON-RPC 2.0 over stdio, with no tokio and no `rmcp`.
+  - Methods: `initialize` (protocol 2025-06-18, 2025-03-26 or 2024-11-05; the newest is chosen for unknown versions), `ping`, `tools/list` and `tools/call`. Notifications get no reply.
+  - Malformed JSON gives -32700; batches and request lines over 1 MiB give -32600 (an over-long line is skipped); unknown methods give -32601; unknown tools give -32602.
+  - Tool failures are results with `isError` and `{kind, message}`.
+- **Tools** (contract `planpaint.v1`, pages 1-based):
+  - `list_projects`.
+  - `inspect_project`.
+  - `analyze_page`: dpi up to 600 and at most 1000 barriers, recorded with source `agent`. Returns counts, proposals and the overview path.
+  - `list_regions`: fragments omitted by default; offset and limit (default 100, maximum 500); `next_offset` for the next page.
+  - `get_overview`: regenerates the overview for any revision and returns a PNG image.
+  - `get_region_preview`.
+  - Arguments are checked strictly: unknown keys and out-of-range values are input errors.
+- **Scope:**
+  - Projects are plain names directly under the canonical root. The canonical project path must have the root as its parent, which also refuses junctions and symlinks.
+  - Results report project-relative paths only.
+  - PDFium starts on the first tool that needs it.
+- **Facade:** adds `open_project` (manifest only, no PDFium) and `Engine::overview`.
+- **CLI fix:** the CLI's `analyze`/`regions` JSON now reports `page` 1-based, as on the command line. It was 0-based in 2.10.
+- **Tests:**
+  - Unit: base64 against the RFC 4648 vectors; name rules; skipping over-long lines.
+  - Protocol and scope over stdio, without PDFium: initialize, ping, tools/list, the error codes, the notification, and strict arguments. A junction escape is refused; a mutation that removes the parent check fails this test.
+  - With PDFium:
+    - list, inspect, then `list_regions` before any analysis (an error).
+    - Analyse: one merged region with LEFT and RIGHT and one proposal. The overview comes back as a PNG.
+    - Approve the proposal: revision 2 with two candidates.
+    - Paging and the state filter; region preview and an unknown region.
+    - The barrier is recorded with `agent` provenance.
+- **Real plans (release), projects from 2.10:**
+  - Roof terrace: `list_regions` returns 34 regions (16 KB); the overview is 130 KB.
+  - Section: `list_regions` returns 100 of 431 regions with `next_offset` 100 (45 KB); 6 proposals; the overview is 131 KB.
+- Workspace with PDFium: 199 passed. fmt, clippy, check-deps and deny are clean.
 
 ## Rules
 

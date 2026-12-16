@@ -115,6 +115,10 @@ PDF overlay export is scheduled in Phase 3. A thin MCP slice (open/inspect/list 
 **Status:** PROPOSED — direction approved (A-14); finalize with Phase 0 memory and vision measurements  
 Region analysis may run at a lower DPI than final compositing; geometry is carried in canonical page space between them. See TR-15.
 
+### D-027 — MCP filesystem scope and transport
+**Status:** PROPOSED (ADR 0006)  
+The MCP server works inside one configured root. Tools name projects by plain directory names, results report project-relative paths, and the only transport is stdio. The thin slice uses a small synchronous JSON-RPC loop, not `rmcp`. See TR-20.
+
 ## Required ADR template
 
 For a major decision, create `docs/adr/NNNN-short-title.md`:

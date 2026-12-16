@@ -564,6 +564,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "planpaint-mcp"
+version = "0.0.0"
+dependencies = [
+ "planpaint",
+ "planpaint-testkit",
+ "serde_json",
+]
+
+[[package]]
 name = "planpaint-pdf-pdfium"
 version = "0.0.0"
 dependencies = [

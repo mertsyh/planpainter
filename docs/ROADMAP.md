@@ -49,7 +49,7 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 - [ ] Confidence features and uncertainty states.
 - [ ] Region split/merge/refine and barrier primitives.
 - [ ] Visual regression test set.
-- [ ] Thin MCP slice: open project, inspect page, list regions (validates DTOs with an agent client; D-025).
+- [x] Thin MCP slice: open project, inspect page, list regions (validates DTOs with an agent client; D-025).
 
 **Exit criteria:** regions are inspectable and masks can be evaluated against ground truth fixtures.
 

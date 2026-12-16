@@ -316,13 +316,15 @@ fn parse_barrier(v: &str) -> Result<[f64; 4], String> {
     <[f64; 4]>::try_from(parts).map_err(|_| format!("--barrier needs X0,Y0,X1,Y1, got {v:?}"))
 }
 
-/// JSON form: the overview path is omitted when absent.
+/// JSON form: 1-based page; the overview path is omitted when absent.
 fn public(report: AnalysisReport) -> Value {
+    let page = report.page + 1;
     let mut v = json!(report);
-    if let Some(o) = v.as_object_mut()
-        && o.get("overview").is_some_and(Value::is_null)
-    {
-        o.remove("overview");
+    if let Some(o) = v.as_object_mut() {
+        o.insert("page".into(), json!(page));
+        if o.get("overview").is_some_and(Value::is_null) {
+            o.remove("overview");
+        }
     }
     v
 }
