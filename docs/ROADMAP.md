@@ -6,15 +6,15 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 
 **Goal:** remove high-risk unknowns before building the full engine. Spike code lives in `spikes/` and is expected to be thrown away; only the coordinate types and the synthetic fixture generator may graduate into Phase 1.
 
-- [ ] Confirm license and dependency distribution constraints (D-010, D-016).
-- [ ] Minimal Cargo workspace skeleton for spikes and the fixture generator.
-- [ ] Synthetic plan fixture generator with ground-truth masks.
-- [ ] Validate PDF import/rendering on representative PDFs, including tiled rendering and vector/text extraction (D-013).
-- [ ] Define page/raster coordinate transforms, including rotation, crop boxes, and UserUnit (D-017).
-- [ ] Compare PDF overlay export strategies and verify line/text preservation (D-018).
-- [ ] Rust-native region detection spike with baseline metrics (D-014, D-026).
-- [ ] Decide the initial supported OS/build matrix.
-- [ ] Write ADRs for D-017 to D-021 and record decisions in `DECISIONS.md`.
+- [x] Confirm license and dependency distribution constraints (D-010, D-016).
+- [x] Minimal Cargo workspace skeleton for spikes and the fixture generator.
+- [x] Synthetic plan fixture generator with ground-truth masks.
+- [x] Validate PDF import/rendering on representative PDFs, including tiled rendering and vector/text extraction (D-013).
+- [x] Define page/raster coordinate transforms, including rotation, crop boxes, and UserUnit (D-017).
+- [x] Compare PDF overlay export strategies and verify line/text preservation (D-018).
+- [x] Rust-native region detection spike with baseline metrics (D-014, D-026).
+- [x] Decide the initial supported OS/build matrix.
+- [x] Write ADRs for D-017 to D-021 and record decisions in `DECISIONS.md`.
 
 **Exit criteria:** short architecture report, tested proof-of-concepts, every Critical finding in `TECHNICAL_REVIEW.md` has an accepted ADR or an explicit deferral, and no unresolved blocker for the MVP.
 
@@ -22,8 +22,8 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 
 **Goal:** create a usable headless project pipeline on the architecture validated in Phase 0 (`docs/PHASE0_REPORT.md`).
 
-- [ ] Create the production Cargo workspace per ADR 0005: domain, raster, application, pdf-pdfium, testkit and cli first; allowed-dependency check in `xtask`; CI on Windows x64 (D-012) with license and advisory checks.
-- [ ] Promote typed geometry and `PageGeometry` from `spikes/coordinates` into `planpaint-domain` (ADR 0001).
+- [x] Create the production Cargo workspace per ADR 0005: domain, raster, application, pdf-pdfium, testkit and cli first; allowed-dependency check in `xtask`; CI on Windows x64 (D-012) with license and advisory checks.
+- [x] Promote typed geometry and `PageGeometry` from `spikes/coordinates` into `planpaint-domain` (ADR 0001).
 - [ ] PDFium adapter: a single worker thread owns the library (ADR 0004); fix or avoid the binding length mismatch (Codex F01); the lopdf metadata reader is cross-checked against PDFium; invalid pages are rejected.
 - [ ] Implement project metadata and versioned schema per ADR 0003: managed source copy, content-addressed assets, append-only log skeleton.
 - [ ] Render a page at a configurable DPI with a recorded render profile (including the tile grid); tiled rendering under a memory budget.
@@ -31,7 +31,7 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 - [ ] CLI commands: project create, import, inspect, render, export.
 - [ ] Metrics module in testkit per `docs/QUALITY_METRICS.md`, with negative controls; first golden baselines.
 - [ ] Integration tests for import/render/export, plus determinism tests (run twice, compare hashes).
-- [ ] Vector-evidence experiment on a real floor plan (needs a maintainer-provided PDF), to feed the Phase 2 design.
+- [x] Vector-evidence experiment on a real floor plan (needs a maintainer-provided PDF), to feed the Phase 2 design.
 
 **Exit criteria:** a PDF can be opened, rendered, and exported repeatably through CLI; the D-013 blockers are resolved, so D-013 can be accepted.
 

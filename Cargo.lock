@@ -485,6 +485,9 @@ version = "0.0.0"
 [[package]]
 name = "planpaint-domain"
 version = "0.0.0"
+dependencies = [
+ "planpaint-testkit",
+]
 
 [[package]]
 name = "planpaint-pdf-pdfium"

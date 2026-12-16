@@ -1,2 +1,15 @@
 //! Domain entities, invariants, typed geometry and operations, without I/O.
 //! ADR 0005 permits no internal production dependencies.
+//!
+//! Geometry follows ADR 0001 (D-017): canonical page space is the displayed page
+//! after `/Rotate`, CropBox-relative, y down, in points × UserUnit. Spaces are
+//! marker types, so mixing them is a compile error.
+//!
+//! Promoted from `spikes/coordinates` (task 1.2). The PDF metadata reader stays
+//! with the PDF adapter (`planpaint-pdf-pdfium`, task 1.3).
+
+pub mod geometry;
+pub mod space;
+
+pub use geometry::{GeometryError, PageGeometry, RasterGrid, Rotation, UserRect, Window};
+pub use space::{Affine, Page, PdfUser, Point, Raster, Tile};

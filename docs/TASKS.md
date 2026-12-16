@@ -22,7 +22,7 @@ Order follows `TECHNICAL_REVIEW.md` §12. Fixture generator first, because every
 Order follows ROADMAP Phase 1 and `docs/PHASE0_REPORT.md` §4.
 
 - [x] 1.1 Production workspace skeleton (ADR 0005): `planpaint-domain`, `planpaint-raster`, `planpaint-application`, `planpaint-pdf-pdfium`, `apps/planpaint-cli`; `xtask` allowed-dependency check; CI (Windows x64), `cargo-deny` licenses and advisories.
-- [ ] 1.2 Typed geometry and `PageGeometry` in domain (from `spikes/coordinates`), with its tests.
+- [x] 1.2 Typed geometry and `PageGeometry` in domain (from `spikes/coordinates`), with its tests.
 - [ ] 1.3 PDFium adapter: worker thread, bitmap safety (Codex F06), F01 resolution, lopdf metadata reader with cross-check, invalid-page errors.
 - [ ] 1.4 Versioned project schema and project creation/opening (ADR 0003 skeleton).
 - [ ] 1.5 Page rendering with render profile and cache; tiled path under a memory budget.
@@ -180,6 +180,14 @@ For each completed task, record:
 - **Drafted by** Codex CLI (read-only), then reviewed, merged and verified by Claude.
 - **Also:** testkit `chunks_exact` → `as_chunks` (new clippy lint).
 - **Tests:** `cargo fmt --check`, `cargo xtask check-deps`, `cargo clippy --workspace --all-targets -D warnings` and `cargo test --workspace` (all pass). `planpaint-cli` prints its version.
+
+### 1.2 — Typed geometry in domain (2026-12-16)
+- **Changed:**
+  - `planpaint-domain` now holds `space.rs` (`Point`, `Affine`, and the spaces `Page`, `PdfUser`, `Raster`, `Tile`) and `geometry.rs` (`PageGeometry`, `UserRect`, `Rotation`, `RasterGrid`, `Window`), promoted from `spikes/coordinates`.
+  - `pdfium_matrix` is renamed `displayed_to_tile_matrix`, so the domain names no renderer.
+  - The PDF metadata reader and its edge-case tests move with the adapter in 1.3.
+  - Dev-dependency on testkit; dev builds of domain and testkit use opt-level 2.
+- **Tests:** `cargo test -p planpaint-domain`: 5 unit, 6 integration (testkit derivation, round trips, composition, pixel centres vs ground truth, absolute tile/matrix values, tiny UserUnit) and 2 compile-fail doctests, all pass. clippy, check-deps and deny are clean.
 
 ## Rules
 
