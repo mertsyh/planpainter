@@ -8,18 +8,21 @@
 //!   project.json          manifest, written last and atomically
 //!   source/original.pdf   managed, immutable copy of the imported PDF
 //!   history.jsonl         append-only operation log (empty until history lands)
-//!   assets/               content-addressed analysis assets (later tasks)
+//!   analyses/<n>.json     immutable analysis records (task 2.4)
+//!   assets/               content-addressed analysis assets
 //!   cache/renders/        deletable Gray8 page renders
 //!   exports/              generated deliverables
 //! ```
 //!
 //! Pending: single-writer lock and expected_revision checks (D-024),
-//! history and analysis assets.
+//! history.
 
+mod analysis;
 mod cache;
 mod export;
 mod manifest;
 
+pub use analysis::{AnalysisSummary, StoredAnalysis, list_analyses, load_analysis, save_analysis};
 pub use cache::{FsRenderCache, cache_key};
 pub use export::{ExportImage, encode_png, export_png};
 
@@ -54,6 +57,8 @@ pub enum Error {
     },
     InvalidExport(String),
     InvalidCacheImage,
+    /// A stored analysis record or asset is malformed, corrupt or inconsistent.
+    InvalidAnalysis(String),
 }
 
 impl fmt::Display for Error {
@@ -71,6 +76,7 @@ impl fmt::Display for Error {
                 write!(f, "source PDF changed: expected {expected}, found {actual}")
             }
             Self::InvalidExport(m) => write!(f, "invalid export: {m}"),
+            Self::InvalidAnalysis(m) => write!(f, "invalid analysis: {m}"),
             Self::InvalidCacheImage => {
                 write!(f, "cached image dimensions disagree with render identity")
             }

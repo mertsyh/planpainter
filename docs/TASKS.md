@@ -42,7 +42,7 @@ Split into stages; each stage ends green (tests, clippy, check-deps, deny) and w
 
 **2B — Region model and storage**
 - [x] 2.3 Domain region model: analysis identity (render identity + profile + algorithm version), regions (id, area, bbox, parent, flags).
-- [ ] 2.4 Analysis revisions in the project: content-addressed label map and region metadata (ADR 0003), immutable once written.
+- [x] 2.4 Analysis revisions in the project: content-addressed label map and region metadata (ADR 0003), immutable once written.
 
 **2C — Edit primitives**
 - [ ] 2.5 Barriers: page-space virtual walls applied before labelling; recorded with provenance.
@@ -383,6 +383,35 @@ For each completed task, record:
   - **`RegionRef`** `(analysis_revision, region)`, per ADR 0003.
 - `planpaint-vision` now returns the domain `Regions`; its own copy is removed. Segmentation output passes the same validation as stored data.
 - **Tests:** a valid hierarchy with roots and rooms; each invalid record as a negative case (10 cases); identity bytes differ when any field changes, including a character moved between length-prefixed fields. The vision baseline goldens are unchanged. clippy is clean.
+
+### 2.4 — Immutable analysis revisions in the project (2026-12-16)
+- **Changed:** `planpaint-store-fs` gains `save_analysis`, `load_analysis` and `list_analyses`.
+  - **Records:** `analyses/<n>.json` holds the identity SHA-256, page, algorithm, parameters, size, region count and asset digests.
+  - **Label map:** `assets/<sha>.png`, RGBA 8-bit, one u32 label per pixel (LE), lossless. This decides the ADR 0003 open question for v1.
+  - **Regions:** `assets/<sha>.json`, `planpaint-regions` v1.
+  - **Unchanged:** `project.json` stays schema v1.
+- **Guarantees:**
+  - Assets are named by their SHA-256 and re-verified on load.
+  - A record is published by a no-clobber hard link, so a revision is never overwritten or reused.
+  - Saving an existing identity returns its revision and writes nothing.
+  - The label map is checked for consistency on save and on load: every label has a kept region, and each kept region's pixel count and bbox match its record exactly.
+  - The PNG decoder is limited to the recorded size, and anything other than RGBA8 of that size is rejected.
+  - Records use `deny_unknown_fields`; a newer schema gives `UnsupportedVersion`.
+  - Only canonical names (`1.json`, not `01.json` or `0.json`) count as revisions.
+- **Tests (6):**
+  - round trip;
+  - deduplication with no file rewritten;
+  - a second revision reusing the assets;
+  - inconsistent inputs rejected before anything is written;
+  - a flipped asset byte (png and json) reported as corrupt;
+  - record edits (count, width, revision, unknown field);
+  - a newer version;
+  - a correctly addressed PNG of the wrong size;
+  - valid but mismatched assets;
+  - non-canonical record names.
+- **Negative control:** with the load consistency check removed, the mismatched-assets test fails.
+- **Deferred:** the single-writer lock (D-024). Two concurrent saves of the same identity can still create two revisions, though never a corrupt or overwritten one. Facade and CLI wiring belongs to 2.10.
+- **Tests:** workspace with PDFium, 140 passed. fmt, clippy, check-deps and deny are clean.
 
 ## Rules
 
