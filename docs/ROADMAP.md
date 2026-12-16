@@ -20,18 +20,20 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 
 ## Phase 1 — Project and PDF foundation
 
-**Goal:** create a usable headless project pipeline.
+**Goal:** create a usable headless project pipeline on the architecture validated in Phase 0 (`docs/PHASE0_REPORT.md`).
 
-- [ ] Create the production Cargo workspace (per D-021) and CI, including license/advisory checks.
-- [ ] Implement project metadata and versioned schema (per D-019).
-- [ ] Import PDF and inspect page metadata.
-- [ ] Render page to configurable raster resolution.
-- [ ] Save source references, render metadata, and cache.
+- [ ] Create the production Cargo workspace per ADR 0005: domain, raster, application, pdf-pdfium, testkit and cli first; allowed-dependency check in `xtask`; CI on Windows x64 (D-012) with license and advisory checks.
+- [ ] Promote typed geometry and `PageGeometry` from `spikes/coordinates` into `planpaint-domain` (ADR 0001).
+- [ ] PDFium adapter: a single worker thread owns the library (ADR 0004); fix or avoid the binding length mismatch (Codex F01); the lopdf metadata reader is cross-checked against PDFium; invalid pages are rejected.
+- [ ] Implement project metadata and versioned schema per ADR 0003: managed source copy, content-addressed assets, append-only log skeleton.
+- [ ] Render a page at a configurable DPI with a recorded render profile (including the tile grid); tiled rendering under a memory budget.
 - [ ] Export a rendered page to PNG.
-- [ ] Add CLI commands for project creation, import, inspect, render, and export.
-- [ ] Add integration tests for import/render/export.
+- [ ] CLI commands: project create, import, inspect, render, export.
+- [ ] Metrics module in testkit per `docs/QUALITY_METRICS.md`, with negative controls; first golden baselines.
+- [ ] Integration tests for import/render/export, plus determinism tests (run twice, compare hashes).
+- [ ] Vector-evidence experiment on a real floor plan (needs a maintainer-provided PDF), to feed the Phase 2 design.
 
-**Exit criteria:** a PDF can be opened, rendered, and exported repeatably through CLI.
+**Exit criteria:** a PDF can be opened, rendered, and exported repeatably through CLI; the D-013 blockers are resolved, so D-013 can be accepted.
 
 ## Phase 2 — Vision and region detection
 

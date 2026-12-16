@@ -15,17 +15,22 @@ Order follows `TECHNICAL_REVIEW.md` §12. Fixture generator first, because every
 - [x] 0.7 Vision spike (Rust-native): threshold → close → label → containment; IoU, spill, door-gap leakage on fixtures and 1–2 private local plans.
 - [x] 0.8 Define quality metrics implementation and baseline visual regression procedure.
 - [x] 0.9 ADRs for D-017 to D-021; resolve D-010, D-012, D-013 as evidence allows. D-009 stays deferred.
-- [ ] 0.10 Phase 0 architecture report; update ROADMAP/TASKS for Phase 1.
+- [x] 0.10 Phase 0 architecture report; update ROADMAP/TASKS for Phase 1.
 
 ## Phase 1 — Foundation
 
-- [ ] Define versioned project schema.
-- [ ] Implement project creation/opening.
-- [ ] Implement PDF metadata inspection.
-- [ ] Implement page rendering and cache.
-- [ ] Implement PNG export.
-- [ ] Add CLI interface.
-- [ ] Add unit and integration tests.
+Order follows ROADMAP Phase 1 and `docs/PHASE0_REPORT.md` §4.
+
+- [ ] 1.1 Production workspace skeleton (ADR 0005): `planpaint-domain`, `planpaint-raster`, `planpaint-application`, `planpaint-pdf-pdfium`, `apps/planpaint-cli`; `xtask` allowed-dependency check; CI (Windows x64), `cargo-deny` licenses and advisories.
+- [ ] 1.2 Typed geometry and `PageGeometry` in domain (from `spikes/coordinates`), with its tests.
+- [ ] 1.3 PDFium adapter: worker thread, bitmap safety (Codex F06), F01 resolution, lopdf metadata reader with cross-check, invalid-page errors.
+- [ ] 1.4 Versioned project schema and project creation/opening (ADR 0003 skeleton).
+- [ ] 1.5 Page rendering with render profile and cache; tiled path under a memory budget.
+- [ ] 1.6 PNG export.
+- [ ] 1.7 CLI: create, import, inspect, render, export.
+- [ ] 1.8 Testkit metrics module and first golden baselines (`docs/QUALITY_METRICS.md`).
+- [ ] 1.9 Integration and determinism tests.
+- [ ] 1.10 Vector-evidence experiment on a real floor plan (blocked on a maintainer-provided PDF).
 
 ## Task reporting format
 
@@ -143,6 +148,11 @@ For each completed task, record:
   - D-017 sub-decision: reject invalid pages explicitly. ACCEPTED.
 - **Still Proposed:** ADRs 0001–0005. They await maintainer review; 0002 also needs a check in other viewers. D-009 stays deferred.
 - **Tests:** none (documentation). `cargo test` unaffected.
+
+### 0.10 — Phase 0 report (2026-12-16)
+- **Changed:** `docs/PHASE0_REPORT.md`. ROADMAP Phase 1 and TASKS Phase 1 (1.1–1.10) were rewritten from the spike evidence and ADRs 0001–0005.
+- **Tests:** none (documentation).
+- **Follow-up:** the maintainer reviews ADRs 0001–0005 and provides a real floor-plan PDF; Phase 1 starts with 1.1.
 
 ## Rules
 
