@@ -92,7 +92,7 @@ pub fn sheet_scene(w_mm: f64, h_mm: f64, dense: bool) -> Scene {
 }
 
 fn fnv(h: &mut u64, bytes: &[u8]) {
-    for px in bytes.chunks_exact(4) {
+    for px in bytes.as_chunks::<4>().0 {
         for &b in &px[..3] {
             *h ^= u64::from(b);
             *h = h.wrapping_mul(0x100_0000_01b3);
@@ -139,7 +139,7 @@ pub fn child(args: &[String]) -> Result<(), String> {
         .parse()
         .map_err(|e| format!("{e}"))?;
     let mode = arg(args, "--mode").ok_or("--mode missing")?.to_string();
-    let render_mode = Mode::parse(arg(args, "--render").unwrap_or("matrix-comp"))?;
+    let render_mode = Mode::parse(arg(args, "--render").unwrap_or("matrix"))?;
     let case = arg(args, "--case").unwrap_or("?").to_string();
 
     let mem_start = mem::read().unwrap_or_default();
@@ -260,7 +260,16 @@ fn run_child(exe: &Path, pdf: &Path, case: &str, dpi: u32, mode: &str) -> Result
     let out = Command::new(exe)
         .args(["bench-one", "--pdf"])
         .arg(pdf)
-        .args(["--dpi", &dpi.to_string(), "--mode", mode, "--case", case])
+        .args([
+            "--dpi",
+            &dpi.to_string(),
+            "--mode",
+            mode,
+            "--case",
+            case,
+            "--render",
+            "matrix",
+        ])
         .output()
         .map_err(|e| format!("spawn: {e}"))?;
     if !out.status.success() {

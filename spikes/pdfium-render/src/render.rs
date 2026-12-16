@@ -33,7 +33,7 @@ impl Gray {
 }
 
 pub fn row_to_cov(row: &[u8], out: &mut [u8]) {
-    for (o, px) in out.iter_mut().zip(row.chunks_exact(4)) {
+    for (o, px) in out.iter_mut().zip(row.as_chunks::<4>().0) {
         let sum = u32::from(px[0]) + u32::from(px[1]) + u32::from(px[2]);
         *o = 255 - ((sum + 1) / 3) as u8;
     }

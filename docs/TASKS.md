@@ -76,6 +76,7 @@ For each completed task, record:
 - **Limitations:** synthetic content only; one machine/build; no multi-thread stress test; DLL checksum not verified at load time; real-plan comparison (CX-01) still open.
 - **Follow-up:** 0.5 (coordinate spike) can build on the verified transform; D-013 ready for maintainer acceptance; render profile must include tile grid (D-019/D-020); D-026 analysis DPI to be decided in 0.7.
 - **Decisions affected:** evidence for D-013, D-017, D-026; none changed.
+- **Review:** `docs/CODEX_0.4_RESULTS_REVIEW.md` corrected R3/R4/R5/R7 and found the benchmark ran `matrix-comp` (fixed). D-013 stays PROPOSED. Corrections are at the top of RESULTS.md.
 
 ## Rules
 

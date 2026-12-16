@@ -19,9 +19,10 @@
 - Tests run: `cargo fmt --all` OK; `cargo clippy -p spike-pdfium-render --all-targets -- -D warnings` OK; `cargo test` 21 passed. Spike: all fixtures render correctly in matrix mode; benchmark 57 samples.
 - How to run the spike: download PDFium `chromium/8179` (see RESULTS.md, verify SHA-256) to `%LOCALAPPDATA%\planpaint-dev\pdfium\chromium-8179\` or set `PLANPAINT_PDFIUM_DLL`; then `cargo build -p spike-pdfium-render --release` and run `target/release/spike-pdfium-render <fixtures|tiles|extract|bench>`. The spike needs Rust ≥ 1.88 (lopdf → weezl).
 - Known issues: PDFium ignores `/UserUnit` (engine must read it); tiled ≠ whole-page output by rare 1 px edge flips (tile grid belongs in the render profile); A0 at 600 dpi requires tiling; hidden OCG content is still extracted. Spike evidence is synthetic only — real-plan check (CX-01) still open.
-- Independent review: `docs/CODEX_PDFIUM_REVIEW.md` (CX-01..CX-12) was the input plan; a Codex review of the 0.4 results is the next step.
+- Independent review: `docs/CODEX_PDFIUM_REVIEW.md` (CX-01..CX-12) was the input plan; the Codex review of the 0.4 results is integrated.
 - Next recommended task: 0.5 — coordinate spike.
-- Decisions requiring maintainer input: D-013 (evidence now supports ACCEPTED for render/inspect/extract with the conditions in RESULTS.md); D-010 (license), D-012 (platform matrix); D-017 to D-021, D-024, D-026 direction-approved and awaiting remaining Phase 0 evidence.
+- Independent review of results: `docs/CODEX_0.4_RESULTS_REVIEW.md` (F01–F10); corrections summarised at the top of RESULTS.md; benchmark mode bug (F02) fixed.
+- Decisions requiring maintainer input: D-013 stays PROPOSED (needs F01 binding fix, path-coordinate checks, real CAD plans); D-010 (license), D-012 (platform matrix); D-017 to D-021, D-024, D-026 direction-approved and awaiting remaining Phase 0 evidence.
 
 ## Handoff note template
 

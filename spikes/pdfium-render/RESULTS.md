@@ -4,6 +4,19 @@
 - **Task:** `docs/TASKS.md` 0.4. Input: `docs/TECHNICAL_REVIEW.md` (TR-12, TR-15, TR-22–24) and `docs/CODEX_PDFIUM_REVIEW.md` (CX-01–CX-12).
 - **Status of this code:** throwaway (see `spikes/README.md`). Conclusions feed D-013, D-017, D-026 and task 0.5.
 
+## Corrections after independent review (2026-12-16)
+
+`docs/CODEX_0.4_RESULTS_REVIEW.md` (F01–F10) found errors in this report. Where the text below disagrees with this section, this section wins.
+
+- **F02 — R6 measured the wrong mode.** The benchmark driver defaulted to the rejected `matrix-comp` mode. It now passes `--render matrix`. Codex reran all 20 cells in `matrix` mode (table in its review): the memory figures are essentially unchanged, and render times are 0–10% higher. The R6 conclusions on memory stand.
+- **F04 — R4 is overstated.** A3/150 tiled matches whole exactly (2 tiles), so the claim that every multi-tile cell differs was wrong (8 of 9 comparable pairs differ). Up to 29 of 50 large differences lie near seams. The pixel deltas measure coverage, not displacement, so **"≤ 1 px" is not measured**. The cause is unproven. What stands: record the full tile profile (whole/tiled, origin, core, halo) and never assume whole = tiled.
+- **F05 — R3's "< 0.5 px" is a hypothesis.** It rests on four exterior crossings per case, all at the same sub-pixel phase. Matrix is still the preferred path, and `matrix-comp` is still rejected.
+- **F03 — R7 verified text anchors and object counts, not path coordinates.** "Exact geometry" applies to text origins only.
+- **F09 — R5's cause is not established.** The single bitmap failed at 2.23 GB. The "2³¹" limit is a guess. Conclusion: budget conservatively and fall back to tiles.
+- **F01 — binding signature mismatch.** pdfium-render 0.9.7's dynamic binding declares `FPDF_LoadMemDocument64`'s length as `c_ulong`, which is 32 bits on Windows x64, while PDFium takes `size_t`. Inputs ≥ 4 GiB would be truncated. This must be fixed or avoided before production use.
+- **F06 — FFI gaps (spike only).** Do not ignore `FPDFBitmap_FillRect` failures, and exactly one owner of the PDFium library must exist.
+- **D-013 stays PROPOSED** (direction approved). Acceptance needs F01 resolved, path-coordinate checks, and representative real CAD plans.
+
 ## Question
 
 Can PDFium, loaded through `pdfium-render`, render and inspect architectural plan PDFs accurately enough (rotation, CropBox, UserUnit, optional content), at bounded memory for A0 sheets, with usable vector/text extraction, on Windows?
@@ -140,7 +153,7 @@ Medians of 3 fresh-process runs. Peak values are the maximum of the 3 runs.
   - page load ≤ 11 ms.
 - **Determinism:** repetitions always produced identical block hashes (same build, same machine).
 
-### R7 — Extraction: exact geometry, but extraction ≠ visibility (confirms CX-11)
+### R7 — Extraction: exact text anchors (paths only counted), but extraction ≠ visibility (confirms CX-11)
 
 For every apartment variant:
 - all 7 labels are found in the extracted text, including `A=12.5 m2` and `9.00 m`;
