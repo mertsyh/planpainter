@@ -1,18 +1,41 @@
 [workspace]
 resolver = "3"
-members = ["crates/planpaint-testkit", "spikes/coordinates", "spikes/pdfium-render", "spikes/vision"]
-# Spikes build only when asked for (`-p <spike>`), so `cargo test` never needs PDFium.
-default-members = ["crates/planpaint-testkit"]
+members = [
+    "crates/planpaint-domain",
+    "crates/planpaint-raster",
+    "crates/planpaint-application",
+    "crates/planpaint-pdf-pdfium",
+    "crates/planpaint-testkit",
+    "apps/planpaint-cli",
+    "xtask",
+    "spikes/coordinates",
+    "spikes/pdfium-render",
+    "spikes/vision",
+]
+# Spikes build only when asked for (`-p <spike>` or `--workspace`); plain
+# `cargo test` covers the engine crates and never needs PDFium.
+default-members = [
+    "crates/planpaint-domain",
+    "crates/planpaint-raster",
+    "crates/planpaint-application",
+    "crates/planpaint-pdf-pdfium",
+    "crates/planpaint-testkit",
+    "apps/planpaint-cli",
+    "xtask",
+]
 
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.85"
+# 1.88: lopdf (via weezl), used by the PDF adapter (ADR 0001).
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 # Not published to crates.io yet.
 publish = false
 
 [workspace.dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -21,7 +21,7 @@ Order follows `TECHNICAL_REVIEW.md` §12. Fixture generator first, because every
 
 Order follows ROADMAP Phase 1 and `docs/PHASE0_REPORT.md` §4.
 
-- [ ] 1.1 Production workspace skeleton (ADR 0005): `planpaint-domain`, `planpaint-raster`, `planpaint-application`, `planpaint-pdf-pdfium`, `apps/planpaint-cli`; `xtask` allowed-dependency check; CI (Windows x64), `cargo-deny` licenses and advisories.
+- [x] 1.1 Production workspace skeleton (ADR 0005): `planpaint-domain`, `planpaint-raster`, `planpaint-application`, `planpaint-pdf-pdfium`, `apps/planpaint-cli`; `xtask` allowed-dependency check; CI (Windows x64), `cargo-deny` licenses and advisories.
 - [ ] 1.2 Typed geometry and `PageGeometry` in domain (from `spikes/coordinates`), with its tests.
 - [ ] 1.3 PDFium adapter: worker thread, bitmap safety (Codex F06), F01 resolution, lopdf metadata reader with cross-check, invalid-page errors.
 - [ ] 1.4 Versioned project schema and project creation/opening (ADR 0003 skeleton).
@@ -162,12 +162,24 @@ For each completed task, record:
 ### 1.10 — Vector-evidence experiment on a real plan (2026-12-16)
 - **Changed:** `spikes/pdfium-render/src/layers.rs` (`layers` command: list OCGs; render chosen layer sets, segment, proxy metrics); `PLANPAINT_RENDER_FLAGS` for spike renders; `LAYERS_RESULTS.md`.
 - **Input:** a real AutoCAD plan, plotted from the maintainer's open drawing via the AutoCAD MCP into `testpdfs/` (git-ignored).
-- **Findings:**
-  1. On real CAD plots 71–85% of the ink is light grey or coloured, so the 0.7 threshold of 50% leaks through walls everywhere. A low threshold (32/255) recovers the rooms at 100–300 dpi.
-  2. Hiding CAD layers changes little, and hiding the wrong one removes a real boundary (the terrace parapet). Blocks inherit their insert layer, so the furniture sits on the wall layer.
-  3. Closing again hurt.
-- **Consequence:** ink means "not background"; layers are user/agent-assigned hints with provenance; testkit needs grey and coloured hairline fixtures.
+- **Findings** (proxy metrics, no ground truth):
+  1. Even with path anti-aliasing off, 71–73% of drawn pixels are mid-grey (coverage 32–127). This strongly suggests light CAD pen colours; at the 0.7 threshold of 50% almost nothing is enclosed.
+  2. Threshold 32 encloses the main spaces (qualitative), but the proxies show both gains and merges, so its accuracy is unproven.
+  3. Hiding CAD layers can remove real boundaries; blocks inherit their insert layer.
+- **Consequence (hypotheses for Phase 2):** ink means "not background"; layers are user/agent-assigned hints; testkit needs grey and coloured hairline fixtures; one real plan needs labelled truth.
+- **Review:** Codex (`docs/CODEX_1.10_REVIEW.md`, 4 High), all fixed: histogram denominator, room area including children, canonical anchor mapping, and overreaching claims.
 - **Tests:** `cargo clippy -D warnings` OK. No ground truth for this plan; the metrics are proxies, and the preview observations are qualitative.
+
+### 1.1 — Production workspace skeleton (2026-12-16)
+- **Changed:**
+  - Crates `planpaint-domain`, `planpaint-raster`, `planpaint-application`, `planpaint-pdf-pdfium` and `apps/planpaint-cli`. Each has only a doc comment stating its responsibility and allowed dependencies; there are no placeholder APIs.
+  - `xtask check-deps`: the ADR 0005 dependency table, run over `cargo metadata`. Spike dependencies are forbidden, and testkit is allowed only as a dev-dependency. Unit tests cover allowed and forbidden edges.
+  - `.github/workflows/ci.yml`, Windows x64 (D-012): fmt, check-deps, clippy `-D warnings`, `cargo test --workspace`, cargo-deny.
+  - `deny.toml` (permissive licences, D-016) and the `.cargo/config.toml` alias.
+  - Workspace: MSRV 1.88; serde and serde_json shared; default members are the engine crates only.
+- **Drafted by** Codex CLI (read-only), then reviewed, merged and verified by Claude.
+- **Also:** testkit `chunks_exact` → `as_chunks` (new clippy lint).
+- **Tests:** `cargo fmt --check`, `cargo xtask check-deps`, `cargo clippy --workspace --all-targets -D warnings` and `cargo test --workspace` (all pass). `planpaint-cli` prints its version.
 
 ## Rules
 

@@ -475,6 +475,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ad78bf43dcf80e8f950c92b84f938a0fc7590b7f6866fbcbeca781609c115590"
 
 [[package]]
+name = "planpaint-application"
+version = "0.0.0"
+
+[[package]]
+name = "planpaint-cli"
+version = "0.0.0"
+
+[[package]]
+name = "planpaint-domain"
+version = "0.0.0"
+
+[[package]]
+name = "planpaint-pdf-pdfium"
+version = "0.0.0"
+
+[[package]]
+name = "planpaint-raster"
+version = "0.0.0"
+
+[[package]]
 name = "planpaint-testkit"
 version = "0.0.0"
 dependencies = [
@@ -826,6 +846,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
 dependencies = [
  "windows-link 0.101.0",
+]
+
+[[package]]
+name = "xtask"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

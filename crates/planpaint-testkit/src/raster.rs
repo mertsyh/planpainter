@@ -158,7 +158,7 @@ fn fill_polygon(map: &mut LabelMap, poly: &Polygon, scale: f64, label: u16) {
             }
         }
         xs.sort_by(f64::total_cmp);
-        for span in xs.chunks_exact(2) {
+        for span in xs.as_chunks::<2>().0 {
             // Pixel centre (i + 0.5) / scale in [x0, x1).
             let i0 = (span[0] * scale - 0.5).ceil().max(0.0) as usize;
             let i1 = ((span[1] * scale - 0.5).ceil().max(0.0) as usize).min(width);
