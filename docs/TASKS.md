@@ -45,7 +45,7 @@ Split into stages; each stage ends green (tests, clippy, check-deps, deny) and w
 - [x] 2.4 Analysis revisions in the project: content-addressed label map and region metadata (ADR 0003), immutable once written.
 
 **2C — Edit primitives**
-- [ ] 2.5 Barriers: page-space virtual walls applied before labelling; recorded with provenance.
+- [x] 2.5 Barriers: page-space virtual walls applied before labelling; recorded with provenance.
 - [ ] 2.6 Merge and split of cells as operations producing derived regions.
 
 **2D — Evidence and confidence**
@@ -434,6 +434,24 @@ For each completed task, record:
   - store: 12 tests, including a foreign source, page from the identity, a re-pointed identity (wider or huge canvas), an oversized record, dedupe of corrupt or conflicting revisions, number reuse after deletion, counter overflow and a malformed counter, and barrier provenance round trip and tampering.
 - **Mutation check:** ignoring the counter, skipping the source check and skipping dedupe verification are each caught by a failing test.
 - **Tests:** workspace with PDFium, 151 passed. fmt, clippy, check-deps and deny are clean.
+
+### 2.5 — Barriers (2026-12-16)
+- **Domain** (commit 04ce08a):
+  - `Barrier` is a segment in canonical page space with a `BarrierSource` (user or agent). Coordinates are finite and within ±10⁷ pt.
+  - Analysis identity is now v2 and carries the barrier geometry. The geometry is direction-independent, sorted and deduplicated with -0 canonicalized. Provenance is recorded but not hashed.
+- **Storage** (2B fixes): barriers and their provenance are stored in the record and must match the identity's geometry.
+- **Vision:** `apply_barriers(image, grid, barriers)` draws each barrier as black ink before segmentation, so labelling and regrowth never cross it at any threshold or radius.
+  - Segments are mapped with `RasterGrid::page_to_raster` and clipped to the canvas (Liang–Barsky, ±1 px), so the work is bounded by the canvas size.
+  - The cells between the endpoints are drawn as a 4-connected chain. Labelling is 4-connected, so an 8-connected line would also block it. The 4-connected chain is kept as a margin, and the doc says so.
+  - A size mismatch gives `GridMismatch`.
+- **Measured** (PDFium, 150 dpi, default profile): on `basic-two-rooms`, one user barrier across the opening takes the rooms from merged (mean IoU 0.50) to 2 rooms, 0 merged, min IoU 0.998.
+- **Negative controls:**
+  - without a barrier, or with a barrier that stops short (fixture and unit test), the rooms stay merged;
+  - an 8-connected Bresenham mutation is caught by the cell-count test, and the gap tests still pass, as the analysis above explains.
+- **Tests:**
+  - unit: vertical, steep reversed and shallow diagonal barriers at r 0 and r 2; clipping of a ±10⁷ pt segment; entirely outside; exact 4-connected cell count; grid mismatch;
+  - facade: `crates/planpaint/tests/barriers.rs`.
+  - Workspace with PDFium: 154 passed. fmt, clippy, check-deps and deny are clean.
 
 ## Rules
 

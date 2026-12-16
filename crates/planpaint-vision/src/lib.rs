@@ -12,7 +12,7 @@
 //! Deterministic: decisions use integers only (the distance transform is exact),
 //! and region ids follow the raster order of each region's first pixel.
 
-pub use planpaint_domain::{Region, RegionError, Regions};
+pub use planpaint_domain::{Barrier, RasterGrid, Region, RegionError, Regions};
 use planpaint_raster::{Gray8, LabelMap};
 use std::collections::VecDeque;
 use std::fmt;
@@ -98,6 +98,8 @@ pub enum VisionError {
     /// The dpi is not a whole number in 1..=MAX_DPI, or the profile does not
     /// fit in pixel parameters at that dpi.
     InvalidDpi,
+    /// The image size differs from the raster grid the barriers are mapped with.
+    GridMismatch,
     /// Internal invariant broken: the region list failed domain validation.
     Region(RegionError),
     /// The label map could not be built (size limits of `planpaint-raster`).
@@ -111,6 +113,7 @@ impl fmt::Display for VisionError {
             Self::InvalidDpi => write!(f, "analysis needs a whole-number dpi in 1..={MAX_DPI}"),
             Self::Raster(m) => write!(f, "label map: {m}"),
             Self::Region(e) => write!(f, "region list: {e}"),
+            Self::GridMismatch => f.write_str("image size differs from the raster grid"),
         }
     }
 }
@@ -164,6 +167,103 @@ impl Segmentation {
             })
             .collect()
     }
+}
+
+/// Draws each barrier (task 2.5) into `image` as black ink, so segmentation
+/// treats it as a wall: it is never crossed by labelling or regrowth, at any
+/// threshold or closing radius.
+///
+/// Each segment is mapped to raster space with `grid`, clipped to the canvas
+/// (plus one pixel), and drawn as a **4-connected** chain of pixels between
+/// the cells containing its endpoints. Free space is labelled and regrown
+/// with 4-connectivity, which an 8-connected line would already block; the
+/// 4-connected chain is a deliberate margin (no diagonal pinholes for any
+/// later 8-connected step). A barrier that reaches ink at both ends seals the
+/// gap. Work per barrier is bounded by the canvas
+/// size. Deterministic: f64 mapping and clipping, then integer stepping.
+pub fn apply_barriers(
+    image: &mut Gray8,
+    grid: &RasterGrid,
+    barriers: &[Barrier],
+) -> Result<(), VisionError> {
+    if (image.width(), image.height()) != (grid.width, grid.height) {
+        return Err(VisionError::GridMismatch);
+    }
+    let to_raster = grid.page_to_raster();
+    let (w, h) = (i64::from(grid.width), i64::from(grid.height));
+    for b in barriers {
+        let a = to_raster.apply(b.from());
+        let c = to_raster.apply(b.to());
+        let Some(((x0, y0), (x1, y1))) = clip(
+            (a.x, a.y),
+            (c.x, c.y),
+            (-1.0, -1.0, w as f64 + 1.0, h as f64 + 1.0),
+        ) else {
+            continue;
+        };
+        let cell = |v: f64| v.floor() as i64;
+        let (mut x, mut y) = (cell(x0), cell(y0));
+        let (ex, ey) = (cell(x1), cell(y1));
+        let (dx, dy) = ((ex - x).abs(), -(ey - y).abs());
+        let (sx, sy) = ((ex - x).signum(), (ey - y).signum());
+        let mut err = dx + dy;
+        loop {
+            if (0..w).contains(&x) && (0..h).contains(&y) {
+                image
+                    .set(x as u32, y as u32, 0)
+                    .map_err(|e| VisionError::Raster(format!("{e:?}")))?;
+            }
+            if x == ex && y == ey {
+                break;
+            }
+            // 4-connected Bresenham: one axis step at a time, never diagonal.
+            let e2 = 2 * err;
+            if e2 - dy > dx - e2 {
+                err += dy;
+                x += sx;
+            } else {
+                err += dx;
+                y += sy;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Liang–Barsky clipping of segment `a`–`b` to the box `(x0, y0, x1, y1)`.
+fn clip(
+    a: (f64, f64),
+    b: (f64, f64),
+    (bx0, by0, bx1, by1): (f64, f64, f64, f64),
+) -> Option<((f64, f64), (f64, f64))> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [
+        (-dx, a.0 - bx0),
+        (dx, bx1 - a.0),
+        (-dy, a.1 - by0),
+        (dy, by1 - a.1),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                t0 = t0.max(r);
+            } else {
+                t1 = t1.min(r);
+            }
+            if t0 > t1 {
+                return None;
+            }
+        }
+    }
+    Some((
+        (a.0 + t0 * dx, a.1 + t0 * dy),
+        (a.0 + t1 * dx, a.1 + t1 * dy),
+    ))
 }
 
 /// Squared Euclidean distance to the nearest `true` pixel (exact, Felzenszwalb–Huttenlocher).
@@ -724,6 +824,94 @@ mod tests {
             .regions
             .len(),
             1
+        );
+    }
+
+    fn grid(w: u32, h: u32) -> RasterGrid {
+        RasterGrid {
+            dpi: 72.0,
+            width: w,
+            height: h,
+        }
+    }
+
+    fn barrier(x0: f64, y0: f64, x1: f64, y1: f64) -> Barrier {
+        use planpaint_domain::{BarrierSource, Point};
+        Barrier::new(Point::new(x0, y0), Point::new(x1, y1), BarrierSource::User).unwrap()
+    }
+
+    /// Two rooms joined by a 4-px gap merge; a barrier across the gap splits
+    /// them, at r = 0 and with closing. A barrier that stops short does not.
+    #[test]
+    fn barrier_across_a_gap_separates_rooms() {
+        let (w, h) = (60u32, 40u32);
+        let mut cov = vec![0u8; (w * h) as usize];
+        let mut ink = |x0: u32, y0: u32, x1: u32, y1: u32| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    cov[(y * w + x) as usize] = 255;
+                }
+            }
+        };
+        ink(5, 5, 55, 7);
+        ink(5, 33, 55, 35);
+        ink(5, 5, 7, 35);
+        ink(53, 5, 55, 35);
+        ink(29, 7, 31, 18);
+        ink(29, 22, 31, 33); // gap rows 18..22
+        let p = |r| Params {
+            ink_threshold: 128,
+            close_radius: r,
+            min_area: 4,
+        };
+        let base = image(&cov, w, h);
+        assert_eq!(segment(&base, p(0)).unwrap().rooms().len(), 1, "gap merges");
+
+        for b in [
+            barrier(30.0, 17.5, 30.0, 22.5), // vertical, inside the wall column
+            barrier(29.2, 22.9, 30.9, 17.1), // steep diagonal, reversed direction
+            barrier(25.0, 16.0, 35.0, 24.0), // shallow diagonal across the gap
+        ] {
+            for r in [0, 2] {
+                let mut img = base.clone();
+                apply_barriers(&mut img, &grid(w, h), &[b]).unwrap();
+                let seg = segment(&img, p(r)).unwrap();
+                assert_eq!(seg.rooms().len(), 2, "{b:?} r={r}");
+                assert_ne!(seg.label(10, 20), seg.label(45, 20));
+            }
+        }
+        // Negative control: the gap is rows 18..=21; a barrier over rows
+        // 19..=21 leaves row 18 open and the rooms stay merged.
+        let mut img = base.clone();
+        apply_barriers(&mut img, &grid(w, h), &[barrier(30.0, 19.0, 30.0, 21.9)]).unwrap();
+        assert_eq!(segment(&img, p(0)).unwrap().rooms().len(), 1);
+    }
+
+    #[test]
+    fn barriers_are_clipped_bounded_and_checked() {
+        let mut img = Gray8::filled(10, 10, 255).unwrap();
+        // Far outside on both ends but crossing the canvas: drawn across it.
+        apply_barriers(&mut img, &grid(10, 10), &[barrier(-1.0e7, 5.5, 1.0e7, 5.5)]).unwrap();
+        assert!((0..10).all(|x| img.get(x, 5) == Some(0)));
+        assert_eq!(img.data().iter().filter(|&&v| v == 0).count(), 10);
+        // Entirely outside: nothing drawn.
+        let mut img = Gray8::filled(10, 10, 255).unwrap();
+        apply_barriers(&mut img, &grid(10, 10), &[barrier(20.0, 0.0, 30.0, 9.0)]).unwrap();
+        assert!(img.data().iter().all(|&v| v == 255));
+        // Every drawn chain is 4-connected.
+        let mut img = Gray8::filled(10, 10, 255).unwrap();
+        apply_barriers(&mut img, &grid(10, 10), &[barrier(0.5, 0.5, 9.5, 6.5)]).unwrap();
+        let on: Vec<(u32, u32)> = (0..100)
+            .filter(|i| img.data()[*i as usize] == 0)
+            .map(|i| (i % 10, i / 10))
+            .collect();
+        assert_eq!(on.first(), Some(&(0, 0)));
+        assert_eq!(on.last(), Some(&(9, 6)));
+        assert_eq!(on.len(), 9 + 6 + 1, "|dx| + |dy| + 1 cells");
+        // Size mismatch is an error.
+        assert_eq!(
+            apply_barriers(&mut img, &grid(11, 10), &[]),
+            Err(VisionError::GridMismatch)
         );
     }
 }

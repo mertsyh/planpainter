@@ -19,6 +19,7 @@ planpaint-store-fs = { path = "../planpaint-store-fs" }
 serde.workspace = true
 
 [dev-dependencies]
+planpaint-domain = { path = "../planpaint-domain" }
 planpaint-testkit = { path = "../planpaint-testkit" }
 planpaint-vision = { path = "../planpaint-vision" }
 serde_json.workspace = true
