@@ -10,7 +10,7 @@ Order follows `TECHNICAL_REVIEW.md` §12. Fixture generator first, because every
 - [x] 0.2 Record cheap decisions: D-007, D-014 (amended), D-016 accepted; other review items recorded (D-017 to D-026).
 - [x] 0.3 Minimal Cargo workspace skeleton for spikes + synthetic plan fixture generator (rooms, door gaps, furniture, text, hatches, rotation, CropBox, UserUnit, OCG, white background rectangle) with ground-truth masks. Rendering of the generated PDFs is verified in 0.4.
 - [x] 0.4 PDFium spike: inspect boxes/rotation/UserUnit, whole-page and tiled render, path and text extraction; time and peak memory for A3/A1/A0 at 150/300/600 DPI. Includes dependency and license notes for PDFium binaries and binding. **First step:** render every testkit fixture and confirm it matches its ground truth (validates both the generator and the D-017 rotation direction).
-- [ ] 0.5 Coordinate spike: typed coordinates; page ↔ raster ↔ PDF user space round-trip tests over all rotation/box fixtures.
+- [x] 0.5 Coordinate spike: typed coordinates; page ↔ raster ↔ PDF user space round-trip tests over all rotation/box fixtures.
 - [ ] 0.6 Export spike: compare multiply overlay, underlay, raster overlay with soft mask, full rasterization; re-render and diff, text extractability, file size, opaque white fills.
 - [ ] 0.7 Vision spike (Rust-native): threshold → close → label → containment; IoU, spill, door-gap leakage on fixtures and 1–2 private local plans.
 - [ ] 0.8 Define quality metrics implementation and baseline visual regression procedure.
@@ -77,6 +77,18 @@ For each completed task, record:
 - **Follow-up:** 0.5 (coordinate spike) can build on the verified transform; D-013 ready for maintainer acceptance; render profile must include tile grid (D-019/D-020); D-026 analysis DPI to be decided in 0.7.
 - **Decisions affected:** evidence for D-013, D-017, D-026; none changed.
 - **Review:** `docs/CODEX_0.4_RESULTS_REVIEW.md` corrected R3/R4/R5/R7 and found the benchmark ran `matrix-comp` (fixed). D-013 stays PROPOSED. Corrections are at the top of RESULTS.md.
+
+### 0.5 — Coordinate spike (2026-12-16)
+- **Changed:** new crate `spikes/coordinates` (`spike-coordinates`): typed `Point<S>`/`Affine<From, To>` (Page, PdfUser, Raster, Tile), `PageGeometry` (box normalization, CropBox ∩ MediaBox, Rotate normalization, UserUnit), `RasterGrid` (pixel-centre convention), `Window` (tiles with one global transform), and a lopdf page-geometry reader with page-tree inheritance. Also added 7 edge-case PDFs and a `geometry` command in `spike-pdfium-render` that cross-checks against PDFium. Report: `spikes/coordinates/RESULTS.md`.
+- **Dependencies:** none new (`lopdf` already approved in 0.4). Root `Cargo.toml` adds the member and a dev `opt-level` for the spike.
+- **Tests:** `cargo clippy -D warnings` OK for all crates; `cargo test -p spike-coordinates` 14 passed: 5 unit, 7 integration, 2 compile-fail. Default `cargo test`: 21 passed.
+- **Findings:**
+  1. D-017 agrees across the testkit table, the composed derivation, PDFium geometry, and the 0.4 render/text results. Round trips < 10⁻¹² and PDFium shows 0 mismatches on 22 pages.
+  2. PDFium silently accepts invalid pages: Rotate 45 → 0; CropBox outside MediaBox → 0×0; degenerate MediaBox → Letter. We reject these per page. That policy needs a decision in the D-017 ADR.
+  3. The fixture writer quantizes boxes to 4 decimals (≤ 5·10⁻⁵ pt).
+- **Limitations:** box geometry only (no form/annotation matrices); vector path coordinates not yet compared (Codex F03); synthetic PDFs only.
+- **Follow-up:** 0.6 export spike uses `page_to_user` for overlay placement. 0.9 writes the D-017 ADR, including the invalid-page policy.
+- **Decisions affected:** evidence for D-017; none changed.
 
 ## Rules
 

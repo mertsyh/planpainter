@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/planpaint-testkit", "spikes/pdfium-render"]
+members = ["crates/planpaint-testkit", "spikes/coordinates", "spikes/pdfium-render"]
 # Spikes build only when asked for (`-p <spike>`), so `cargo test` never needs PDFium.
 default-members = ["crates/planpaint-testkit"]
 
@@ -18,3 +18,7 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# The coordinate spike's pixel-by-pixel ground-truth test is slow unoptimized.
+[profile.dev.package.spike-coordinates]
+opt-level = 2

@@ -1,0 +1,17 @@
+[package]
+name = "spike-coordinates"
+description = "Phase 0 task 0.5 spike: typed coordinate spaces and page geometry. Prototype for the future geometry crate."
+version.workspace = true
+edition.workspace = true
+# lopdf -> weezl needs 1.88; the spike is not part of the MSRV-checked workspace.
+rust-version = "1.88"
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lopdf = { version = "0.48", default-features = false }
+
+[dev-dependencies]
+planpaint-testkit = { path = "../../crates/planpaint-testkit" }

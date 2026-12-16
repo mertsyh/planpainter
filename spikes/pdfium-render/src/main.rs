@@ -13,6 +13,7 @@
 mod bench;
 mod compare;
 mod ffi;
+mod geometry_check;
 mod inspect;
 mod mem;
 mod render;
@@ -32,9 +33,10 @@ fn main() -> ExitCode {
         Some("fixtures") => cmd_fixtures(),
         Some("tiles") => cmd_tiles(),
         Some("extract") => cmd_extract(),
+        Some("geometry") => geometry_check::run(),
         Some("bench") => bench::driver(&args[1..]),
         Some("bench-one") => bench::child(&args[1..]),
-        _ => Err("usage: spike-pdfium-render <fixtures|tiles|extract|bench>".into()),
+        _ => Err("usage: spike-pdfium-render <fixtures|tiles|extract|geometry|bench>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
