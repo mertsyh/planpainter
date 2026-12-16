@@ -103,7 +103,98 @@ pub struct Assessment {
     pub proposals: Vec<GapProposal>,
 }
 
+/// Largest window (a region's bbox plus one pixel) assessed, in pixels. About
+/// 30 bytes of working memory per pixel. Larger border regions are skipped
+/// (they have no features, only `open` proposals); larger other regions fail
+/// with [`VisionError::WorkBudget`].
+pub const MAX_WINDOW_PIXELS: u64 = 16_000_000;
+
+/// Total pixels scanned (windows and verification floods): the larger of
+/// this and 16 × the canvas.
+pub const MIN_WORK_PIXELS: u64 = 64_000_000;
+
+/// Exact thresholds in squared pixels, as fractions `num / den` (Codex 2D
+/// review: no floating-point rounding at the boundaries).
+#[derive(Clone, Copy, Debug)]
+struct Thresholds {
+    /// Gap radius² = (gap_cpt · dpi)² / 14400².
+    gap_num: u128,
+    gap_den: u128,
+    /// Thin radius² = (thin_cpt · dpi)² / 7200².
+    thin_num: u128,
+    thin_den: u128,
+    /// Gap radius in pixels, for lengths only.
+    r: f64,
+}
+
+impl Thresholds {
+    fn new(profile: &ConfidenceProfile, dpi: f64) -> Result<Self, VisionError> {
+        if !(dpi.is_finite()
+            && dpi >= 1.0
+            && dpi <= f64::from(crate::MAX_DPI)
+            && dpi.fract() == 0.0)
+        {
+            return Err(VisionError::InvalidDpi);
+        }
+        let dpi = dpi as u128;
+        let gap = u128::from(profile.gap_max_cpt) * dpi;
+        let thin = u128::from(profile.thin_max_cpt) * dpi;
+        Ok(Self {
+            gap_num: gap * gap,
+            gap_den: 14400 * 14400,
+            thin_num: thin * thin,
+            thin_den: 7200 * 7200,
+            r: gap as f64 / 14400.0,
+        })
+    }
+    /// `d2 > r²`.
+    fn beyond_gap(&self, d2: u64) -> bool {
+        u128::from(d2) * self.gap_den > self.gap_num
+    }
+    /// `pixels >= r²` (a core big enough to count).
+    fn big_core(&self, pixels: u64) -> bool {
+        u128::from(pixels) * self.gap_den >= self.gap_num
+    }
+    /// `d2 < thin²`.
+    fn thin(&self, d2: u64) -> bool {
+        u128::from(d2) * self.thin_den < self.thin_num
+    }
+}
+
+/// Remaining pixels of work.
+struct Budget(u64);
+
+impl Budget {
+    fn charge(&mut self, pixels: u64) -> Result<(), VisionError> {
+        self.0 = self.0.checked_sub(pixels).ok_or(VisionError::WorkBudget)?;
+        Ok(())
+    }
+}
+
+/// Descendant counts and pixel areas including descendants, indexed by id.
+/// Children have strictly smaller boxes than their parents (validated by
+/// `Regions`), so visiting by box area accumulates bottom-up in one pass.
+fn cell_totals(regions: &Regions) -> (Vec<u32>, Vec<u64>) {
+    let n = regions.len();
+    let mut descendants = vec![0u32; n + 1];
+    let mut area = vec![0u64; n + 1];
+    let mut order: Vec<&planpaint_domain::Region> = regions.as_slice().iter().collect();
+    let box_area = |r: &planpaint_domain::Region| {
+        u64::from(r.bbox[2] - r.bbox[0]) * u64::from(r.bbox[3] - r.bbox[1])
+    };
+    order.sort_by_key(|r| (box_area(r), r.id));
+    for r in order {
+        area[r.id as usize] += r.area;
+        if let Some(p) = r.parent {
+            descendants[p as usize] += 1 + descendants[r.id as usize];
+            area[p as usize] += area[r.id as usize];
+        }
+    }
+    (descendants, area)
+}
+
 /// Measures every kept region and proposes barriers across narrow necks.
+/// The grid's dpi must be a whole number in `1..=MAX_DPI`.
 pub fn assess(
     labels: &LabelMap,
     regions: &Regions,
@@ -111,18 +202,39 @@ pub fn assess(
     words: &[Word],
     profile: &ConfidenceProfile,
 ) -> Result<Assessment, VisionError> {
+    let canvas = u64::from(grid.width) * u64::from(grid.height);
+    assess_within(
+        labels,
+        regions,
+        grid,
+        words,
+        profile,
+        MIN_WORK_PIXELS.max(canvas.saturating_mul(16)),
+    )
+}
+
+fn assess_within(
+    labels: &LabelMap,
+    regions: &Regions,
+    grid: &RasterGrid,
+    words: &[Word],
+    profile: &ConfidenceProfile,
+    work: u64,
+) -> Result<Assessment, VisionError> {
     if (labels.width(), labels.height()) != (grid.width, grid.height)
         || (regions.width(), regions.height()) != (grid.width, grid.height)
     {
         return Err(VisionError::GridMismatch);
     }
+    let t = Thresholds::new(profile, grid.dpi)?;
+    let mut budget = Budget(work);
     let scale = grid.scale();
-    let thin_px = f64::from(profile.thin_max_cpt) / 100.0 * scale;
-    let gap_r_px = f64::from(profile.gap_max_cpt) / 200.0 * scale;
     let to_raster = grid.page_to_raster();
-    let centres: Vec<Option<(u32, u32)>> = words
+    // Word centres sorted by (y, x) for per-row range queries.
+    let mut centres: Vec<(u32, u32, usize)> = words
         .iter()
-        .map(|w| {
+        .enumerate()
+        .filter_map(|(k, w)| {
             let c = to_raster.apply(Point::new(
                 (w.bbox[0] + w.bbox[2]) / 2.0,
                 (w.bbox[1] + w.bbox[3]) / 2.0,
@@ -131,22 +243,11 @@ pub fn assess(
                 && c.y >= 0.0
                 && c.x < f64::from(grid.width)
                 && c.y < f64::from(grid.height))
-            .then_some((c.x as u32, c.y as u32))
+            .then_some((c.y as u32, c.x as u32, k))
         })
         .collect();
-    // Descendant counts and pixel areas including descendants.
-    let n = regions.len();
-    let mut descendants = vec![0u32; n + 1];
-    let mut cell_area = vec![0u64; n + 1];
-    for r in regions.as_slice() {
-        cell_area[r.id as usize] += r.area;
-        let mut p = r.parent;
-        while let Some(id) = p {
-            descendants[id as usize] += 1;
-            cell_area[id as usize] += r.area;
-            p = regions.get(id).and_then(|q| q.parent);
-        }
-    }
+    centres.sort_unstable();
+    let (descendants, cell_area) = cell_totals(regions);
 
     // Innermost region (smallest bbox area) whose filled area holds each word.
     let mut word_owner: Vec<Option<(u64, u32)>> = vec![None; words.len()];
@@ -157,6 +258,14 @@ pub fn assess(
             continue;
         }
         let win = Window::around(r.bbox, grid.width, grid.height);
+        let pixels = win.len() as u64;
+        if pixels > MAX_WINDOW_PIXELS {
+            if r.touches_border {
+                continue;
+            }
+            return Err(VisionError::WorkBudget);
+        }
+        budget.charge(pixels)?;
         let exterior = (!r.touches_border).then(|| Exterior::of(labels, r.id, r.bbox));
         let inside: Vec<bool> = (0..win.len())
             .map(|i| {
@@ -169,6 +278,7 @@ pub fn assess(
             .collect();
         let outside: Vec<bool> = inside.iter().map(|&v| !v).collect();
         let d2 = distance2(&outside, win.w, win.h);
+        drop(outside);
         let max_d2 = inside
             .iter()
             .zip(&d2)
@@ -176,38 +286,40 @@ pub fn assess(
             .map(|(_, &d)| d)
             .max()
             .unwrap_or(0);
-        let inscribed_px = (max_d2 as f64).sqrt();
+        let box_area = u64::from(r.bbox[2] - r.bbox[0]) * u64::from(r.bbox[3] - r.bbox[1]);
 
         if !r.touches_border {
-            let box_area = u64::from(r.bbox[2] - r.bbox[0]) * u64::from(r.bbox[3] - r.bbox[1]);
-            for (k, c) in centres.iter().enumerate() {
-                if let Some((x, y)) = *c
-                    && win.contains(x, y)
-                    && inside[win.index(x, y)]
-                    && word_owner[k].is_none_or(|(a, _)| box_area < a)
-                {
-                    word_owner[k] = Some((box_area, r.id));
+            for y in win.y0..win.y0 + win.h as u32 {
+                let lo = centres.partition_point(|&(cy, cx, _)| (cy, cx) < (y, win.x0));
+                for &(cy, cx, k) in &centres[lo..] {
+                    if cy != y || !win.contains(cx, cy) {
+                        break;
+                    }
+                    if inside[win.index(cx, cy)] && word_owner[k].is_none_or(|(a, _)| box_area < a)
+                    {
+                        word_owner[k] = Some((box_area, r.id));
+                    }
                 }
             }
         }
 
-        let found = if inscribed_px > gap_r_px {
+        let found = if t.beyond_gap(max_d2) {
             gaps(
                 r.id,
                 r.touches_border,
                 &win,
                 &inside,
                 &d2,
-                gap_r_px,
+                &t,
                 grid,
                 scale,
-            )
+                &mut budget,
+            )?
         } else {
             Vec::new()
         };
         if !r.touches_border {
-            let box_area = u64::from(r.bbox[2] - r.bbox[0]) * u64::from(r.bbox[3] - r.bbox[1]);
-            let state = if inscribed_px < thin_px {
+            let state = if t.thin(max_d2) {
                 RegionState::Fragment
             } else if !found.is_empty() {
                 RegionState::Merged
@@ -218,7 +330,7 @@ pub fn assess(
                 region: r.id,
                 area_pt2: cell_area[r.id as usize] as f64 / (scale * scale),
                 bbox_fill: cell_area[r.id as usize] as f64 / box_area as f64,
-                inscribed_pt: inscribed_px / scale,
+                inscribed_pt: (max_d2 as f64).sqrt() / scale,
                 descendants: descendants[r.id as usize],
                 words: Vec::new(),
                 proposals: found.len() as u32,
@@ -252,8 +364,8 @@ impl Window {
     fn around(b: [u32; 4], width: u32, height: u32) -> Self {
         let x0 = b[0].saturating_sub(1);
         let y0 = b[1].saturating_sub(1);
-        let x1 = (b[2] + 1).min(width);
-        let y1 = (b[3] + 1).min(height);
+        let x1 = b[2].saturating_add(1).min(width);
+        let y1 = b[3].saturating_add(1).min(height);
         Self {
             x0,
             y0,
@@ -287,10 +399,12 @@ impl Window {
     }
 }
 
-/// 4-connected components of `set`, numbered from 1 in raster order.
-fn components(win: &Window, set: &[bool]) -> (Vec<u32>, Vec<u64>) {
+/// 4-connected components of `set`, numbered from 1 in raster order, with
+/// their sizes and first pixels (index 0 unused).
+fn components(win: &Window, set: &[bool]) -> (Vec<u32>, Vec<u64>, Vec<usize>) {
     let mut comp = vec![0u32; set.len()];
     let mut sizes = vec![0u64];
+    let mut firsts = vec![0usize];
     let mut queue = VecDeque::new();
     for start in 0..set.len() {
         if !set[start] || comp[start] != 0 {
@@ -298,6 +412,7 @@ fn components(win: &Window, set: &[bool]) -> (Vec<u32>, Vec<u64>) {
         }
         let id = sizes.len() as u32;
         sizes.push(0);
+        firsts.push(start);
         comp[start] = id;
         queue.push_back(start);
         while let Some(i) = queue.pop_front() {
@@ -310,7 +425,7 @@ fn components(win: &Window, set: &[bool]) -> (Vec<u32>, Vec<u64>) {
             }
         }
     }
-    (comp, sizes)
+    (comp, sizes, firsts)
 }
 
 /// Gap proposals inside one region (see the module docs).
@@ -334,22 +449,23 @@ fn gaps(
     win: &Window,
     inside: &[bool],
     d2: &[u64],
-    r: f64,
+    t: &Thresholds,
     grid: &RasterGrid,
     scale: f64,
-) -> Vec<GapProposal> {
-    let r2 = r * r;
+    budget: &mut Budget,
+) -> Result<Vec<GapProposal>, VisionError> {
+    let r = t.r;
     let core: Vec<bool> = inside
         .iter()
         .zip(d2)
-        .map(|(&i, &d)| i && d as f64 > r2)
+        .map(|(&i, &d)| i && t.beyond_gap(d))
         .collect();
-    let (comp, sizes) = components(win, &core);
+    let (comp, sizes, firsts) = components(win, &core);
     let big: Vec<u32> = (1..sizes.len() as u32)
-        .filter(|&c| sizes[c as usize] as f64 >= r2)
+        .filter(|&c| t.big_core(sizes[c as usize]))
         .collect();
     if big.len() < 2 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     // Map component id -> partition 1..=k.
     let mut part_of = vec![0u32; sizes.len()];
@@ -396,11 +512,8 @@ fn gaps(
         }
     }
     let to_page = grid.raster_to_page();
-    let first_core = |p: u32| -> usize {
-        (0..inside.len())
-            .find(|&i| part_of[comp[i] as usize] == p)
-            .expect("big core has pixels")
-    };
+    // Partition p (1-based) is core big[p - 1]; its first pixel.
+    let first_core = |p: u32| firsts[big[p as usize - 1] as usize];
     let mut out = Vec::new();
     for ((a, b), seam) in seams {
         let pts: Vec<(f64, f64)> = seam
@@ -421,6 +534,7 @@ fn gaps(
         let Ok(barrier) = Barrier::new(from, to, BarrierSource::Agent) else {
             continue;
         };
+        budget.charge(win.len() as u64)?;
         if !separates(win, inside, grid, &barrier, first_core(a), first_core(b)) {
             continue;
         }
@@ -434,7 +548,7 @@ fn gaps(
             open,
         });
     }
-    out
+    Ok(out)
 }
 
 /// Principal axis of the seam pixel centres, from end to end, extended by
@@ -766,7 +880,19 @@ mod tests {
             width: w as u32,
             height: h as u32,
         };
-        gaps(1, false, &win, &inside, &d2, 24.0, &grid, 1.0)
+        let t = Thresholds::new(&ConfidenceProfile::DEFAULT, 72.0).unwrap();
+        gaps(
+            1,
+            false,
+            &win,
+            &inside,
+            &d2,
+            &t,
+            &grid,
+            1.0,
+            &mut Budget(u64::MAX),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -810,5 +936,87 @@ mod tests {
             &[rects[0], rects[1], rects[2], rects[4], rects[5]],
         );
         assert_eq!(chain.len(), 2, "{chain:?}");
+    }
+
+    /// Codex 2D review: thresholds are exact at their boundaries. At 100 dpi
+    /// a 46.08 pt gap limit is a radius of exactly 32 px (f64 gave
+    /// 31.999999999999996), and an 2.88 pt thin limit exactly 4 px.
+    #[test]
+    fn thresholds_are_exact_at_the_boundary() {
+        let p = ConfidenceProfile {
+            thin_max_cpt: 288,
+            gap_max_cpt: 4608,
+        };
+        let t = Thresholds::new(&p, 100.0).unwrap();
+        assert!(!t.beyond_gap(1024) && t.beyond_gap(1025));
+        assert!(!t.big_core(1023) && t.big_core(1024));
+        assert!(t.thin(15) && !t.thin(16));
+        for dpi in [0.0, 100.5, f64::NAN, 10_001.0] {
+            assert!(
+                matches!(Thresholds::new(&p, dpi), Err(VisionError::InvalidDpi)),
+                "{dpi}"
+            );
+        }
+        // Two 120 px rooms joined through a 64 px opening: the pixels in the
+        // middle of the opening are exactly 32 px from its jambs, so they are
+        // not core, and the rooms have separate cores.
+        let mut walls = frame(10, 10, 262, 138);
+        walls.push([134, 10, 138, 42]);
+        walls.push([134, 106, 138, 138]);
+        let (image, mut grid) = draw(280, 150, &walls);
+        grid.dpi = 100.0;
+        let seg = segment(&image, params()).unwrap();
+        let a = assess(&seg.labels, &seg.regions, &grid, &[], &p).unwrap();
+        assert_eq!(a.proposals.len(), 1, "{:?}", a.proposals);
+    }
+
+    #[test]
+    fn work_budget_is_enforced() {
+        let (image, grid) = draw(230, 130, &two_rooms(true));
+        let seg = segment(&image, params()).unwrap();
+        let p = ConfidenceProfile::DEFAULT;
+        let full = assess_within(&seg.labels, &seg.regions, &grid, &[], &p, u64::MAX).unwrap();
+        assert_eq!(full.proposals.len(), 1);
+        assert_eq!(
+            assess_within(&seg.labels, &seg.regions, &grid, &[], &p, 1000),
+            Err(VisionError::WorkBudget)
+        );
+        // Window expansion saturates at the largest coordinate.
+        let w = Window::around([0, 0, u32::MAX, 1], u32::MAX, 1);
+        assert_eq!((w.w, w.h), (u32::MAX as usize, 1));
+    }
+
+    /// Codex 2D review: totals over a deep valid chain take one sorted pass.
+    #[test]
+    fn cell_totals_are_linear_on_deep_chains() {
+        use planpaint_domain::Region;
+        let n = 50_000u32;
+        let size = 2 * n + 4;
+        let region = |id: u32, bbox: [u32; 4], parent: Option<u32>| Region {
+            id,
+            area: 1,
+            bbox,
+            touches_border: false,
+            kept: true,
+            parent,
+        };
+        let mut list = vec![Region {
+            touches_border: true,
+            ..region(1, [0, 0, size, size], None)
+        }];
+        for id in 2..=n {
+            list.push(region(
+                id,
+                [id, id, size - id, size - id],
+                (id > 2).then(|| id - 1),
+            ));
+        }
+        let regions = Regions::new(size, size, list).unwrap();
+        let start = std::time::Instant::now();
+        let (desc, area) = cell_totals(&regions);
+        assert!(start.elapsed().as_secs() < 2);
+        assert_eq!(desc[2], n - 2);
+        assert_eq!(area[2], u64::from(n - 1));
+        assert_eq!((desc[n as usize], area[n as usize]), (0, 1));
     }
 }

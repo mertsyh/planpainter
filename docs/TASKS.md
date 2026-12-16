@@ -579,6 +579,21 @@ Codex reported 4 High findings for 2.7, none Critical (`docs/CODEX_2.7_REVIEW.md
   - Cost grows with the sum of region bounding-box areas.
 - Workspace with PDFium: 184 passed. fmt, clippy, check-deps and deny are clean.
 
+### 2D review fixes (2026-12-16)
+Codex reported 5 High findings for stage 2D, none Critical (`docs/CODEX_2D_REVIEW.md`).
+1. **Native resource exhaustion** (form expansion and huge text objects inside PDFium): **not fixable in process.** Recorded as an open risk in ADR 0004: page loading, rendering and text extraction for untrusted PDFs need a memory- and time-limited subprocess before public beta.
+2. **Float rounding at thresholds:** fixed. Gap and thin thresholds are now exact `u128` fractions (`Thresholds`), and `assess` requires a whole-number dpi, like `Profile`. At 100 dpi a 46.08 pt limit is exactly a 32 px radius. A scene with a 64 px opening now gets its proposal. Restoring the old f64 formula (mutation) fails the test.
+3. **Quadratic verification:** fixed. Core representatives are recorded while components are extracted, so `first_core` is O(1). Every verification flood is charged to the work budget.
+4. **No cumulative work limit:** fixed.
+   - A work budget, the larger of 64 M pixels and 16 × the canvas, covers windows and verification floods. Exceeding it gives `VisionError::WorkBudget`; tested.
+   - Descendant counts and areas are aggregated bottom-up in one sorted pass. Tested on a 50 000-deep chain.
+   - Word centres are sorted by (y, x) and found per window row by binary search.
+5. **Memory and overflow:** fixed.
+   - Windows are capped at `MAX_WINDOW_PIXELS` (16 M, about 30 B per pixel). Border regions larger than that are skipped, because they have no features; other regions fail with `WorkBudget`.
+   - Window expansion saturates; tested at `u32::MAX`.
+- Fixture and real-plan measurements are unchanged. The section's release run dropped from 3.4 s to 2.1 s.
+- Workspace with PDFium: 187 passed. fmt, clippy, check-deps and deny are clean.
+
 ## Rules
 
 - Do not implement future-phase features just because they seem convenient.

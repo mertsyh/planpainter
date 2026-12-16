@@ -107,6 +107,8 @@ pub enum VisionError {
     Region(RegionError),
     /// The label map could not be built (size limits of `planpaint-raster`).
     Raster(String),
+    /// Assessment would exceed its memory or work budget (task 2.8).
+    WorkBudget,
 }
 
 impl fmt::Display for VisionError {
@@ -117,6 +119,7 @@ impl fmt::Display for VisionError {
             Self::Raster(m) => write!(f, "label map: {m}"),
             Self::Region(e) => write!(f, "region list: {e}"),
             Self::GridMismatch => f.write_str("image size differs from the raster grid"),
+            Self::WorkBudget => f.write_str("region assessment exceeds its work budget"),
         }
     }
 }
