@@ -9,7 +9,7 @@ Order follows `TECHNICAL_REVIEW.md` §12. Fixture generator first, because every
 - [x] 0.1 Repository hygiene: `git init`, fixture-friendly `.gitignore`, `AGENTS.md`/`CLAUDE.md` pointers, low-priority doc conflicts fixed.
 - [x] 0.2 Record cheap decisions: D-007, D-014 (amended), D-016 accepted; other review items recorded (D-017 to D-026).
 - [x] 0.3 Minimal Cargo workspace skeleton for spikes + synthetic plan fixture generator (rooms, door gaps, furniture, text, hatches, rotation, CropBox, UserUnit, OCG, white background rectangle) with ground-truth masks. Rendering of the generated PDFs is verified in 0.4.
-- [ ] 0.4 PDFium spike: inspect boxes/rotation/UserUnit, whole-page and tiled render, path and text extraction; time and peak memory for A3/A1/A0 at 150/300/600 DPI. Includes dependency and license notes for PDFium binaries and binding. **First step:** render every testkit fixture and confirm it matches its ground truth (validates both the generator and the D-017 rotation direction).
+- [x] 0.4 PDFium spike: inspect boxes/rotation/UserUnit, whole-page and tiled render, path and text extraction; time and peak memory for A3/A1/A0 at 150/300/600 DPI. Includes dependency and license notes for PDFium binaries and binding. **First step:** render every testkit fixture and confirm it matches its ground truth (validates both the generator and the D-017 rotation direction).
 - [ ] 0.5 Coordinate spike: typed coordinates; page ↔ raster ↔ PDF user space round-trip tests over all rotation/box fixtures.
 - [ ] 0.6 Export spike: compare multiply overlay, underlay, raster overlay with soft mask, full rasterization; re-render and diff, text extractability, file size, opaque white fills.
 - [ ] 0.7 Vision spike (Rust-native): threshold → close → label → containment; IoU, spill, door-gap leakage on fixtures and 1–2 private local plans.
@@ -61,6 +61,21 @@ For each completed task, record:
 - **Limitations:** the `/Rotate` direction assumption (clockwise) and PDF render output are unverified until 0.4; text bounding boxes are not in the truth (only baseline start and size); no curved/irregular walls or hatched walls yet; fixtures only cover A4/A3.
 - **Follow-up:** 0.4 — render all fixtures with PDFium and compare against ground truth.
 - **Decisions affected:** none changed; provides the test bed for D-013, D-017, D-018, D-026.
+
+### 0.4 — PDFium spike (2026-12-16)
+- **Changed:** new throwaway crate `spikes/pdfium-render` (workspace member, not a default member, so `cargo test` never needs PDFium). Commands `fixtures`, `tiles`, `extract`, `bench`. Full report: `spikes/pdfium-render/RESULTS.md`.
+- **Dependencies (spike only):** `pdfium-render =0.9.7` (features `pdfium_8179`, `thread_safe`), `lopdf 0.48` (reads `/UserUnit`), `windows-sys` (peak memory), `png`, `serde`, `serde_json`. PDFium binary `bblanchon/pdfium-binaries chromium/8179` win-x64, SHA-256 verified, stored outside the repo under `%LOCALAPPDATA%\planpaint-dev\pdfium\`. All permissive (D-016).
+- **Tests:** `cargo fmt --all` OK; `cargo clippy -p spike-pdfium-render --all-targets -- -D warnings` OK; `cargo test` (default members) 21 passed. Spike runs: 11 fixtures × 72/150 dpi × 3 render modes; tiling 48 comparisons; extraction on 10 variants; benchmark 19 cells × 3 fresh-process reps (57 samples, 3 expected failures).
+- **Findings:**
+  1. Rotation (clockwise `/Rotate` confirmed), CropBox, white background and OCG default view all render correctly with the matrix path.
+  2. PDFium ignores `/UserUnit` (CX-05 confirmed); reading it with lopdf and applying it fixes the render exactly.
+  3. Use `FPDF_RenderPageBitmapWithMatrix` with `k = UserUnit·dpi/72`. Fit mode adds a rounding scale error. The truncation hypothesis was rejected. PDFium snaps fill edges to whole pixels (< 0.5 px).
+  4. **New:** tiled output is deterministic but not bit-identical to whole-page output. There are rare 1 px edge flips that depend on tile offset, and a halo does not fix them. The tile grid must be part of the render profile.
+  5. A0 at 600 dpi cannot be a single bitmap (2.23 GB > ~2³¹ limit). Tiled peak memory stays at ~30 MiB on every sheet size and DPI. Whole-page peak is about the bitmap size.
+  6. Text and path extraction are exact (0.0000 pt origin error through all transforms), but hidden OCG content is still extracted (CX-11).
+- **Limitations:** synthetic content only; one machine/build; no multi-thread stress test; DLL checksum not verified at load time; real-plan comparison (CX-01) still open.
+- **Follow-up:** 0.5 (coordinate spike) can build on the verified transform; D-013 ready for maintainer acceptance; render profile must include tile grid (D-019/D-020); D-026 analysis DPI to be decided in 0.7.
+- **Decisions affected:** evidence for D-013, D-017, D-026; none changed.
 
 ## Rules
 
