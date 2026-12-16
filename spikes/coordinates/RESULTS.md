@@ -5,6 +5,12 @@
 - **Inputs:** D-017, TR-24, 0.4 results (R2, R3, R4), and the Codex 0.4 review (F08).
 - **Status of this code:** spike, but written as the prototype for the engine's geometry module (pure Rust, `unsafe` forbidden by the workspace lints).
 
+## Review fixes (Codex, `docs/CODEX_0.5_REVIEW.md`)
+
+- **Tiny UserUnit panic.** `Affine::inverse` no longer rejects small determinants; it rejects only singular or non-finite ones. A regression test covers UserUnit 1e-7.
+- **Tile tests were circular.** A new test checks tile placement and the PDFium render matrix against hand-computed pixel positions, with a non-zero origin, Rotate 90 and UserUnit 2.
+- **NaN false passes.** Every measured round-trip error must be finite, and the PDFium geometry check counts any non-finite difference as a mismatch.
+
 ## Question
 
 Can one typed coordinate model:

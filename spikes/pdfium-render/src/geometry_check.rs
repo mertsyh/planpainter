@@ -46,7 +46,12 @@ pub fn run() -> Result<(), String> {
                         bb.top - c.top,
                     ];
                     let rot_ok = i32::from(g.rotation.quarter_turns()) == page.rotation();
-                    let max = d.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+                    // NaN must count as a mismatch: f64::max would silently drop it.
+                    let max = if d.iter().all(|v| v.is_finite()) {
+                        d.iter().fold(0.0f64, |m, v| m.max(v.abs()))
+                    } else {
+                        f64::INFINITY
+                    };
                     // PDFium stores boxes as f32.
                     if rot_ok && max < 1e-3 {
                         "agree".to_string()

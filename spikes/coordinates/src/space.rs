@@ -137,7 +137,9 @@ impl<A, B> Affine<A, B> {
 
     pub fn inverse(&self) -> Option<Affine<B, A>> {
         let det = self.determinant();
-        if !det.is_finite() || det.abs() < 1e-12 {
+        // Only an exactly singular or non-finite matrix is rejected: page transforms
+        // legitimately have tiny determinants (UserUnit 1e-7 gives 1e-14).
+        if !det.is_finite() || det == 0.0 {
             return None;
         }
         let [a, b, c, d, e, f] = self.m;

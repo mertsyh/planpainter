@@ -81,7 +81,7 @@ For each completed task, record:
 ### 0.5 — Coordinate spike (2026-12-16)
 - **Changed:** new crate `spikes/coordinates` (`spike-coordinates`): typed `Point<S>`/`Affine<From, To>` (Page, PdfUser, Raster, Tile), `PageGeometry` (box normalization, CropBox ∩ MediaBox, Rotate normalization, UserUnit), `RasterGrid` (pixel-centre convention), `Window` (tiles with one global transform), and a lopdf page-geometry reader with page-tree inheritance. Also added 7 edge-case PDFs and a `geometry` command in `spike-pdfium-render` that cross-checks against PDFium. Report: `spikes/coordinates/RESULTS.md`.
 - **Dependencies:** none new (`lopdf` already approved in 0.4). Root `Cargo.toml` adds the member and a dev `opt-level` for the spike.
-- **Tests:** `cargo clippy -D warnings` OK for all crates; `cargo test -p spike-coordinates` 14 passed: 5 unit, 7 integration, 2 compile-fail. Default `cargo test`: 21 passed.
+- **Tests:** `cargo clippy -D warnings` OK for all crates; `cargo test -p spike-coordinates` 16 passed: 5 unit, 9 integration, 2 compile-fail. Codex review (`docs/CODEX_0.5_REVIEW.md`, 3 High) fixed: tiny-UserUnit panic, circular tile tests, NaN false passes. Default `cargo test`: 21 passed.
 - **Findings:**
   1. D-017 agrees across the testkit table, the composed derivation, PDFium geometry, and the 0.4 render/text results. Round trips < 10⁻¹² and PDFium shows 0 mismatches on 22 pages.
   2. PDFium silently accepts invalid pages: Rotate 45 → 0; CropBox outside MediaBox → 0×0; degenerate MediaBox → Letter. We reject these per page. That policy needs a decision in the D-017 ADR.

@@ -105,6 +105,12 @@ fn transform_matches_testkit_derivation() {
     }
 }
 
+/// `f64::max` drops NaN, so every measured error is checked before it is accumulated.
+fn finite(v: f64) -> f64 {
+    assert!(v.is_finite(), "non-finite error {v}");
+    v
+}
+
 #[test]
 fn round_trips_page_user_raster_tile() {
     let mut rng = Lcg(2);
@@ -123,14 +129,16 @@ fn round_trips_page_user_raster_tile() {
                     rng.next() * w * 1.2 - 0.1 * w,
                     rng.next() * h * 1.2 - 0.1 * h,
                 );
-                worst.0 = worst.0.max(from_user.apply(to_user.apply(p)).distance(p));
-                worst.1 = worst.1.max(from_r.apply(to_r.apply(p)).distance(p));
+                worst.0 = worst
+                    .0
+                    .max(finite(from_user.apply(to_user.apply(p)).distance(p)));
+                worst.1 = worst.1.max(finite(from_r.apply(to_r.apply(p)).distance(p)));
                 for t in &tiles {
                     let back = t.raster_to_tile().inverse().unwrap();
                     let rp = to_r.apply(p);
-                    worst.2 = worst
-                        .2
-                        .max(back.apply(t.raster_to_tile().apply(rp)).distance(rp));
+                    worst.2 = worst.2.max(finite(
+                        back.apply(t.raster_to_tile().apply(rp)).distance(rp),
+                    ));
                 }
             }
         }
@@ -285,4 +293,49 @@ fn edge_case_pdfs_resolve_as_specified() {
 fn malformed_pdf_is_an_error_not_a_panic() {
     assert!(read_geometries(b"not a pdf").is_err());
     assert!(read_geometries(b"%PDF-1.7\n1 0 obj << >> endobj\n%%EOF").is_err());
+}
+
+/// Independent of the transforms under test: tile placement and the PDFium render
+/// matrix are checked against hand-computed pixel positions.
+#[test]
+fn tile_placement_and_pdfium_matrix_are_absolute() {
+    let media = UserRect::from_corners([0.0, 0.0, 600.0, 400.0]).unwrap();
+    let g = PageGeometry::new(media, None, Rotation::R90, 2.0).unwrap();
+    let grid = RasterGrid::for_page(&g, 150.0).unwrap();
+    // Displayed page: 400×600 user units, ×2 UserUnit = 800×1200 pt; at 150 dpi = 1666.67×2500 px.
+    assert_eq!((grid.width, grid.height), (1667, 2500));
+    let t = Window {
+        x0: 512,
+        y0: 1024,
+        width: 256,
+        height: 256,
+    };
+    let origin = t.raster_to_tile().apply(Point::new(512.0, 1024.0));
+    assert_eq!((origin.x, origin.y), (0.0, 0.0));
+    let inner = t.raster_to_tile().apply(Point::new(515.5, 1026.25));
+    assert_eq!((inner.x, inner.y), (3.5, 2.25));
+    // A page point at (300, 600) pt lies at raster (625, 1250) px, i.e. tile (113, 226).
+    let p = Point::<Page>::new(300.0, 600.0);
+    let r = grid.page_to_raster().apply(p);
+    assert!(
+        (r.x - 625.0).abs() < 1e-9 && (r.y - 1250.0).abs() < 1e-9,
+        "{r:?}"
+    );
+    // PDFium's displayed space ignores UserUnit: the same point is (150, 300) there.
+    let [a, b, c, d, e, f] = t.pdfium_matrix(&g, &grid);
+    let (px, py) = (150.0, 300.0);
+    let (tx, ty) = (a * px + c * py + e, b * px + d * py + f);
+    assert!(
+        (tx - 113.0).abs() < 1e-9 && (ty - 226.0).abs() < 1e-9,
+        "({tx}, {ty})"
+    );
+}
+
+#[test]
+fn tiny_user_unit_does_not_panic() {
+    let media = UserRect::from_corners([0.0, 0.0, 1e6, 1e6]).unwrap();
+    let g = PageGeometry::new(media, None, Rotation::R270, 1e-7).unwrap();
+    let p = Point::<Page>::new(0.03, 0.07);
+    let back = g.user_to_page().apply(g.page_to_user().apply(p));
+    assert!(finite(back.distance(p)) < 1e-9);
 }
