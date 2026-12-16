@@ -525,6 +525,17 @@ Codex reported 8 High findings for stage 2C, none Critical (`docs/CODEX_2C_REVIE
   - Native: the verification above.
   - Workspace with PDFium: 172 passed. fmt, clippy, check-deps and deny are clean.
 
+### 2.7 review fixes (2026-12-16)
+Codex reported 4 High findings for 2.7, none Critical (`docs/CODEX_2.7_REVIEW.md`).
+1. **Point budget after allocation:** fixed.
+   - Raw path segments are now charged before they are read (`MAX_EVIDENCE_SEGMENTS`, 4 M).
+   - Points are charged while polylines are built, including each flattened curve. `build_subpaths` takes the remaining budget.
+   - Tested: 1 000 long curves need 64 001 points, and fail at a budget of 64 000.
+2. **Shading objects aborted the page:** fixed. Matrices are requested only for path and form objects. A native test with `sh` followed by a line passes; requesting the shading's matrix again (mutation) fails it.
+3. **Quadratic text-page build:** fixed. Text objects, including those inside forms, are counted during the walk, and more than `MAX_TEXT_OBJECTS` (10 000) is refused before PDFium builds its text page. Tested at 10 001 (refused) and 10 000 (all characters read).
+4. **Form expansion during page loading:** partly addressed. A cumulative object budget now applies (`MAX_EVIDENCE_OBJECTS`, 1 M). The expansion itself happens inside `FPDF_LoadPage`, which rendering also calls, so it remains the open ADR 0004 question: parsing untrusted PDFs in a memory- and time-limited subprocess.
+- Workspace with PDFium: 178 passed. The real-plan alignment numbers are unchanged.
+
 ## Rules
 
 - Do not implement future-phase features just because they seem convenient.

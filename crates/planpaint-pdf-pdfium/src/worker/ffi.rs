@@ -10,8 +10,8 @@ use crate::{Error, Gray8, Inspection, Result};
 use pdfium_render::prelude::FPDF_BOOL;
 use pdfium_render::prelude::{
     FPDF_BITMAP, FPDF_DOCUMENT, FPDF_FILEACCESS, FPDF_PAGE, FPDF_PAGEOBJ_FORM, FPDF_PAGEOBJ_PATH,
-    FPDF_PAGEOBJECT, FPDF_TEXTPAGE, FS_MATRIX, FS_RECTF, PdfBitmapFormat, Pdfium,
-    PdfiumLibraryBindings,
+    FPDF_PAGEOBJ_TEXT, FPDF_PAGEOBJECT, FPDF_TEXTPAGE, FS_MATRIX, FS_RECTF, PdfBitmapFormat,
+    Pdfium, PdfiumLibraryBindings,
 };
 use planpaint_domain::{
     Affine, Page as PageSpace, PageEvidence, PageGeometry, PdfUser, Point, Stroke, TextChar,
@@ -226,6 +226,9 @@ impl Document<'_> {
             page: index,
             evidence: PageEvidence::default(),
             points: 0,
+            segments: 0,
+            objects: 0,
+            text_objects: 0,
         };
         // SAFETY: the page is live; object handles borrow it and are used
         // only within this call on the worker thread.
@@ -239,6 +242,11 @@ impl Document<'_> {
             }
             walk.object(obj, &to_page, 0, false)?;
         }
+        // PDFium's text-page build can be quadratic in the number of text
+        // objects (Codex 2.7 review): refuse before loading it.
+        if walk.text_objects > MAX_TEXT_OBJECTS {
+            return Err(Error::EvidenceTooLarge(index));
+        }
         let mut evidence = walk.evidence;
         evidence.chars = page.chars(index, &to_page)?;
         Ok(evidence)
@@ -247,6 +255,12 @@ impl Document<'_> {
 
 /// Points budget per page (polyline points after flattening).
 pub(crate) const MAX_EVIDENCE_POINTS: usize = 10_000_000;
+/// Raw path segments per page, checked before they are read.
+pub(crate) const MAX_EVIDENCE_SEGMENTS: usize = 4_000_000;
+/// Page objects visited per page, including those inside forms.
+pub(crate) const MAX_EVIDENCE_OBJECTS: usize = 1_000_000;
+/// Text objects per page, checked before PDFium builds its text page.
+pub(crate) const MAX_TEXT_OBJECTS: usize = 10_000;
 /// Characters budget per page.
 pub(crate) const MAX_TEXT_CHARS: usize = 1_000_000;
 /// Nesting limit for form XObjects.
@@ -267,6 +281,9 @@ struct Walk<'a> {
     page: usize,
     evidence: PageEvidence,
     points: usize,
+    segments: usize,
+    objects: usize,
+    text_objects: usize,
 }
 
 impl Walk<'_> {
@@ -284,6 +301,22 @@ impl Walk<'_> {
         parent_clipped: bool,
     ) -> Result<()> {
         let b = self.bindings;
+        self.objects += 1;
+        if self.objects > MAX_EVIDENCE_OBJECTS {
+            return Err(Error::EvidenceTooLarge(self.page));
+        }
+        // SAFETY: obj is a live object of the current page.
+        let kind = unsafe { b.FPDFPageObj_GetType(obj) } as u32;
+        if kind == FPDF_PAGEOBJ_TEXT {
+            self.text_objects += 1;
+            return Ok(());
+        }
+        // Matrices are requested only for paths and forms: PDFium 8179
+        // reports failure for shading objects (Codex 2.7 review).
+        if kind != FPDF_PAGEOBJ_PATH && kind != FPDF_PAGEOBJ_FORM {
+            // Images and shadings carry no usable line evidence.
+            return Ok(());
+        }
         let mut m = FS_MATRIX {
             a: 1.0,
             b: 0.0,
@@ -293,9 +326,8 @@ impl Walk<'_> {
             f: 0.0,
         };
         // SAFETY: obj is a live object of the current page; m is writable.
-        let (kind, ok, clip) = unsafe {
+        let (ok, clip) = unsafe {
             (
-                b.FPDFPageObj_GetType(obj),
                 b.FPDFPageObj_GetMatrix(obj, &mut m),
                 b.FPDFPageObj_GetClipPath(obj),
             )
@@ -309,9 +341,9 @@ impl Walk<'_> {
         let local: Affine<PdfUser, PdfUser> =
             Affine::new([m.a, m.b, m.c, m.d, m.e, m.f].map(f64::from));
         let total = local.then(parent);
-        match kind as u32 {
+        match kind {
             FPDF_PAGEOBJ_PATH => self.path(obj, &total, clipped),
-            FPDF_PAGEOBJ_FORM => {
+            _ => {
                 if depth >= MAX_FORM_DEPTH {
                     return Err(Error::EvidenceTooLarge(self.page));
                 }
@@ -328,9 +360,6 @@ impl Walk<'_> {
                 }
                 Ok(())
             }
-            // Text comes from the text layer; images and shadings carry no
-            // usable line evidence.
-            _ => Ok(()),
         }
     }
 
@@ -347,6 +376,11 @@ impl Walk<'_> {
         // SAFETY: as above.
         let n = unsafe { b.FPDFPath_CountSegments(obj) };
         let n = usize::try_from(n).map_err(|_| self.failed())?;
+        // Charged before allocating (Codex 2.7 review).
+        self.segments = self.segments.saturating_add(n);
+        if self.segments > MAX_EVIDENCE_SEGMENTS {
+            return Err(Error::EvidenceTooLarge(self.page));
+        }
         let mut raw = Vec::with_capacity(n);
         for i in 0..n {
             // SAFETY: i < n; the segment borrows the live path.
@@ -372,15 +406,16 @@ impl Walk<'_> {
             }
             raw.push((kind, p, close != 0));
         }
-        let (subpaths, curved) = build_subpaths(&raw).ok_or_else(|| self.failed())?;
+        let budget = MAX_EVIDENCE_POINTS - self.points;
+        let (subpaths, curved) = match build_subpaths(&raw, budget) {
+            Ok(v) => v,
+            Err(Build::Malformed) => return Err(self.failed()),
+            Err(Build::TooLarge) => return Err(Error::EvidenceTooLarge(self.page)),
+        };
         if subpaths.is_empty() {
             return Ok(());
         }
-        let added: usize = subpaths.iter().map(Vec::len).sum();
-        self.points = self.points.saturating_add(added);
-        if self.points > MAX_EVIDENCE_POINTS {
-            return Err(Error::EvidenceTooLarge(self.page));
-        }
+        self.points += subpaths.iter().map(Vec::len).sum::<usize>();
         let colour = |stroke: bool| {
             let (mut r, mut g, mut bl, mut a) = (0, 0, 0, 0);
             // SAFETY: obj is live; outputs are writable.
@@ -423,11 +458,29 @@ impl Walk<'_> {
     }
 }
 
-/// Turns PDFium path segments (already in page space) into polylines.
-/// Returns `None` for a malformed Bézier sequence.
+type Polylines = Vec<Vec<Point<PageSpace>>>;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Build {
+    Malformed,
+    TooLarge,
+}
+
+/// Turns PDFium path segments (already in page space) into polylines,
+/// using at most `budget` points in total (checked as points are added).
 fn build_subpaths(
     raw: &[(c_int, Point<PageSpace>, bool)],
-) -> Option<(Vec<Vec<Point<PageSpace>>>, bool)> {
+    budget: usize,
+) -> std::result::Result<(Polylines, bool), Build> {
+    let mut used = 0usize;
+    let mut charge = |k: usize| {
+        used += k;
+        if used > budget {
+            Err(Build::TooLarge)
+        } else {
+            Ok(())
+        }
+    };
     let mut out = Vec::new();
     let mut cur: Vec<Point<PageSpace>> = Vec::new();
     let mut curved = false;
@@ -444,40 +497,46 @@ fn build_subpaths(
         match kind {
             SEGMENT_MOVETO => {
                 finish(&mut cur, &mut out);
+                charge(1)?;
                 cur.push(p);
                 i += 1;
             }
             SEGMENT_LINETO => {
                 // Without a current point the line starts a new subpath.
+                charge(1)?;
                 cur.push(p);
                 i += 1;
             }
             SEGMENT_BEZIERTO => {
-                let (k2, c2, _) = *raw.get(i + 1)?;
-                let (k3, end, close3) = *raw.get(i + 2)?;
+                let (k2, c2, _) = *raw.get(i + 1).ok_or(Build::Malformed)?;
+                let (k3, end, close3) = *raw.get(i + 2).ok_or(Build::Malformed)?;
                 if k2 != SEGMENT_BEZIERTO || k3 != SEGMENT_BEZIERTO {
-                    return None;
+                    return Err(Build::Malformed);
                 }
-                let start = *cur.last()?;
-                cur.extend(flatten_cubic(start, p, c2, end, CURVE_STEP_PT));
+                let start = *cur.last().ok_or(Build::Malformed)?;
+                let pts = flatten_cubic(start, p, c2, end, CURVE_STEP_PT);
+                charge(pts.len())?;
+                cur.extend(pts);
                 curved = true;
                 close = close3;
                 i += 3;
             }
-            _ => return None,
+            _ => return Err(Build::Malformed),
         }
         if close {
             let first = cur[0];
             if *cur.last().expect("non-empty") != first {
+                charge(1)?;
                 cur.push(first);
             }
             finish(&mut cur, &mut out);
             // Drawing may continue from the subpath's start point.
+            charge(1)?;
             cur.push(first);
         }
     }
     finish(&mut cur, &mut out);
-    Some((out, curved))
+    Ok((out, curved))
 }
 
 /// Owns a text page; closed on drop.
@@ -781,7 +840,7 @@ mod tests {
             seg(c, 20.0, 10.0, false),
             seg(c, 30.0, 10.0, false),
         ];
-        let (paths, curved) = build_subpaths(&raw).unwrap();
+        let (paths, curved) = build_subpaths(&raw, usize::MAX).unwrap();
         assert!(curved);
         assert_eq!(paths.len(), 3);
         assert_eq!(paths[0].len(), 5, "closed: first point repeated");
@@ -796,21 +855,49 @@ mod tests {
             seg(l, 5.0, 0.0, true),
             seg(l, 0.0, 5.0, false),
         ];
-        let (paths, curved) = build_subpaths(&raw).unwrap();
+        let (paths, curved) = build_subpaths(&raw, usize::MAX).unwrap();
         assert!(!curved);
         assert_eq!(paths[1], vec![Point::new(0.0, 0.0), Point::new(0.0, 5.0)]);
 
         // Malformed: truncated curve, curve without a start, unknown type.
-        assert!(build_subpaths(&[seg(m, 0.0, 0.0, false), seg(c, 1.0, 1.0, false)]).is_none());
-        assert!(
-            build_subpaths(&[
+        let bad =
+            |raw: &[(c_int, Point<PageSpace>, bool)]| build_subpaths(raw, usize::MAX).unwrap_err();
+        assert_eq!(
+            bad(&[seg(m, 0.0, 0.0, false), seg(c, 1.0, 1.0, false)]),
+            Build::Malformed
+        );
+        assert_eq!(
+            bad(&[
                 seg(c, 1.0, 1.0, false),
                 seg(c, 1.0, 1.0, false),
                 seg(c, 1.0, 1.0, false)
-            ])
-            .is_none()
+            ]),
+            Build::Malformed
         );
-        assert!(build_subpaths(&[seg(7, 0.0, 0.0, false)]).is_none());
+        assert_eq!(bad(&[seg(7, 0.0, 0.0, false)]), Build::Malformed);
+    }
+
+    /// Codex 2.7 review: the point budget is charged while building, so a
+    /// path of long curves stops at the budget instead of after allocating.
+    #[test]
+    fn point_budget_is_enforced_while_building() {
+        let (m, l, c) = (SEGMENT_MOVETO, SEGMENT_LINETO, SEGMENT_BEZIERTO);
+        let mut raw = vec![seg(m, 0.0, 0.0, false)];
+        for k in 0..1000 {
+            let x = f64::from(k) * 1000.0;
+            raw.extend([
+                seg(c, x + 300.0, 500.0, false),
+                seg(c, x + 700.0, -500.0, false),
+                seg(c, x + 1000.0, 0.0, false),
+            ]);
+        }
+        // 1 + 1000 × 64 points are needed.
+        assert_eq!(build_subpaths(&raw, 64_000).unwrap_err(), Build::TooLarge);
+        assert_eq!(build_subpaths(&raw, 64_001).unwrap().0[0].len(), 64_001);
+        let lines = [seg(m, 0.0, 0.0, false), seg(l, 1.0, 0.0, true)];
+        // move + line + closing point + restart point.
+        assert_eq!(build_subpaths(&lines, 3).unwrap_err(), Build::TooLarge);
+        assert!(build_subpaths(&lines, 4).is_ok());
     }
 
     use super::*;

@@ -161,6 +161,81 @@ fn nested_forms() -> Vec<u8> {
     out
 }
 
+/// A one-page 300 × 300 pt PDF with the given content and resources.
+fn one_page(content: &str, resources: Dictionary) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let content = doc.add_object(Stream::new(Dictionary::new(), content.as_bytes().to_vec()));
+    let pages_id = doc.new_object_id();
+    let mut page = Dictionary::new();
+    page.set("Type", "Page");
+    page.set("Parent", pages_id);
+    page.set("MediaBox", vec![0.into(), 0.into(), 300.into(), 300.into()]);
+    page.set("Contents", content);
+    page.set("Resources", resources);
+    let page_id = doc.add_object(page);
+    let mut pages = Dictionary::new();
+    pages.set("Type", "Pages");
+    pages.set("Kids", vec![page_id.into()]);
+    pages.set("Count", 1);
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
+    let mut catalog = Dictionary::new();
+    catalog.set("Type", "Catalog");
+    catalog.set("Pages", pages_id);
+    let cat = doc.add_object(catalog);
+    doc.trailer.set("Root", cat);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+/// An axial shading painted with `sh`, then a stroked line.
+fn shading_and_path() -> Vec<u8> {
+    let mut f = Dictionary::new();
+    f.set("FunctionType", 2);
+    f.set("Domain", vec![0.into(), 1.into()]);
+    f.set("C0", vec![0.into(), 0.into(), 0.into()]);
+    f.set("C1", vec![1.into(), 1.into(), 1.into()]);
+    f.set("N", 1);
+    let mut sh = Dictionary::new();
+    sh.set("ShadingType", 2);
+    sh.set("ColorSpace", "DeviceRGB");
+    sh.set("Coords", vec![0.into(), 0.into(), 100.into(), 0.into()]);
+    sh.set("Function", f);
+    let mut shadings = Dictionary::new();
+    shadings.set("Sh0", sh);
+    let mut res = Dictionary::new();
+    res.set("Shading", shadings);
+    one_page(
+        "q 0 0 100 100 re W n /Sh0 sh Q
+10 10 m 200 10 l S
+",
+        res,
+    )
+}
+
+/// `n` separate text objects with one character each.
+fn text_objects(n: usize) -> Vec<u8> {
+    let mut font = Dictionary::new();
+    font.set("Type", "Font");
+    font.set("Subtype", "Type1");
+    font.set("BaseFont", "Helvetica");
+    let mut fonts = Dictionary::new();
+    fonts.set("F1", font);
+    let mut res = Dictionary::new();
+    res.set("Font", fonts);
+    let content: String = (0..n)
+        .map(|i| {
+            format!(
+                "BT /F1 4 Tf {} {} Td (a) Tj ET
+",
+                i % 70 * 4,
+                i / 70 % 70 * 4
+            )
+        })
+        .collect();
+    one_page(&content, res)
+}
+
 #[test]
 fn evidence_coordinates_match_scenes_renders_and_forms() {
     if std::env::var_os("PLANPAINT_PDFIUM_DLL").is_none() {
@@ -290,6 +365,30 @@ fn evidence_coordinates_match_scenes_renders_and_forms() {
         "{a:?} {b:?}"
     );
     assert!((ev.paths[1].stroke.unwrap().width - 2.0).abs() < 1e-6);
+    worker.close(doc).unwrap();
+
+    // 4. Codex 2.7 review: a shading object does not abort the page.
+    let doc = worker.open(shading_and_path()).unwrap();
+    let ev = worker.evidence(doc, 0).unwrap();
+    assert_eq!(ev.paths.len(), 1, "{:?}", ev.paths);
+    let (a, b) = line(&ev.paths[0]);
+    assert!(
+        close(a, 10.0, 290.0) && close(b, 200.0, 290.0),
+        "{a:?} {b:?}"
+    );
+    worker.close(doc).unwrap();
+
+    // 5. Codex 2.7 review: too many text objects are refused before PDFium
+    // builds its text page; at the limit they are read.
+    let doc = worker.open(text_objects(10_001)).unwrap();
+    assert_eq!(
+        worker.evidence(doc, 0),
+        Err(planpaint_pdf_pdfium::Error::EvidenceTooLarge(0))
+    );
+    worker.close(doc).unwrap();
+    let doc = worker.open(text_objects(10_000)).unwrap();
+    let ev = worker.evidence(doc, 0).unwrap();
+    assert_eq!(ev.chars.iter().filter(|c| c.ch == 'a').count(), 10_000);
     worker.close(doc).unwrap();
     worker.shutdown().unwrap();
 }
