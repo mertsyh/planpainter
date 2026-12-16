@@ -471,6 +471,18 @@ For each completed task, record:
   - Workspace with PDFium: 160 passed. fmt, clippy, check-deps and deny are clean.
 - **Deferred:** recording derivations in the operation log (history lands with painting in Phase 3).
 
+### 2C review fixes (2026-12-16)
+Codex reported 8 High findings for stage 2C, none Critical (`docs/CODEX_2C_REVIEW.md`). All are fixed.
+1. **Barrier direction:** pixels drawn depended on direction, and clipping lost an exact endpoint. Fixed with `Barrier::canonical_endpoints`, used by `barrier_cells`; unclipped endpoints are returned exactly. Tested in both directions and on the `-0.01 -> 2.0` end cell.
+2. **Split with ink-outlined children:** a short cut "split" a room whose child was ringed by ink. Split now works on the cell's filled area (`Exterior`), and parts are the components that hold cell pixels. Tested with an ink ring: a short cut gives `NotSplit`; a full cut keeps the child on its side; ink never appears in the output.
+3. **Cost:** membership is now one O(n log n) pass (ancestors first, by box area). Masks are built in one pass plus one pass per part's own box. Tested on a 50 000-deep chain.
+4. **Float round trip:** `serde_json` `float_roundtrip` is enabled in store-fs. Tested with `7.4399999999999995` and `0.1 + 0.2`; disabling the feature fails the test.
+5. **Identity integrity:** the record now stores `identity_sha256`, which is checked on load, and load refuses an analysis whose source is not the project's PDF. Tested with a copy into another project, plus a negative control.
+6. **Render facts:** `RenderFacts::parse` rejects non-positive or non-finite dpi and zero width or height. `check_size` rejects empty canvases. PNG reads have an absolute ceiling, `MAX_PNG_BYTES`.
+7. **Parent links:** a parent must really enclose its child. The same `planpaint_raster::Exterior` flood is now used by containment, by save/load verification and by split. Tested with an open U shape; disabling the check fails the test; the vision goldens are unchanged.
+8. **Save/load budgets:** save enforces the load limits (PNG and regions JSON) before publishing, so a saved revision always loads. This is not unit-tested, because it needs more than 256 MiB of input.
+- Workspace with PDFium: 167 passed. fmt, clippy, check-deps and deny are clean.
+
 ## Rules
 
 - Do not implement future-phase features just because they seem convenient.
