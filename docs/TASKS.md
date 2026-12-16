@@ -28,7 +28,7 @@ Order follows ROADMAP Phase 1 and `docs/PHASE0_REPORT.md` §4.
 - [x] 1.5 Page rendering with render profile and cache; tiled path under a memory budget.
 - [x] 1.6 PNG export.
 - [x] 1.7 CLI: create, import, inspect, render, export.
-- [ ] 1.8 Testkit metrics module and first golden baselines (`docs/QUALITY_METRICS.md`).
+- [x] 1.8 Testkit metrics module and first golden baselines (`docs/QUALITY_METRICS.md`).
 - [ ] 1.9 Integration and determinism tests.
 - [x] 1.10 Vector-evidence experiment on a real floor plan (`spikes/pdfium-render/LAYERS_RESULTS.md`).
 
@@ -279,6 +279,16 @@ For each completed task, record:
   - Usage errors are tested without the engine.
   - Manual run on the private real plan: create, inspect, then 150 dpi export in 0.8 s, served from the cache the second time.
   - clippy, check-deps and deny are clean.
+
+### 1.8 — Testkit metrics and first golden (2026-12-16)
+- **Changed:** `planpaint-testkit::metrics`, drafted by Codex CLI (read-only) in parallel with 1.7; merged and verified by Claude. It implements the `docs/QUALITY_METRICS.md` definitions that do not need the engine:
+  - per-room IoU, precision, recall, spill and fragments;
+  - merges evaluated over every detection (>5% of two truth rooms);
+  - boundary precision, recall and F-score with an exact Euclidean tolerance;
+  - composite error per pixel class (core, edge band, doorway, ink), with max error and exact counts;
+  - a stable golden report (sorted keys, floats rounded to 10⁻⁶) and a comparison with per-metric tolerances.
+- **Golden:** `tests/visual-regression/goldens/v1/basic-two-rooms-72.json`. It is the metric-harness baseline for an *ideal* prediction, **not** a renderer or vision baseline; those follow with the engine in Phase 2.
+- **Tests:** 19 metric tests, including mandatory negative controls: a split room, merged rooms, an unmatched 6% bridge, exactly 5% not counted as a merge, a shifted boundary lowering F, erased ink and faded walls failing, and a new candidate with flat mean IoU still failing regression. The EDT is checked against brute force on every 3×3 mask, and values are hand-computed on tiny grids. testkit has 32 unit tests and 8 fixture tests. clippy is clean.
 
 ## Rules
 

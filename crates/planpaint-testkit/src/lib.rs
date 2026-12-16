@@ -9,6 +9,7 @@
 
 pub mod fixtures;
 pub mod geometry;
+pub mod metrics;
 pub mod page;
 pub mod pdf;
 pub mod raster;
