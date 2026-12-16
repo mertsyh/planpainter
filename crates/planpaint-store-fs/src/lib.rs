@@ -22,7 +22,10 @@ mod cache;
 mod export;
 mod manifest;
 
-pub use analysis::{AnalysisSummary, StoredAnalysis, list_analyses, load_analysis, save_analysis};
+pub use analysis::{
+    AnalysisSummary, MAX_ANALYSIS_PIXELS, StoredAnalysis, list_analyses, load_analysis,
+    save_analysis,
+};
 pub use cache::{FsRenderCache, cache_key};
 pub use export::{ExportImage, encode_png, export_png};
 

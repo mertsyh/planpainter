@@ -1,31 +1,53 @@
-//! Immutable analysis revisions (task 2.4, ADR 0003).
+//! Immutable analysis revisions (task 2.4, ADR 0003; hardened after the
+//! Codex 2B review).
 //!
 //! ```text
-//! analyses/<revision>.json   record: identity, page, asset digests (never rewritten)
+//! analyses/<revision>.json   record (never rewritten)
+//! analyses/counter           highest revision ever allocated (decimal)
 //! assets/<sha256>.png        label map: RGBA 8-bit, each pixel one u32 label (LE)
 //! assets/<sha256>.json       region list (planpaint-regions v1)
 //! ```
 //!
+//! The record stores the analysis identity as its canonical bytes. Page,
+//! source, canvas size, algorithm, parameters and barrier geometry are all
+//! read back from those bytes, so no separately stored field can disagree
+//! with the hashed identity. Barrier provenance is stored beside them and
+//! must describe exactly the same geometry.
+//!
 //! Assets are named by the SHA-256 of their bytes and verified on load. A
-//! record is published with a no-clobber hard link, so a revision number is
-//! never reused or overwritten, even by a concurrent writer. Saving an
-//! analysis whose identity already has a revision returns that revision.
-//! `project.json` is not touched (its schema stays v1).
+//! record is published with a no-clobber hard link, and revision numbers come
+//! from a durable counter, so a number is never reused, even after a record is
+//! deleted. Every file is size-checked before it is read and every large
+//! buffer is reserved fallibly. `project.json` is not touched.
 
 use crate::{Error, Result, digest, io, write_atomic};
-use planpaint_domain::{AnalysisIdentity, Region, Regions, Sha256};
+use planpaint_domain::space::Point;
+use planpaint_domain::{
+    AnalysisFacts, AnalysisIdentity, Barrier, BarrierSource, Region, Regions, Sha256,
+    barrier_geometry,
+};
 use planpaint_raster::LabelMap;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 const RECORD_FORMAT: &str = "planpaint-analysis";
 const REGIONS_FORMAT: &str = "planpaint-regions";
-const VERSION: u64 = 1;
+/// Record schema. v1 (first 2.4 commit) stored identity fields separately
+/// and was only ever written by tests; it is rejected.
+const RECORD_VERSION: u64 = 2;
+const REGIONS_VERSION: u64 = 1;
+
+/// Largest canvas an analysis may have: 200 M pixels (A0 at 300 dpi is
+/// about 140 M). Bounds the label map to 800 MB in memory.
+pub const MAX_ANALYSIS_PIXELS: u64 = 200_000_000;
+const MAX_RECORD_BYTES: u64 = 16 << 20;
+const MAX_REGIONS_BYTES: u64 = 256 << 20;
+const MAX_COUNTER_BYTES: u64 = 32;
 
 /// A stored analysis, fully verified against its assets.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StoredAnalysis {
     pub revision: u64,
     pub page: usize,
@@ -33,18 +55,22 @@ pub struct StoredAnalysis {
     pub identity: Sha256,
     pub algorithm: String,
     pub parameters: String,
+    /// Barriers with provenance, as saved.
+    pub barriers: Vec<Barrier>,
     pub labels: LabelMap,
     pub regions: Regions,
 }
 
 /// Record fields only, without loading assets.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AnalysisSummary {
     pub revision: u64,
     pub page: usize,
     pub identity: Sha256,
+    pub source: Sha256,
     pub algorithm: String,
     pub parameters: String,
+    pub barriers: Vec<Barrier>,
     pub width: u32,
     pub height: u32,
     pub region_count: usize,
@@ -56,15 +82,27 @@ struct RecordDto {
     format: String,
     schema_version: u64,
     revision: u64,
-    page: u64,
-    identity_sha256: String,
-    algorithm: String,
-    parameters: String,
-    width: u32,
-    height: u32,
+    /// Lowercase hex of the analysis identity canonical bytes.
+    identity: String,
+    barriers: Vec<BarrierDto>,
     region_count: u64,
     label_map_sha256: String,
     regions_sha256: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct BarrierDto {
+    from: [f64; 2],
+    to: [f64; 2],
+    source: SourceDto,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum SourceDto {
+    User,
+    Agent,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -100,8 +138,68 @@ fn record_path(dir: &Path, revision: u64) -> PathBuf {
     analyses_dir(dir).join(format!("{revision}.json"))
 }
 
+fn counter_path(dir: &Path) -> PathBuf {
+    analyses_dir(dir).join("counter")
+}
+
 fn asset_path(dir: &Path, sha: &Sha256, ext: &str) -> PathBuf {
     dir.join("assets").join(format!("{}.{ext}", sha.to_hex()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let (pairs, _) = s.as_bytes().as_chunks::<2>();
+    pairs
+        .iter()
+        .map(|p| Some(digit(p[0])? << 4 | digit(p[1])?))
+        .collect()
+}
+
+/// Reads at most `max` bytes; a larger file is rejected before reading it.
+fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>> {
+    let file = fs::File::open(path).map_err(io(path))?;
+    let len = file.metadata().map_err(io(path))?.len();
+    if len > max {
+        return Err(invalid(format!(
+            "{} is {len} bytes, more than {max}",
+            path.display()
+        )));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(len as usize)
+        .map_err(|_| invalid(format!("{}: out of memory", path.display())))?;
+    file.take(max + 1).read_to_end(&mut out).map_err(io(path))?;
+    if out.len() as u64 > max {
+        return Err(invalid(format!("{} grew while reading", path.display())));
+    }
+    Ok(out)
+}
+
+fn check_size(width: u32, height: u32) -> Result<u64> {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_ANALYSIS_PIXELS {
+        return Err(invalid(format!(
+            "canvas {width} x {height} exceeds {MAX_ANALYSIS_PIXELS} pixels"
+        )));
+    }
+    Ok(pixels)
 }
 
 /// Checks that every label refers to a kept region and that each kept
@@ -162,12 +260,19 @@ fn encode_labels(labels: &LabelMap) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Upper bound on a label PNG's file size: raw pixels, one filter byte per
+/// row, and generous room for deflate and chunk overhead.
+fn max_png_bytes(width: u32, height: u32) -> u64 {
+    let raw = u64::from(width) * u64::from(height) * 4 + u64::from(height);
+    raw + raw / 64 + (1 << 20)
+}
+
 /// Decodes only an RGBA8 PNG of exactly `width × height`; the decoder may
 /// allocate no more than that image needs, so a hostile file cannot dictate
 /// a large allocation.
 fn decode_labels(png_bytes: &[u8], width: u32, height: u32) -> Result<LabelMap> {
     let bad = |e: png::DecodingError| invalid(format!("label map: {e}"));
-    let pixels = u64::from(width) * u64::from(height);
+    let pixels = check_size(width, height)?;
     let need = usize::try_from(pixels * 4).map_err(|_| invalid("label map too large"))?;
     let limits = png::Limits {
         bytes: need.saturating_add(1 << 20),
@@ -181,24 +286,30 @@ fn decode_labels(png_bytes: &[u8], width: u32, height: u32) -> Result<LabelMap> 
     {
         return Err(invalid("label map is not RGBA8 of the recorded size"));
     }
-    let mut buf = vec![0u8; need];
+    let oom = |_| invalid("label map: out of memory");
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(need).map_err(oom)?;
+    buf.resize(need, 0);
     let frame = reader.next_frame(&mut buf).map_err(bad)?;
     if frame.buffer_size() != need {
         return Err(invalid("label map has an unexpected row layout"));
     }
-    let data: Vec<u32> = buf
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| u32::from_le_bytes(*c))
-        .collect();
+    let mut data: Vec<u32> = Vec::new();
+    data.try_reserve_exact(pixels as usize).map_err(oom)?;
+    data.extend(
+        buf.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c)),
+    );
+    drop(buf);
     LabelMap::new(width, height, data).map_err(|e| invalid(format!("label map: {e}")))
 }
 
 fn encode_regions(regions: &Regions) -> Result<Vec<u8>> {
     let dto = RegionsDto {
         format: REGIONS_FORMAT.into(),
-        schema_version: VERSION,
+        schema_version: REGIONS_VERSION,
         width: regions.width(),
         height: regions.height(),
         regions: regions
@@ -222,7 +333,7 @@ fn encode_regions(regions: &Regions) -> Result<Vec<u8>> {
 fn decode_regions(bytes: &[u8]) -> Result<Regions> {
     let dto: RegionsDto =
         serde_json::from_slice(bytes).map_err(|e| invalid(format!("regions: {e}")))?;
-    if dto.format != REGIONS_FORMAT || dto.schema_version != VERSION {
+    if dto.format != REGIONS_FORMAT || dto.schema_version != REGIONS_VERSION {
         return Err(invalid("regions: unsupported format or version"));
     }
     let list = dto
@@ -245,19 +356,19 @@ fn decode_regions(bytes: &[u8]) -> Result<Regions> {
 fn put_asset(dir: &Path, bytes: &[u8], ext: &str) -> Result<Sha256> {
     let sha = digest(bytes);
     let path = asset_path(dir, &sha, ext);
-    match fs::read(&path) {
+    match read_bounded(&path, bytes.len() as u64) {
         Ok(existing) if digest(&existing) == sha => return Ok(sha),
-        Ok(_) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(io(&path)(e)),
+        Ok(_) | Err(Error::InvalidAnalysis(_)) => {}
+        Err(Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
     write_atomic(&path, bytes)?;
     Ok(sha)
 }
 
-fn get_asset(dir: &Path, sha: &Sha256, ext: &str) -> Result<Vec<u8>> {
+fn get_asset(dir: &Path, sha: &Sha256, ext: &str, max: u64) -> Result<Vec<u8>> {
     let path = asset_path(dir, sha, ext);
-    let bytes = fs::read(&path).map_err(io(&path))?;
+    let bytes = read_bounded(&path, max)?;
     if digest(&bytes) != *sha {
         return Err(invalid(format!("asset {} is corrupt", path.display())));
     }
@@ -268,24 +379,68 @@ fn parse_sha(hex: &str, what: &str) -> Result<Sha256> {
     Sha256::from_hex(hex).ok_or_else(|| invalid(format!("{what} is not 64 hex digits")))
 }
 
-fn read_record(dir: &Path, revision: u64) -> Result<RecordDto> {
+fn barrier_dto(b: &Barrier) -> BarrierDto {
+    BarrierDto {
+        from: [b.from().x, b.from().y],
+        to: [b.to().x, b.to().y],
+        source: match b.source() {
+            BarrierSource::User => SourceDto::User,
+            BarrierSource::Agent => SourceDto::Agent,
+        },
+    }
+}
+
+/// A record parsed and cross-checked against its identity bytes.
+struct Record {
+    dto: RecordDto,
+    facts: AnalysisFacts,
+    identity: Sha256,
+    barriers: Vec<Barrier>,
+}
+
+fn read_record(dir: &Path, revision: u64) -> Result<Record> {
     let path = record_path(dir, revision);
-    let bytes = fs::read(&path).map_err(io(&path))?;
-    let r: RecordDto =
-        serde_json::from_slice(&bytes).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
-    if r.format != RECORD_FORMAT {
-        return Err(invalid(format!("{}: wrong format", path.display())));
+    let bytes = read_bounded(&path, MAX_RECORD_BYTES)?;
+    let at = |m: &str| invalid(format!("{}: {m}", path.display()));
+    let dto: RecordDto = serde_json::from_slice(&bytes).map_err(|e| at(&e.to_string()))?;
+    if dto.format != RECORD_FORMAT {
+        return Err(at("wrong format"));
     }
-    if r.schema_version > VERSION {
-        return Err(Error::UnsupportedVersion(r.schema_version));
+    if dto.schema_version > RECORD_VERSION {
+        return Err(Error::UnsupportedVersion(dto.schema_version));
     }
-    if r.schema_version != VERSION || r.revision != revision {
-        return Err(invalid(format!(
-            "{}: version or revision mismatch",
-            path.display()
-        )));
+    if dto.schema_version != RECORD_VERSION || dto.revision != revision {
+        return Err(at("version or revision mismatch"));
     }
-    Ok(r)
+    let identity_bytes = unhex(&dto.identity).ok_or_else(|| at("identity is not hex"))?;
+    let facts = AnalysisFacts::parse(&identity_bytes).ok_or_else(|| at("identity is malformed"))?;
+    check_size(facts.render.width, facts.render.height)?;
+    usize::try_from(facts.render.page).map_err(|_| at("page out of range"))?;
+    let barriers = dto
+        .barriers
+        .iter()
+        .map(|b| {
+            let source = match b.source {
+                SourceDto::User => BarrierSource::User,
+                SourceDto::Agent => BarrierSource::Agent,
+            };
+            Barrier::new(
+                Point::new(b.from[0], b.from[1]),
+                Point::new(b.to[0], b.to[1]),
+                source,
+            )
+            .map_err(|e| at(&e.to_string()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if barrier_geometry(&barriers) != facts.barrier_geometry {
+        return Err(at("barriers do not match the identity"));
+    }
+    Ok(Record {
+        identity: digest(&identity_bytes),
+        dto,
+        facts,
+        barriers,
+    })
 }
 
 /// Revision numbers present in `analyses/`, ascending. Other files are ignored.
@@ -315,50 +470,76 @@ fn revisions(dir: &Path) -> Result<Vec<u64>> {
     Ok(out)
 }
 
-fn summary(r: RecordDto) -> Result<AnalysisSummary> {
-    Ok(AnalysisSummary {
-        revision: r.revision,
-        page: usize::try_from(r.page).map_err(|_| invalid("page out of range"))?,
-        identity: parse_sha(&r.identity_sha256, "identity_sha256")?,
-        algorithm: r.algorithm,
-        parameters: r.parameters,
-        width: r.width,
-        height: r.height,
-        region_count: usize::try_from(r.region_count)
-            .map_err(|_| invalid("region count out of range"))?,
-    })
+fn read_counter(dir: &Path) -> Result<u64> {
+    let path = counter_path(dir);
+    match read_bounded(&path, MAX_COUNTER_BYTES) {
+        Ok(bytes) => std::str::from_utf8(&bytes)
+            .ok()
+            .map(str::trim_end)
+            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|t| t.parse().ok())
+            .ok_or_else(|| invalid("analyses/counter is malformed")),
+        Err(Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
+fn summary(r: Record) -> AnalysisSummary {
+    AnalysisSummary {
+        revision: r.dto.revision,
+        page: r.facts.render.page as usize, // checked in read_record
+        identity: r.identity,
+        source: r.facts.render.source,
+        algorithm: r.facts.algorithm,
+        parameters: r.facts.parameters,
+        barriers: r.barriers,
+        width: r.facts.render.width,
+        height: r.facts.render.height,
+        region_count: r.dto.region_count as usize,
+    }
 }
 
 /// All analyses of the project, oldest first (records only; assets unread).
 pub fn list_analyses(dir: &Path) -> Result<Vec<AnalysisSummary>> {
     revisions(dir)?
         .into_iter()
-        .map(|n| summary(read_record(dir, n)?))
+        .map(|n| Ok(summary(read_record(dir, n)?)))
         .collect()
 }
 
-/// Stores an analysis of `page` and returns its revision. If an analysis
-/// with the same identity exists, its revision is returned and nothing is
+/// Stores an analysis and returns its revision. The page comes from the
+/// identity, whose source must be this project's PDF. If an analysis with the
+/// same identity exists, it is loaded and fully verified, and must hold the
+/// same label map and regions; then its revision is returned and nothing is
 /// written. The label map must be consistent with the regions.
 pub fn save_analysis(
     dir: &Path,
-    page: usize,
     identity: &AnalysisIdentity,
     labels: &LabelMap,
     regions: &Regions,
 ) -> Result<u64> {
-    if !dir.join(crate::MANIFEST).is_file() {
-        return Err(Error::NotAProject(dir.to_path_buf()));
+    let project = crate::open(dir)?;
+    if identity.render().source() != project.source.sha256 {
+        return Err(invalid("the analysis identity is for another source PDF"));
     }
     let canvas = identity.render().canvas();
     if (canvas.width, canvas.height) != (labels.width(), labels.height()) {
         return Err(invalid("label map size differs from the render canvas"));
     }
+    check_size(canvas.width, canvas.height)?;
     check_consistency(labels, regions)?;
-    let identity_sha = digest(&identity.canonical_bytes());
+    let identity_bytes = identity.canonical_bytes();
+    let identity_sha = digest(&identity_bytes);
 
     for s in list_analyses(dir)? {
         if s.identity == identity_sha {
+            let existing = load_analysis(dir, s.revision)?;
+            if existing.labels != *labels || existing.regions != *regions {
+                return Err(invalid(format!(
+                    "revision {} has the same identity but different results",
+                    s.revision
+                )));
+            }
             return Ok(s.revision);
         }
     }
@@ -368,24 +549,31 @@ pub fn save_analysis(
 
     let adir = analyses_dir(dir);
     fs::create_dir_all(&adir).map_err(io(&adir))?;
-    let mut revision = revisions(dir)?.last().copied().unwrap_or(0) + 1;
+    let highest = revisions(dir)?.last().copied().unwrap_or(0);
+    let overflow = || invalid("revision counter overflow");
+    let mut revision = read_counter(dir)?
+        .max(highest)
+        .checked_add(1)
+        .ok_or_else(overflow)?;
     loop {
+        // Reserve the number durably before publishing, so it is never
+        // handed out again even if this record is later deleted.
+        write_atomic(&counter_path(dir), format!("{revision}\n").as_bytes())?;
         let record = RecordDto {
             format: RECORD_FORMAT.into(),
-            schema_version: VERSION,
+            schema_version: RECORD_VERSION,
             revision,
-            page: page as u64,
-            identity_sha256: identity_sha.to_hex(),
-            algorithm: identity.algorithm().into(),
-            parameters: identity.parameters().into(),
-            width: labels.width(),
-            height: labels.height(),
+            identity: hex(&identity_bytes),
+            barriers: identity.barriers().iter().map(barrier_dto).collect(),
             region_count: regions.len() as u64,
             label_map_sha256: label_sha.to_hex(),
             regions_sha256: regions_sha.to_hex(),
         };
         let mut bytes = serde_json::to_vec_pretty(&record).map_err(|e| invalid(e.to_string()))?;
         bytes.push(b'\n');
+        if bytes.len() as u64 > MAX_RECORD_BYTES {
+            return Err(invalid("analysis record too large (too many barriers)"));
+        }
         // Write a private temporary file, then hard-link it to the final name:
         // the link fails if the name exists, so records are never overwritten.
         let tmp = adir.join(format!(
@@ -399,33 +587,39 @@ pub fn save_analysis(
         let _ = fs::remove_file(&tmp);
         match linked {
             Ok(()) => return Ok(revision),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => revision += 1,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                revision = revision.checked_add(1).ok_or_else(overflow)?;
+            }
             Err(e) => return Err(io(&target)(e)),
         }
     }
 }
 
-/// Loads and fully verifies one analysis: record, asset digests, region
-/// validation and label-map consistency.
+/// Loads and fully verifies one analysis: record against its identity bytes,
+/// size limits, asset digests, region validation and label-map consistency.
 pub fn load_analysis(dir: &Path, revision: u64) -> Result<StoredAnalysis> {
     let r = read_record(dir, revision)?;
-    let label_sha = parse_sha(&r.label_map_sha256, "label_map_sha256")?;
-    let regions_sha = parse_sha(&r.regions_sha256, "regions_sha256")?;
-    let regions = decode_regions(&get_asset(dir, &regions_sha, "json")?)?;
-    if (regions.width(), regions.height()) != (r.width, r.height)
-        || regions.len() as u64 != r.region_count
+    let (width, height) = (r.facts.render.width, r.facts.render.height);
+    let label_sha = parse_sha(&r.dto.label_map_sha256, "label_map_sha256")?;
+    let regions_sha = parse_sha(&r.dto.regions_sha256, "regions_sha256")?;
+    let regions = decode_regions(&get_asset(dir, &regions_sha, "json", MAX_REGIONS_BYTES)?)?;
+    if (regions.width(), regions.height()) != (width, height)
+        || regions.len() as u64 != r.dto.region_count
     {
         return Err(invalid("record and region list disagree"));
     }
-    let labels = decode_labels(&get_asset(dir, &label_sha, "png")?, r.width, r.height)?;
+    let png = get_asset(dir, &label_sha, "png", max_png_bytes(width, height))?;
+    let labels = decode_labels(&png, width, height)?;
+    drop(png);
     check_consistency(&labels, &regions)?;
-    let s = summary(r)?;
+    let s = summary(r);
     Ok(StoredAnalysis {
         revision: s.revision,
         page: s.page,
         identity: s.identity,
         algorithm: s.algorithm,
         parameters: s.parameters,
+        barriers: s.barriers,
         labels,
         regions,
     })

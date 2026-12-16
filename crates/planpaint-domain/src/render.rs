@@ -55,6 +55,53 @@ impl RenderProfile {
     }
 }
 
+const RENDER_PREFIX: &[u8] =
+    b"planpaint/render/1\0white|flags=0|ocg=default|gray8|origin=0,0|halo=0\0";
+
+/// Bytes after the page index in render encoding v1: two boxes (8 f64),
+/// quarter turns (u8), UserUnit and dpi (2 f64), canvas (2 u32), matrix
+/// (6 f64), layout tag (u8) and core (u32).
+const RENDER_TAIL: usize = 64 + 1 + 16 + 8 + 48 + 1 + 4;
+
+/// Facts read back from render canonical bytes v1, used to verify stored
+/// analyses without trusting separately stored fields.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RenderFacts {
+    pub source: Sha256,
+    pub page: u64,
+    pub dpi: f64,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl RenderFacts {
+    /// Parses exactly one v1 encoding; `None` on any mismatch or trailing data.
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let rest = bytes.strip_prefix(RENDER_PREFIX)?;
+        let (len, rest) = rest.split_first_chunk::<8>()?;
+        let len = usize::try_from(u64::from_le_bytes(*len)).ok()?;
+        if rest.len() < len {
+            return None;
+        }
+        std::str::from_utf8(&rest[..len]).ok()?;
+        let rest = &rest[len..];
+        let (source, rest) = rest.split_first_chunk::<32>()?;
+        let (page, rest) = rest.split_first_chunk::<8>()?;
+        if rest.len() != RENDER_TAIL {
+            return None;
+        }
+        let f64_at = |i: usize| f64::from_le_bytes(rest[i..i + 8].try_into().unwrap());
+        let u32_at = |i: usize| u32::from_le_bytes(rest[i..i + 4].try_into().unwrap());
+        Some(Self {
+            source: Sha256(*source),
+            page: u64::from_le_bytes(*page),
+            dpi: f64_at(64 + 1 + 8),
+            width: u32_at(64 + 1 + 16),
+            height: u32_at(64 + 1 + 16 + 4),
+        })
+    }
+}
+
 /// Complete identity of a decoded page render. The canvas is derived from
 /// the geometry and profile, so callers cannot supply inconsistent sizes.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +141,14 @@ impl RenderIdentity {
         self.profile
     }
 
+    pub fn source(&self) -> Sha256 {
+        self.source
+    }
+
+    pub fn page(&self) -> usize {
+        self.page
+    }
+
     /// Canonical encoding v1. The cache filename stem is the lowercase
     /// hexadecimal SHA-256 of these bytes.
     ///
@@ -112,16 +167,13 @@ impl RenderIdentity {
     /// Tile translations derive from the grid and integer tile origin.
     /// Bump the version when fixed render semantics or encoding change.
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        const PREFIX: &[u8] =
-            b"planpaint/render/1\0white|flags=0|ocg=default|gray8|origin=0,0|halo=0\0";
-
         fn number(out: &mut Vec<u8>, value: f64) {
             let value = if value == 0.0 { 0.0 } else { value };
             out.extend_from_slice(&value.to_le_bytes());
         }
 
         let mut out = Vec::with_capacity(272 + self.renderer.len());
-        out.extend_from_slice(PREFIX);
+        out.extend_from_slice(RENDER_PREFIX);
         out.extend_from_slice(&(self.renderer.len() as u64).to_le_bytes());
         out.extend_from_slice(self.renderer.as_bytes());
         out.extend_from_slice(&self.source.0);
@@ -220,5 +272,37 @@ mod tests {
         assert_eq!(base.canvas.width, other.canvas.width);
         assert_eq!(base.canvas.height, other.canvas.height);
         assert_ne!(bytes, other.canonical_bytes());
+    }
+
+    #[test]
+    fn facts_round_trip_and_reject_malformed_bytes() {
+        let rect = UserRect::from_corners([0.0, 0.0, 300.0, 200.0]).unwrap();
+        let g = PageGeometry::new(rect, None, Rotation::R90, 1.0).unwrap();
+        let p = RenderProfile::new(150.0, Layout::Tiled { core: 64 }).unwrap();
+        let id = RenderIdentity::new("pdfium/x".into(), Sha256([9; 32]), 3, g, p).unwrap();
+        let bytes = id.canonical_bytes();
+        let facts = RenderFacts::parse(&bytes).unwrap();
+        assert_eq!(facts.source, Sha256([9; 32]));
+        assert_eq!(facts.page, 3);
+        assert_eq!(facts.dpi, 150.0);
+        assert_eq!(
+            (facts.width, facts.height),
+            (id.canvas().width, id.canvas().height)
+        );
+        assert_eq!((facts.width, facts.height), (417, 625), "rotated page");
+
+        assert!(
+            RenderFacts::parse(&bytes[..bytes.len() - 1]).is_none(),
+            "short"
+        );
+        let mut long = bytes.clone();
+        long.push(0);
+        assert!(RenderFacts::parse(&long).is_none(), "trailing");
+        let mut prefix = bytes.clone();
+        prefix[0] ^= 1;
+        assert!(RenderFacts::parse(&prefix).is_none(), "prefix");
+        let mut len = bytes.clone();
+        len[RENDER_PREFIX.len()] = 0xff;
+        assert!(RenderFacts::parse(&len).is_none(), "renderer length");
     }
 }

@@ -413,6 +413,28 @@ For each completed task, record:
 - **Deferred:** the single-writer lock (D-024). Two concurrent saves of the same identity can still create two revisions, though never a corrupt or overwritten one. Facade and CLI wiring belongs to 2.10.
 - **Tests:** workspace with PDFium, 140 passed. fmt, clippy, check-deps and deny are clean.
 
+### 2B review fixes (2026-12-16)
+- **Codex review** (read-only, Critical/High only): `docs/CODEX_2B_REVIEW.md`, six High findings, all fixed.
+  1. **Unbounded memory.** Every file is size-checked before it is read:
+     - record 16 MiB, regions 256 MiB;
+     - label PNG ≤ raw size + overhead;
+     - counter 32 B.
+     A canvas may have at most 200 M pixels (`MAX_ANALYSIS_PIXELS`). Large buffers are reserved fallibly.
+  2. **Quadratic cycle check.** Parent eligibility now requires the child's box inside the parent's with a strictly smaller box area. Box area therefore decreases along every chain, so cycles are impossible and validation is O(n). A 200 000-link chain validates instantly.
+  3. **Unverified identity.**
+     - The record (schema **v2**; v1 was only ever written by tests and is rejected) stores the identity **canonical bytes**.
+     - Page, source, canvas, algorithm, parameters and barrier geometry are parsed back from those bytes by the new `RenderFacts::parse` and `AnalysisFacts::parse`. Both are strict: exact length, canonical barrier order, and allocation bounded by the input.
+     - `save_analysis` takes no page argument (it comes from the identity) and rejects identities of another source PDF.
+     - Barrier provenance must describe exactly the identity's geometry.
+  4. **Dedupe accepted corrupt revisions.** A matching revision is now fully loaded and must hold the same label map and regions. Otherwise the result is an error: corrupt, or "same identity but different results".
+  5. **Border and parent flags were trusted.** `Regions::new` derives `touches_border` from the bbox and rejects a mismatch (`BadBorder`). Parents must be kept, off the border, and enclose the child's box. The vision baseline output passes the stricter rules.
+  6. **Revision reuse.** A durable `analyses/counter` is written before each publish, and the next number is max(counter, highest) + 1 with checked arithmetic. A deleted highest record no longer frees its number, and a malformed counter is an error.
+- **Tests:**
+  - domain: 16 tests;
+  - store: 12 tests, including a foreign source, page from the identity, a re-pointed identity (wider or huge canvas), an oversized record, dedupe of corrupt or conflicting revisions, number reuse after deletion, counter overflow and a malformed counter, and barrier provenance round trip and tampering.
+- **Mutation check:** ignoring the counter, skipping the source check and skipping dedupe verification are each caught by a failing test.
+- **Tests:** workspace with PDFium, 151 passed. fmt, clippy, check-deps and deny are clean.
+
 ## Rules
 
 - Do not implement future-phase features just because they seem convenient.

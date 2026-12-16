@@ -6,8 +6,8 @@
 //! referenced as `(analysis revision, region id)`; region ids are only
 //! meaningful inside their analysis.
 
-use crate::RenderIdentity;
 use crate::space::{Page, Point};
+use crate::{RenderFacts, RenderIdentity};
 use std::fmt;
 
 /// One region of a label map. Ids are 1-based and dense: region `id` is
@@ -34,8 +34,14 @@ pub enum RegionError {
     IdNotDense {
         index: usize,
     },
-    /// The parent id does not exist, is the region itself, or forms a cycle.
+    /// The parent does not exist, or is not an eligible container: both must
+    /// be kept and off the border, and the child's bounding box must lie
+    /// inside the parent's with a strictly smaller box area.
     BadParent {
+        id: u32,
+    },
+    /// `touches_border` disagrees with the bounding box.
+    BadBorder {
         id: u32,
     },
     /// The bounding box is empty, inverted or outside the canvas, or does not
@@ -58,6 +64,7 @@ impl fmt::Display for RegionError {
             }
             Self::BadParent { id } => write!(f, "region {id} has an invalid parent"),
             Self::BadBbox { id } => write!(f, "region {id} has an invalid bounding box"),
+            Self::BadBorder { id } => write!(f, "region {id} has a wrong border flag"),
             Self::BadArea { id } => write!(f, "region {id} has an invalid area"),
             Self::TooManyRegions => write!(f, "more regions than u32 ids"),
         }
@@ -99,24 +106,38 @@ impl Regions {
                     return Err(RegionError::BadArea { id: r.id });
                 }
             }
-            if let Some(p) = r.parent
-                && (p == 0 || p as usize > regions.len() || p == r.id)
-            {
-                return Err(RegionError::BadParent { id: r.id });
+            // The border flag is derived data: a region touches the border
+            // exactly when its bounding box does (Codex 2B review).
+            let edge = r.area > 0 && (x0 == 0 || y0 == 0 || x1 == width || y1 == height);
+            if r.touches_border != edge {
+                return Err(RegionError::BadBorder { id: r.id });
             }
         }
-        // Cycle check: following parents from any region must terminate
-        // within n steps.
-        let n = regions.len();
+        // Parent eligibility, as produced by containment: both regions kept and
+        // off the border, and the child's box inside the parent's box with a
+        // strictly smaller box area. Box area strictly decreases along any
+        // parent chain, so cycles are impossible and this pass is O(n).
+        let box_area = |b: [u32; 4]| u64::from(b[2] - b[0]) * u64::from(b[3] - b[1]);
         for r in &regions {
-            let mut cur = r.parent;
-            let mut steps = 0usize;
-            while let Some(p) = cur {
-                steps += 1;
-                if steps > n {
-                    return Err(RegionError::BadParent { id: r.id });
-                }
-                cur = regions[p as usize - 1].parent;
+            let Some(p) = r.parent else { continue };
+            if p == 0 || p as usize > regions.len() {
+                return Err(RegionError::BadParent { id: r.id });
+            }
+            let q = &regions[p as usize - 1];
+            let [cx0, cy0, cx1, cy1] = r.bbox;
+            let [px0, py0, px1, py1] = q.bbox;
+            let eligible = r.kept
+                && q.kept
+                && !r.touches_border
+                && !q.touches_border
+                && r.area > 0
+                && px0 <= cx0
+                && py0 <= cy0
+                && cx1 <= px1
+                && cy1 <= py1
+                && box_area(r.bbox) < box_area(q.bbox);
+            if !eligible {
+                return Err(RegionError::BadParent { id: r.id });
             }
         }
         Ok(Self {
@@ -289,17 +310,7 @@ impl AnalysisIdentity {
     /// Effective barrier geometry: direction-independent, sorted, without
     /// duplicates. Order and duplication cannot change the rasterized ink.
     pub fn barrier_geometry(&self) -> Vec<[f64; 4]> {
-        let mut keys: Vec<[f64; 4]> = self.barriers.iter().map(Barrier::key).collect();
-        let cmp = |a: &[f64; 4], b: &[f64; 4]| {
-            a.iter()
-                .zip(b)
-                .map(|(x, y)| x.total_cmp(y))
-                .find(|o| o.is_ne())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        };
-        keys.sort_by(cmp);
-        keys.dedup_by(|a, b| cmp(a, b).is_eq());
-        keys
+        barrier_geometry(&self.barriers)
     }
 
     pub fn render(&self) -> &RenderIdentity {
@@ -345,6 +356,84 @@ impl AnalysisIdentity {
             }
         }
         out
+    }
+}
+
+/// Canonical geometry of a barrier set: direction-independent, sorted by
+/// total order, without duplicates.
+pub fn barrier_geometry(barriers: &[Barrier]) -> Vec<[f64; 4]> {
+    let mut keys: Vec<[f64; 4]> = barriers.iter().map(Barrier::key).collect();
+    let cmp = |a: &[f64; 4], b: &[f64; 4]| {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| x.total_cmp(y))
+            .find(|o| o.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    };
+    keys.sort_by(cmp);
+    keys.dedup_by(|a, b| cmp(a, b).is_eq());
+    keys
+}
+
+/// Facts read back from analysis canonical bytes v2. Stored analyses keep
+/// the identity bytes and derive every identity field from them, so no
+/// separately stored copy can disagree with the hashed identity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnalysisFacts {
+    pub render: RenderFacts,
+    pub algorithm: String,
+    pub parameters: String,
+    pub barrier_geometry: Vec<[f64; 4]>,
+}
+
+impl AnalysisFacts {
+    /// Parses exactly one v2 encoding; `None` on any mismatch, non-canonical
+    /// barrier list or trailing data. Allocation is bounded by the input size.
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        fn field(rest: &[u8]) -> Option<(&[u8], &[u8])> {
+            let (len, rest) = rest.split_first_chunk::<8>()?;
+            let len = usize::try_from(u64::from_le_bytes(*len)).ok()?;
+            (rest.len() >= len).then(|| rest.split_at(len))
+        }
+        let rest = bytes.strip_prefix(b"planpaint/analysis/2\0".as_slice())?;
+        let (render, rest) = field(rest)?;
+        let (algorithm, rest) = field(rest)?;
+        let (parameters, rest) = field(rest)?;
+        let (count, rest) = rest.split_first_chunk::<8>()?;
+        let count = usize::try_from(u64::from_le_bytes(*count)).ok()?;
+        if count.checked_mul(32)? != rest.len() {
+            return None;
+        }
+        let barrier_geometry: Vec<[f64; 4]> = rest
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .map(|c| {
+                let v = |i: usize| f64::from_le_bytes(c[i * 8..i * 8 + 8].try_into().unwrap());
+                [v(0), v(1), v(2), v(3)]
+            })
+            .collect();
+        // The list must be exactly what barrier_geometry produces.
+        let barriers: Option<Vec<Barrier>> = barrier_geometry
+            .iter()
+            .map(|g| {
+                Barrier::new(
+                    Point::new(g[0], g[1]),
+                    Point::new(g[2], g[3]),
+                    BarrierSource::User,
+                )
+                .ok()
+            })
+            .collect();
+        if crate::analysis::barrier_geometry(&barriers?) != barrier_geometry {
+            return None;
+        }
+        Some(Self {
+            render: RenderFacts::parse(render)?,
+            algorithm: String::from_utf8(algorithm.to_vec()).ok()?,
+            parameters: String::from_utf8(parameters.to_vec()).ok()?,
+            barrier_geometry,
+        })
     }
 }
 
@@ -404,43 +493,75 @@ mod tests {
 
     #[test]
     fn rejects_every_invalid_record() {
-        let ok = |id| region(id, 4, [0, 0, 2, 2], None);
+        // Boxes off the canvas edge (10 × 10) unless a case says otherwise.
+        let r = |id, area, bbox, parent| region(id, area, bbox, parent);
+        let big = |id| r(id, 36, [2, 2, 8, 8], None);
+        let mut not_kept = big(1);
+        not_kept.kept = false;
+        let mut edge_parent = r(1, 50, [0, 0, 10, 5], None);
+        edge_parent.touches_border = true;
+        let mut lying = r(1, 4, [1, 1, 3, 3], None);
+        lying.touches_border = true;
         let cases: Vec<(Vec<Region>, RegionError)> = vec![
-            (vec![ok(2)], RegionError::IdNotDense { index: 0 }),
-            (vec![ok(1), ok(1)], RegionError::IdNotDense { index: 1 }),
+            (vec![big(2)], RegionError::IdNotDense { index: 0 }),
+            (vec![big(1), big(1)], RegionError::IdNotDense { index: 1 }),
             (
-                vec![region(1, 4, [0, 0, 2, 2], Some(1))],
+                vec![r(1, 4, [1, 1, 3, 3], Some(1))],
                 RegionError::BadParent { id: 1 },
             ),
             (
-                vec![region(1, 4, [0, 0, 2, 2], Some(0))],
+                vec![r(1, 4, [1, 1, 3, 3], Some(0))],
                 RegionError::BadParent { id: 1 },
             ),
             (
-                vec![region(1, 4, [0, 0, 2, 2], Some(2))],
+                vec![r(1, 4, [1, 1, 3, 3], Some(2))],
                 RegionError::BadParent { id: 1 },
             ),
+            // Mutual parents: equal boxes, so neither is strictly smaller.
             (
                 vec![
-                    region(1, 4, [0, 0, 2, 2], Some(2)),
-                    region(2, 4, [0, 0, 2, 2], Some(1)),
+                    r(1, 4, [1, 1, 3, 3], Some(2)),
+                    r(2, 4, [1, 1, 3, 3], Some(1)),
                 ],
                 RegionError::BadParent { id: 1 },
             ),
+            // Parent not kept, parent on the border, child box outside parent.
             (
-                vec![region(1, 4, [2, 0, 2, 2], None)],
+                vec![not_kept, r(2, 4, [3, 3, 5, 5], Some(1))],
+                RegionError::BadParent { id: 2 },
+            ),
+            (
+                vec![edge_parent, r(2, 4, [3, 1, 5, 3], Some(1))],
+                RegionError::BadParent { id: 2 },
+            ),
+            (
+                vec![big(1), r(2, 4, [7, 7, 9, 9], Some(1))],
+                RegionError::BadParent { id: 2 },
+            ),
+            // Border flag must match the box, in both directions.
+            (vec![lying], RegionError::BadBorder { id: 1 }),
+            (
+                vec![r(1, 4, [0, 1, 2, 3], None)],
+                RegionError::BadBorder { id: 1 },
+            ),
+            (
+                vec![r(1, 4, [8, 8, 10, 10], None)],
+                RegionError::BadBorder { id: 1 },
+            ),
+            (
+                vec![r(1, 4, [2, 1, 2, 3], None)],
                 RegionError::BadBbox { id: 1 },
             ),
             (
-                vec![region(1, 4, [0, 0, 11, 2], None)],
+                vec![r(1, 4, [1, 1, 11, 3], None)],
                 RegionError::BadBbox { id: 1 },
             ),
             (
-                vec![region(1, 0, [0, 0, 1, 1], None)],
+                vec![r(1, 0, [1, 1, 2, 2], None)],
                 RegionError::BadBbox { id: 1 },
             ),
             (
-                vec![region(1, 5, [0, 0, 2, 2], None)],
+                vec![r(1, 5, [1, 1, 3, 3], None)],
                 RegionError::BadArea { id: 1 },
             ),
         ];
@@ -451,6 +572,24 @@ mod tests {
                 "{regions:?}"
             );
         }
+    }
+
+    /// A long valid parent chain validates in linear time (Codex 2B review:
+    /// the old ancestry walk was quadratic).
+    #[test]
+    fn long_parent_chain_is_linear() {
+        let n = 200_000u32;
+        let size = 2 * n + 2;
+        let regions: Vec<Region> = (1..=n)
+            .map(|id| {
+                let m = id; // nested boxes shrink by one pixel per side
+                region(id, 1, [m, m, size - m, size - m], (id > 1).then(|| id - 1))
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let r = Regions::new(size, size, regions).unwrap();
+        assert!(start.elapsed().as_secs() < 5);
+        assert_eq!(r.root(n), 1);
     }
 
     #[test]
@@ -538,5 +677,47 @@ mod tests {
         let kept = AnalysisIdentity::new(render(), "s".into(), "p".into(), vec![a, a]);
         assert_eq!(kept.barriers().len(), 2);
         assert_eq!(kept.barrier_geometry().len(), 1);
+    }
+
+    #[test]
+    fn analysis_facts_round_trip_and_reject_tampering() {
+        use BarrierSource::User;
+        let barriers = vec![
+            bar(30.0, 40.0, 10.0, 20.0, User),
+            bar(5.0, 5.0, 5.0, 50.0, User),
+        ];
+        let id = AnalysisIdentity::new(render(), "seg/1".into(), "thr32".into(), barriers);
+        let bytes = id.canonical_bytes();
+        let facts = AnalysisFacts::parse(&bytes).unwrap();
+        assert_eq!(facts.algorithm, "seg/1");
+        assert_eq!(facts.parameters, "thr32");
+        assert_eq!(facts.barrier_geometry, id.barrier_geometry());
+        assert_eq!(facts.render.page, 0);
+        assert_eq!((facts.render.width, facts.render.height), (300, 200));
+
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(AnalysisFacts::parse(&trailing).is_none());
+        assert!(AnalysisFacts::parse(&bytes[..bytes.len() - 8]).is_none());
+        // Swap the two barriers: valid floats, but not canonical order.
+        let n = bytes.len();
+        let mut swapped = bytes.clone();
+        let (a, b) = (bytes[n - 64..n - 32].to_vec(), bytes[n - 32..].to_vec());
+        swapped[n - 64..n - 32].copy_from_slice(&b);
+        swapped[n - 32..].copy_from_slice(&a);
+        assert!(
+            AnalysisFacts::parse(&swapped).is_none(),
+            "non-canonical order"
+        );
+        // A huge barrier count cannot allocate: it must match the input size.
+        let mut huge =
+            AnalysisIdentity::new(render(), "s".into(), "p".into(), vec![]).canonical_bytes();
+        let m = huge.len();
+        huge[m - 8..].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(AnalysisFacts::parse(&huge).is_none());
+        // Version 1 bytes are not v2.
+        let mut v1 = bytes.clone();
+        v1[19] = b'1';
+        assert!(AnalysisFacts::parse(&v1).is_none());
     }
 }

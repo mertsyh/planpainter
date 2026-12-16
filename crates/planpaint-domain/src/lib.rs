@@ -15,10 +15,10 @@ pub mod render;
 pub mod space;
 
 pub use analysis::{
-    AnalysisIdentity, Barrier, BarrierError, BarrierSource, MAX_BARRIER_COORD, Region, RegionError,
-    RegionRef, Regions,
+    AnalysisFacts, AnalysisIdentity, Barrier, BarrierError, BarrierSource, MAX_BARRIER_COORD,
+    Region, RegionError, RegionRef, Regions, barrier_geometry,
 };
 pub use geometry::{GeometryError, PageGeometry, RasterGrid, Rotation, UserRect, Window};
 pub use project::{Project, Sha256, SourceDocument};
-pub use render::{Layout, ProfileError, RenderIdentity, RenderProfile};
+pub use render::{Layout, ProfileError, RenderFacts, RenderIdentity, RenderProfile};
 pub use space::{Affine, Page, PdfUser, Point, Raster, Tile};
