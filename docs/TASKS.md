@@ -14,7 +14,7 @@ Order follows `TECHNICAL_REVIEW.md` §12. Fixture generator first, because every
 - [x] 0.6 Export spike: compare multiply overlay, underlay, raster overlay with soft mask, full rasterization; re-render and diff, text extractability, file size, opaque white fills.
 - [x] 0.7 Vision spike (Rust-native): threshold → close → label → containment; IoU, spill, door-gap leakage on fixtures and 1–2 private local plans.
 - [x] 0.8 Define quality metrics implementation and baseline visual regression procedure.
-- [ ] 0.9 ADRs for D-017 to D-021; resolve D-010, D-012, D-013 as evidence allows. D-009 stays deferred.
+- [x] 0.9 ADRs for D-017 to D-021; resolve D-010, D-012, D-013 as evidence allows. D-009 stays deferred.
 - [ ] 0.10 Phase 0 architecture report; update ROADMAP/TASKS for Phase 1.
 
 ## Phase 1 — Foundation
@@ -130,6 +130,19 @@ For each completed task, record:
   - golden-file layout, render-profile identity, hash vs tolerance rules, and the golden update policy.
 - **Tests:** none (definition task). The metric implementation lands in Phase 1 together with the detection code.
 - **Decisions affected:** none; the boundary tolerance stays a diagnostic convention until representative labelled data exists.
+
+### 0.9 — ADRs and decisions (2026-12-16)
+- **Changed:**
+  - `docs/adr/0001`–`0005` for D-017 to D-021. Claude wrote 0001, 0002 and 0005; Codex CLI drafted 0003 and 0004 read-only in parallel, and Claude reviewed them. Index in `docs/adr/README.md`.
+  - `DECISIONS.md` updated.
+  - `LICENSE-MIT`, `LICENSE-APACHE` (official text, SHA-256 `cfc7749b…d30`), `license = "MIT OR Apache-2.0"` in the workspace and every crate, and the README license section.
+- **Maintainer decisions (2026-12-16):**
+  - D-010: dual license MIT OR Apache-2.0. ACCEPTED.
+  - D-012: Windows x64 first. ACCEPTED.
+  - D-013: stays PROPOSED until F01, path coordinates and a real floor plan are resolved.
+  - D-017 sub-decision: reject invalid pages explicitly. ACCEPTED.
+- **Still Proposed:** ADRs 0001–0005. They await maintainer review; 0002 also needs a check in other viewers. D-009 stays deferred.
+- **Tests:** none (documentation). `cargo test` unaffected.
 
 ## Rules
 

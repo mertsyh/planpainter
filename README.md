@@ -50,4 +50,8 @@ The initial implementation should not begin until the open decisions in `docs/DE
 
 ## License
 
-License selection is intentionally pending. See `docs/DECISIONS.md`. Do not add a license header or claim that the project is MIT/Apache licensed until the maintainers make and commit that decision.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option (D-010).
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+
+Third-party components keep their own licenses. In particular, PDFium binaries are not part of this repository and carry their own notices (see `spikes/pdfium-render/RESULTS.md`).

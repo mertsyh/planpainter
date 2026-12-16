@@ -48,19 +48,19 @@ Domain and application logic remain independent of CLI, MCP, GUI, PDF library, a
 Candidates: Tauri + React; egui; or another framework. Decide after a small canvas/viewport prototype. Do not let this block the headless engine. Do not resolve this in Phase 0.
 
 ### D-010 — License
-**Status:** OPEN  
-Candidates previously discussed: MIT, Apache-2.0, or dual MIT/Apache-2.0. Review contributor expectations and all dependency licenses before selecting. Do not publish as licensed until chosen. Interim dependency rule: see D-016.
+**Status:** ACCEPTED (maintainer, 2026-12-16)  
+Dual license `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`). Contributions are accepted under the same dual license. Third-party components, including PDFium binaries, keep their own licenses and notices. Dependency rule: D-016.
 
 ### D-011 — Plugin system
 **Status:** PROPOSED  
 Design extension boundaries, but do not implement dynamic plugin loading in the MVP. Evaluate WASM sandboxing later. Avoid arbitrary native plugin loading initially.
 
 ### D-012 — Platform support
-**Status:** OPEN  
-Aim for portable architecture, but declare supported build targets only after CI and native dependency tests. Windows is the initial development environment; Linux/macOS support requires validation.
+**Status:** ACCEPTED (maintainer, 2026-12-16)  
+Windows x64 is the only supported platform initially. The architecture stays portable: no Windows-only APIs outside adapters and dev tooling. Linux and macOS are added when CI and PDFium packaging for them are validated.
 
 ### D-013 — PDF implementation
-**Status:** PROPOSED — direction approved (2026-12-16, review item A-03); finalize after Phase 0 PDFium spike  
+**Status:** PROPOSED — direction approved (2026-12-16, review item A-03). The maintainer kept it Proposed on 2026-12-16 after the Phase 0 spike, pending: a fix for the binding's Windows `c_ulong` length mismatch (Codex 0.4 F01), path-coordinate verification, and a test on a representative real floor plan.  
 PDFium (via a maintained Rust binding) for page inspection, rendering, and vector/text extraction. The adapter must be tile-capable, run PDFium calls on a single dedicated worker (PDFium is not thread-safe), and record the pinned PDFium version in render metadata. The export-writing technology (for example a pure-Rust PDF writer using incremental update) is chosen by the Phase 0 export spike. Still to validate: binary distribution, packaging per platform, fidelity on representative PDFs. See TR-12.
 
 ### D-014 — Vision implementation
@@ -76,23 +76,23 @@ No GUI is required for the MVP. GUI readiness is required in the architecture.
 Until D-010 is decided, no copyleft-licensed library (GPL, LGPL, AGPL, or similar) may be linked into any PlanPaint crate. Copyleft tools may be used only as external, unlinked validation tools in tests/CI, and only if documented. Run a license check (for example `cargo-deny`) once the workspace exists. See TR-32.
 
 ### D-017 — Canonical coordinate system
-**Status:** PROPOSED — direction approved (A-04); finalize with the Phase 0 coordinate spike  
+**Status:** PROPOSED — direction approved (A-04). Detailed ADR: `docs/adr/0001-canonical-coordinate-system.md`. Sub-decision ACCEPTED (maintainer, 2026-12-16): pages with invalid geometry (Rotate not a multiple of 90, non-positive UserUnit, empty box, CropBox outside MediaBox) are rejected with an explicit per-page error, never silently corrected.  
 Canonical page space: displayed page (after `/Rotate`), CropBox-relative, origin top-left, y-down, units = PDF points × UserUnit, `f64`. Raster space is derived by an affine transform with pixel centres at +0.5. A stored matrix maps canonical page space to PDF user space for export. Coordinates are typed by space in Rust. See TR-24.
 
 ### D-018 — PDF export strategy
-**Status:** PROPOSED — direction approved (A-05); finalize with the Phase 0 export spike  
+**Status:** PROPOSED — direction approved (A-05). Detailed ADR: `docs/adr/0002-pdf-export-strategy.md` (spike 0.6 supports the default; a check in other viewers is still needed).  
 Expected default: paint added above the original page content with a Multiply blend mode, written via incremental update so original bytes are unchanged. Raster overlay with soft mask is the fallback; full rasterization is a last resort and must be reported. Raster (PNG) output uses the same multiply semantics. See TR-22.
 
 ### D-019 — Project, region, and history model
-**Status:** PROPOSED — direction approved (A-06); finalize in an ADR before Phase 1 schema work  
+**Status:** PROPOSED — direction approved (A-06). Detailed ADR: `docs/adr/0003-project-region-history-model.md`.  
 Immutable analysis revisions; region references are `(analysis_revision, region_id)`; append-only operation log (barriers, mask edits, classifications, approvals, paints) with undo/redo as a head pointer; content-addressed immutable assets; one label map per page and revision plus cropped masks and vector outlines; region containment hierarchy; barrier (virtual wall) edits; overlap-based migration between analysis revisions with `needs_review` flags; authoritative data separated from a deletable `cache/`; namespaced `extensions` fields. See TR-03, TR-04, TR-16, TR-25, TR-26, TR-28.
 
 ### D-020 — Execution model
-**Status:** PROPOSED — direction approved (A-07)  
+**Status:** PROPOSED — direction approved (A-07). Detailed ADR: `docs/adr/0004-execution-model.md`.  
 Domain and application are synchronous and CPU-bound, with explicit cancellation tokens and an `EventSink` for progress and change events. A job runner owns worker threads. Async runtimes (for example tokio for MCP) stay in adapters. See TR-19, TR-09.
 
 ### D-021 — Crate structure
-**Status:** PROPOSED — direction approved (A-08); finalize when the Phase 1 workspace is created  
+**Status:** PROPOSED — direction approved (A-08). Detailed ADR: `docs/adr/0005-crate-structure.md`; finalize when the Phase 1 workspace is created.  
 `planpaint-` prefixed crates; no crate named `core`; one `planpaint` facade crate for apps and the future GUI; a small shared raster crate; adapters named by technology; `automation`, `plugin-api`, and a separate `materials` crate deferred until they have content; an allowed-dependency table enforced in CI. See TR-11, TR-07.
 
 ### D-022 — Vector/text-assisted analysis

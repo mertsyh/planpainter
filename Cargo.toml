@@ -8,7 +8,8 @@ default-members = ["crates/planpaint-testkit"]
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.85"
-# License is pending (D-010). Nothing is published until it is decided.
+license = "MIT OR Apache-2.0"
+# Not published to crates.io yet.
 publish = false
 
 [workspace.dependencies]

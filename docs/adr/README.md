@@ -4,4 +4,8 @@ Detailed Architecture Decision Records live in this directory as `NNNN-short-tit
 
 | ADR | Title | Decision | Status |
 |---|---|---|---|
-| — | No detailed ADRs written yet. Planned in Phase 0: coordinate system (D-017), PDF export strategy (D-018), project/region/history model (D-019), execution model (D-020), crate structure (D-021). | | |
+| [0001](0001-canonical-coordinate-system.md) | Canonical coordinate system | D-017 | Proposed. Invalid-page rejection accepted 2026-12-16. |
+| [0002](0002-pdf-export-strategy.md) | PDF export strategy | D-018 | Proposed |
+| [0003](0003-project-region-history-model.md) | Project, region, and history model | D-019 | Proposed (drafted by Codex) |
+| [0004](0004-execution-model.md) | Execution model | D-020 | Proposed (drafted by Codex) |
+| [0005](0005-crate-structure.md) | Crate structure | D-021 | Proposed |

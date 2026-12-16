@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 # lopdf -> weezl needs 1.88; the spike is not part of the MSRV-checked workspace.
 rust-version = "1.88"
+license.workspace = true
 publish.workspace = true
 
 # Spike-only lint set: one Windows API call for peak-memory measurement needs `unsafe`.
