@@ -525,6 +525,10 @@ checksum = "ad78bf43dcf80e8f950c92b84f938a0fc7590b7f6866fbcbeca781609c115590"
 [[package]]
 name = "planpaint-application"
 version = "0.0.0"
+dependencies = [
+ "planpaint-domain",
+ "planpaint-raster",
+]
 
 [[package]]
 name = "planpaint-cli"
@@ -543,6 +547,7 @@ version = "0.0.0"
 dependencies = [
  "lopdf",
  "pdfium-render",
+ "planpaint-application",
  "planpaint-domain",
  "planpaint-raster",
  "planpaint-testkit",
@@ -559,6 +564,7 @@ dependencies = [
 name = "planpaint-store-fs"
 version = "0.0.0"
 dependencies = [
+ "planpaint-application",
  "planpaint-domain",
  "planpaint-raster",
  "png",

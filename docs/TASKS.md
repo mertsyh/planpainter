@@ -25,7 +25,7 @@ Order follows ROADMAP Phase 1 and `docs/PHASE0_REPORT.md` §4.
 - [x] 1.2 Typed geometry and `PageGeometry` in domain (from `spikes/coordinates`), with its tests.
 - [x] 1.3 PDFium adapter: worker thread, bitmap safety (Codex F06), F01 resolution, lopdf metadata reader with cross-check, invalid-page errors.
 - [x] 1.4 Versioned project schema and project creation/opening (ADR 0003 skeleton).
-- [ ] 1.5 Page rendering with render profile and cache; tiled path under a memory budget.
+- [x] 1.5 Page rendering with render profile and cache; tiled path under a memory budget.
 - [x] 1.6 PNG export.
 - [ ] 1.7 CLI: create, import, inspect, render, export.
 - [ ] 1.8 Testkit metrics module and first golden baselines (`docs/QUALITY_METRICS.md`).
@@ -237,6 +237,26 @@ For each completed task, record:
   - `encode_png` writes `Gray8` or `Rgb8` as 8-bit grey or RGB. Pixels are written unchanged, with no gamma or ICC chunk (sRGB-encoded values, TR-09), and the DPI goes into `pHYs`.
   - `export_png` writes `exports/<stem>.png` atomically. The stem is restricted to `[A-Za-z0-9._-]`, may not start with a dot and is at most 100 characters, so exports cannot leave `exports/`.
 - **Tests:** grey and RGB decode back to identical pixels, with 150 dpi recorded as 5906 px/m. Re-export leaves no temp file. Bad names, bad dpi and non-project directories are rejected, and a unit test covers the name rules. clippy, check-deps and deny are clean.
+
+### 1.5 — Render profile, cache, tiled rendering (2026-12-16)
+- **Changed:** drafted by Codex CLI (read-only) in parallel with 1.6; merged, built and tested by Claude.
+  - **`planpaint-domain::render`:**
+    - `RenderProfile` holds the dpi and a `Whole` or `Tiled { core }` layout.
+    - `RenderIdentity::canonical_bytes` is a documented, versioned byte string. It covers the renderer id, source SHA-256, page, geometry, grid, layout and the fixed settings (white background, flags 0, default OCG, gray8, origin 0, halo 0). The ADR 0003 render identity is therefore explicit.
+  - **`planpaint-application::render`:**
+    - Ports `PageRenderer` and `RenderCache`, and the use case `render_page`.
+    - A cache hit returns at once.
+    - `Whole` fails with `BudgetExceeded` when the window would exceed the memory budget, so the layout and cache identity are never silently changed.
+    - `Tiled` renders core-sized windows, clipped at the page edges, and stitches them.
+    - Cancellation is checked between tiles (ADR 0004).
+  - **Adapters:**
+    - `planpaint-pdf-pdfium::PdfiumRenderer` implements `PageRenderer`.
+    - `planpaint-store-fs::FsRenderCache` stores `cache/renders/<sha256>.gray8` (`PPG8` header) with exclusive atomic writes; a corrupt or short file counts as a miss and is removed.
+- **Tests:**
+  - application: 5 tests with a fake renderer — odd-size tiling, cache hit, budget, cancellation, identity.
+  - store-fs cache: 3 tests — round trip, corrupt file, dimension mismatch.
+  - PDFium: tiled equals whole on an axis-aligned fixture at 72 dpi. This control does not claim general equivalence (0.4 R4).
+  - All workspace tests pass with the DLL; clippy, check-deps and deny are clean.
 
 ## Rules
 

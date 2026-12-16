@@ -5,21 +5,22 @@
 //!
 //! ```text
 //! <project>/
-//!   project.json      manifest; written last and atomically, so its presence
-//!                     marks a complete project
+//!   project.json          manifest, written last and atomically
 //!   source/original.pdf   managed, immutable copy of the imported PDF
-//!   history.jsonl     append-only operation log (empty until history lands)
-//!   assets/           content-addressed analysis assets (later tasks)
-//!   cache/            deletable derived data (renders, previews)
-//!   exports/          generated deliverables
+//!   history.jsonl         append-only operation log (empty until history lands)
+//!   assets/               content-addressed analysis assets (later tasks)
+//!   cache/renders/        deletable Gray8 page renders
+//!   exports/              generated deliverables
 //! ```
 //!
-//! Not yet implemented here (recorded in docs/TASKS.md): the single-writer lock
-//! and `expected_revision` checks (D-024), the history log, and analysis assets.
+//! Pending: single-writer lock and expected_revision checks (D-024),
+//! history and analysis assets.
 
+mod cache;
 mod export;
 mod manifest;
 
+pub use cache::{FsRenderCache, cache_key};
 pub use export::{ExportImage, encode_png, export_png};
 
 use manifest::{Manifest, SCHEMA_VERSION, SOURCE_PATH};
@@ -29,6 +30,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MANIFEST: &str = "project.json";
 pub const HISTORY: &str = "history.jsonl";
@@ -51,6 +53,7 @@ pub enum Error {
         actual: String,
     },
     InvalidExport(String),
+    InvalidCacheImage,
 }
 
 impl fmt::Display for Error {
@@ -68,6 +71,9 @@ impl fmt::Display for Error {
                 write!(f, "source PDF changed: expected {expected}, found {actual}")
             }
             Self::InvalidExport(m) => write!(f, "invalid export: {m}"),
+            Self::InvalidCacheImage => {
+                write!(f, "cached image dimensions disagree with render identity")
+            }
         }
     }
 }
@@ -87,15 +93,39 @@ fn digest(bytes: &[u8]) -> Sha256 {
     Sha256(Sha256Hasher::digest(bytes).into())
 }
 
-/// Writes `bytes` to `path` via a temporary sibling and a rename, so readers see
-/// either the old or the new file, never a partial one.
+/// Write multiple slices without concatenating them into another buffer.
+/// Exclusive temporary files prevent concurrent writers sharing a sibling.
+fn write_parts_atomic(path: &Path, parts: &[&[u8]]) -> Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    let (tmp, mut file) = loop {
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), sequence));
+        match fs::File::create_new(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io(&tmp)(e)),
+        }
+    };
+
+    let result = (|| {
+        for part in parts {
+            file.write_all(part).map_err(io(&tmp))?;
+        }
+        file.sync_all().map_err(io(&tmp))?;
+        drop(file);
+        fs::rename(&tmp, path).map_err(io(path))
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Publish bytes through a temporary sibling and atomic rename.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    let mut f = fs::File::create(&tmp).map_err(io(&tmp))?;
-    f.write_all(bytes).map_err(io(&tmp))?;
-    f.sync_all().map_err(io(&tmp))?;
-    drop(f);
-    fs::rename(&tmp, path).map_err(io(path))
+    write_parts_atomic(path, &[bytes])
 }
 
 /// Creates a new project in `dir` (missing or empty) from the PDF bytes.

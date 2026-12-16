@@ -10,8 +10,10 @@
 
 pub mod geometry;
 pub mod project;
+pub mod render;
 pub mod space;
 
 pub use geometry::{GeometryError, PageGeometry, RasterGrid, Rotation, UserRect, Window};
 pub use project::{Project, Sha256, SourceDocument};
+pub use render::{Layout, ProfileError, RenderIdentity, RenderProfile};
 pub use space::{Affine, Page, PdfUser, Point, Raster, Tile};

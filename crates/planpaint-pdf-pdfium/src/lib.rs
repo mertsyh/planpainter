@@ -2,10 +2,12 @@
 //! Keep one Worker alive until application shutdown.
 
 mod metadata;
+mod renderer;
 mod worker;
 
 pub use metadata::read_geometries;
 pub use planpaint_raster::Gray8;
+pub use renderer::PdfiumRenderer;
 pub use worker::Worker;
 
 use planpaint_domain::{GeometryError, PageGeometry, UserRect};
