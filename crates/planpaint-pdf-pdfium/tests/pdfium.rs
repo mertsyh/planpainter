@@ -92,18 +92,17 @@ fn native_worker_lifecycle_geometry_and_rendering() {
         assert!(inspection.media_box.is_some());
         assert!(inspection.crop_box.is_some());
 
-        let image = worker.render_window(id, 0, 72.0, win).unwrap();
+        let image: planpaint_raster::Gray8 = worker.render_window(id, 0, 72.0, win).unwrap();
 
-        assert_eq!((image.width, image.height), (41, 27));
-        assert_eq!(image.data.len(), 41 * 27);
-
-        let at = |x: usize, y: usize| image.data[y * 41 + x];
+        assert_eq!((image.width(), image.height()), (41, 27));
+        assert_eq!(image.data().len(), 41 * 27);
+        assert_eq!(image.row(0).unwrap().len(), 41);
 
         // Global (95,97) is paper, (120,105) is a wall,
         // and (120,117) is inside a room.
-        assert_eq!(at(5, 2), 255, "{}", fixture.name);
-        assert_eq!(at(30, 10), 0, "{}", fixture.name);
-        assert_eq!(at(30, 22), 255, "{}", fixture.name);
+        assert_eq!(image.get(5, 2), Some(255), "{}", fixture.name);
+        assert_eq!(image.get(30, 10), Some(0), "{}", fixture.name);
+        assert_eq!(image.get(30, 22), Some(255), "{}", fixture.name);
 
         assert_eq!(worker.render_window(id, 0, 72.0, win).unwrap(), image);
 
@@ -116,8 +115,8 @@ fn native_worker_lifecycle_geometry_and_rendering() {
 
         let image_144 = worker.render_window(id, 0, 144.0, doubled).unwrap();
 
-        assert_eq!(image_144.data[20 * 82 + 60], 0);
-        assert_eq!(image_144.data[44 * 82 + 60], 255);
+        assert_eq!(image_144.get(60, 20), Some(0));
+        assert_eq!(image_144.get(60, 44), Some(255));
 
         assert_eq!(worker.inspect(id, 1), Err(Error::PageOutOfRange(1)));
 
@@ -185,8 +184,8 @@ fn native_worker_lifecycle_geometry_and_rendering() {
                 let (id, page) = if n % 2 == 0 { (mixed, 5) } else { (other, 0) };
 
                 let image = shared.render_window(id, page, 72.0, win).unwrap();
-                assert_eq!(image.data[10 * 41 + 30], 0);
-                assert_eq!(image.data.len(), 41 * 27);
+                assert_eq!(image.get(30, 10), Some(0));
+                assert_eq!(image.data().len(), 41 * 27);
             });
         }
     });
@@ -197,4 +196,14 @@ fn native_worker_lifecycle_geometry_and_rendering() {
     // Leave `other` open to exercise shutdown cleanup.
     worker.shutdown().unwrap();
     assert!(matches!(Worker::start(), Err(Error::AlreadyStarted)));
+}
+
+#[test]
+fn gray8_is_the_shared_raster_type() {
+    let image: planpaint_pdf_pdfium::Gray8 =
+        planpaint_raster::Gray8::new(2, 1, vec![0, 255]).unwrap();
+
+    assert_eq!(image.get(0, 0), Some(0));
+    assert_eq!(image.get(1, 0), Some(255));
+    assert_eq!(image.data(), &[0, 255]);
 }

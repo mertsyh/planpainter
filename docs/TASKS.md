@@ -223,6 +223,15 @@ For each completed task, record:
   - domain: hex round trip.
   - clippy, check-deps and deny are clean.
 
+### 1.4b — Raster buffers (2026-12-16)
+- **Changed:**
+  - `planpaint-raster`: `Gray8`, `Rgb8`, `Mask` (0/1) and `LabelMap` (u32).
+    - Private fields with checked constructors; empty rasters and pixel counts above `u32::MAX` are rejected.
+    - Bounds-checked `get`/`set`/`row`, plus `copy_window_from`/`paste_window` over `planpaint_domain::Window` for tile stitching. No unsafe.
+  - The PDF adapter now returns the shared `Gray8`; its local type is removed.
+- **Drafted by** Codex CLI (read-only) in parallel with 1.4; reviewed and verified by Claude.
+- **Tests:** raster 9 unit tests (bounds, overflow, stitching tiles back into the whole image); PDF adapter 11 unit tests and 2 integration tests with PDFium. clippy and check-deps are clean.
+
 ## Rules
 
 - Do not implement future-phase features just because they seem convenient.

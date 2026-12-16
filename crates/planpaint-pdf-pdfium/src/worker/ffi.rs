@@ -335,11 +335,7 @@ impl Page<'_> {
             ((sum + 1) / 3) as u8
         }));
 
-        Ok(Gray8 {
-            width: layout.width as u32,
-            height: layout.height as u32,
-            data,
-        })
+        Gray8::new(layout.width as u32, layout.height as u32, data).map_err(|_| Error::BitmapLayout)
     }
 }
 

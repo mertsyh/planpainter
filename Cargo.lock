@@ -544,12 +544,16 @@ dependencies = [
  "lopdf",
  "pdfium-render",
  "planpaint-domain",
+ "planpaint-raster",
  "planpaint-testkit",
 ]
 
 [[package]]
 name = "planpaint-raster"
 version = "0.0.0"
+dependencies = [
+ "planpaint-domain",
+]
 
 [[package]]
 name = "planpaint-store-fs"

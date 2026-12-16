@@ -5,6 +5,7 @@ mod metadata;
 mod worker;
 
 pub use metadata::read_geometries;
+pub use planpaint_raster::Gray8;
 pub use worker::Worker;
 
 use planpaint_domain::{GeometryError, PageGeometry, UserRect};
@@ -82,13 +83,4 @@ pub struct Inspection {
     pub media_box: Option<UserRect>,
     pub crop_box: Option<UserRect>,
     pub bounding_box: UserRect,
-}
-
-/// Owned, tightly packed, top-down grayscale intensity.
-/// Zero is black and 255 is white. Move to planpaint-raster when available.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Gray8 {
-    pub width: u32,
-    pub height: u32,
-    pub data: Vec<u8>,
 }

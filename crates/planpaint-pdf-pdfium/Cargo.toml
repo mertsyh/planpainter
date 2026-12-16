@@ -14,6 +14,7 @@ all = { level = "warn", priority = -1 }
 
 [dependencies]
 planpaint-domain = { path = "../planpaint-domain" }
+planpaint-raster = { path = "../planpaint-raster" }
 lopdf = { version = "0.48", default-features = false }
 pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe"] }
 
