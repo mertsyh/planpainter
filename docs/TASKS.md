@@ -26,7 +26,7 @@ Order follows ROADMAP Phase 1 and `docs/PHASE0_REPORT.md` §4.
 - [x] 1.3 PDFium adapter: worker thread, bitmap safety (Codex F06), F01 resolution, lopdf metadata reader with cross-check, invalid-page errors.
 - [x] 1.4 Versioned project schema and project creation/opening (ADR 0003 skeleton).
 - [ ] 1.5 Page rendering with render profile and cache; tiled path under a memory budget.
-- [ ] 1.6 PNG export.
+- [x] 1.6 PNG export.
 - [ ] 1.7 CLI: create, import, inspect, render, export.
 - [ ] 1.8 Testkit metrics module and first golden baselines (`docs/QUALITY_METRICS.md`).
 - [ ] 1.9 Integration and determinism tests.
@@ -231,6 +231,12 @@ For each completed task, record:
   - The PDF adapter now returns the shared `Gray8`; its local type is removed.
 - **Drafted by** Codex CLI (read-only) in parallel with 1.4; reviewed and verified by Claude.
 - **Tests:** raster 9 unit tests (bounds, overflow, stitching tiles back into the whole image); PDF adapter 11 unit tests and 2 integration tests with PDFium. clippy and check-deps are clean.
+
+### 1.6 — PNG export (2026-12-16)
+- **Changed:** `planpaint-store-fs::export`.
+  - `encode_png` writes `Gray8` or `Rgb8` as 8-bit grey or RGB. Pixels are written unchanged, with no gamma or ICC chunk (sRGB-encoded values, TR-09), and the DPI goes into `pHYs`.
+  - `export_png` writes `exports/<stem>.png` atomically. The stem is restricted to `[A-Za-z0-9._-]`, may not start with a dot and is at most 100 characters, so exports cannot leave `exports/`.
+- **Tests:** grey and RGB decode back to identical pixels, with 150 dpi recorded as 5906 px/m. Re-export leaves no temp file. Bad names, bad dpi and non-project directories are rejected, and a unit test covers the name rules. clippy, check-deps and deny are clean.
 
 ## Rules
 

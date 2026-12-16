@@ -560,6 +560,8 @@ name = "planpaint-store-fs"
 version = "0.0.0"
 dependencies = [
  "planpaint-domain",
+ "planpaint-raster",
+ "png",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -17,7 +17,10 @@
 //! Not yet implemented here (recorded in docs/TASKS.md): the single-writer lock
 //! and `expected_revision` checks (D-024), the history log, and analysis assets.
 
+mod export;
 mod manifest;
+
+pub use export::{ExportImage, encode_png, export_png};
 
 use manifest::{Manifest, SCHEMA_VERSION, SOURCE_PATH};
 use planpaint_domain::{Project, Sha256, SourceDocument};
@@ -47,6 +50,7 @@ pub enum Error {
         expected: String,
         actual: String,
     },
+    InvalidExport(String),
 }
 
 impl fmt::Display for Error {
@@ -63,6 +67,7 @@ impl fmt::Display for Error {
             Self::SourceMismatch { expected, actual } => {
                 write!(f, "source PDF changed: expected {expected}, found {actual}")
             }
+            Self::InvalidExport(m) => write!(f, "invalid export: {m}"),
         }
     }
 }
@@ -71,7 +76,7 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-fn io(path: &Path) -> impl FnOnce(io::Error) -> Error + '_ {
+pub(crate) fn io(path: &Path) -> impl FnOnce(io::Error) -> Error + '_ {
     move |source| Error::Io {
         path: path.to_path_buf(),
         source,
@@ -84,7 +89,7 @@ fn digest(bytes: &[u8]) -> Sha256 {
 
 /// Writes `bytes` to `path` via a temporary sibling and a rename, so readers see
 /// either the old or the new file, never a partial one.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
     let mut f = fs::File::create(&tmp).map_err(io(&tmp))?;
     f.write_all(bytes).map_err(io(&tmp))?;
