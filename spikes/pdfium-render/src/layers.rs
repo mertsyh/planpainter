@@ -142,9 +142,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .collect();
     drop(page);
     drop(full);
-    if insp.rotation_quarters != 0 || (insp.user_unit - 1.0).abs() > 1e-12 {
-        return Err("anchor mapping here assumes no /Rotate and UserUnit 1".into());
-    }
     println!(
         "{:<18} {:>6} {:>4} {:>4} {:>2} {:>8} {:>6} {:>10} {:>10} {:>12}",
         "variant",
@@ -171,16 +168,31 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let (pdf, n_on) = with_visible(&bytes, &keep)?;
         let doc = lib.open(pdf.clone())?;
         let page = doc.page(0)?;
-        for dpi in [100u32, 200, 300] {
+        for dpi in [100u32, 150, 200, 300] {
             let g = render::render_gray(&page, &insp, dpi, Mode::Matrix)?;
             let min_area = (100.0 * (f64::from(dpi) / 72.0).powi(2)) as u32;
-            // How much of the drawn ink is light (coverage 32..127, i.e. grey or
-            // coloured CAD lines that a 50 % threshold misses)?
-            let light = g.data.iter().filter(|&&c| (32..128).contains(&c)).count();
-            let dark = g.data.iter().filter(|&&c| c >= 128).count();
+            // Coverage histogram of non-white pixels (coverage = 255 − mean RGB).
+            // Buckets: 1–31, 32–127, 128–254, 255. Denominator: all pixels with
+            // coverage ≥ 1. Render flags are printed so aliased runs are labelled.
+            let mut b = [0usize; 4];
+            for &c in &g.data {
+                match c {
+                    0 => {}
+                    1..=31 => b[0] += 1,
+                    32..=127 => b[1] += 1,
+                    128..=254 => b[2] += 1,
+                    255 => b[3] += 1,
+                }
+            }
+            let n = b.iter().sum::<usize>().max(1) as f64;
             println!(
-                "# {name} {dpi} dpi: light ink {light} px, dark ink {dark} px ({:.0}% light)",
-                100.0 * light as f64 / (light + dark).max(1) as f64
+                "# {name} {dpi} dpi flags={}: coverage 1-31 {:.0}%, 32-127 {:.0}%, 128-254 {:.0}%, 255 {:.0}% of {} non-white px",
+                std::env::var("PLANPAINT_RENDER_FLAGS").unwrap_or_else(|_| "0".into()),
+                100.0 * b[0] as f64 / n,
+                100.0 * b[1] as f64 / n,
+                100.0 * b[2] as f64 / n,
+                100.0 * b[3] as f64 / n,
+                n
             );
             for (thr, r) in [(128u8, 0u32), (32, 0), (32, 2)] {
                 let seg = segment(
@@ -195,19 +207,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 );
                 let rooms = seg.rooms();
                 let kept = seg.regions.iter().filter(|x| x.kept).count();
-                let largest = rooms
-                    .iter()
-                    .map(|&id| seg.region(id).area)
-                    .max()
-                    .unwrap_or(0);
+                // Room area includes its kept descendants (contained regions).
+                let mut room_area = std::collections::BTreeMap::<u32, u64>::new();
+                for reg in seg.regions.iter().filter(|x| x.kept) {
+                    let root = seg.root(reg.id);
+                    if rooms.contains(&root) {
+                        *room_area.entry(root).or_default() += reg.area;
+                    }
+                }
+                let largest = room_area.values().copied().max().unwrap_or(0);
                 let largest_pct = 100.0 * largest as f64 / (g.width * g.height) as f64;
-                // Anchor → room. Page space = PDF user space flipped (this file: no
-                // rotation, crop at origin, UserUnit 1 — asserted below).
+                // Anchor → canonical page space (ADR 0001) → raster pixel.
                 let s = f64::from(dpi) / 72.0;
                 let mut hit = std::collections::BTreeSet::new();
                 let mut inside = 0;
                 for &(x, y) in &anchors {
-                    let (px, py) = (x * s, (insp.pdfium_height - y) * s);
+                    let (cx, cy) = insp.user_to_canonical(x, y);
+                    let (px, py) = (cx * s, cy * s);
                     if px < 0.0 || py < 0.0 || px >= g.width as f64 || py >= g.height as f64 {
                         continue;
                     }

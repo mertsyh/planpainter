@@ -63,7 +63,7 @@ Codex CLI reviewed every spike, read-only. Each review found real problems, and 
   - a whole page is rendered as one bitmap only under a memory budget, otherwise in tiles;
   - export writes `[q] + original + [Q] + paint`.
 - **Open technical risks, in priority order:**
-  1. **Real drawings.** Task 1.10 (`spikes/pdfium-render/LAYERS_RESULTS.md`) showed that the main real-plan failure is light ink (grey or coloured CAD lines) leaking through walls at the 50% threshold; a low threshold fixes most of it. CAD layers are unreliable as automatic evidence. Remaining: stair, parapet and detail fragments (cell merging), and labelled truth on real plans.
+  1. **Real drawings.** Task 1.10 (`spikes/pdfium-render/LAYERS_RESULTS.md`) indicates that light CAD ink (most drawn pixels are mid-grey) leaves rooms unenclosed at the 50% threshold. A low threshold encloses them qualitatively, but its accuracy needs labelled truth. CAD layers are unreliable as automatic evidence. Remaining: stair, parapet and detail fragments (cell merging), and labelled truth on real plans.
   2. **The D-013 blockers** above.
   3. **Export only verified in PDFium.** Check Acrobat, pdf.js and Preview, and decide a signed-PDF policy (ADR 0002).
   4. **Barriers and cell merging** (TR-03, TR-04) are needed for door gaps and fragmented rooms. They belong to the region model (ADR 0003) from the start.
