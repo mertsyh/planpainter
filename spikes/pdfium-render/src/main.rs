@@ -16,6 +16,7 @@ mod export;
 mod ffi;
 mod geometry_check;
 mod inspect;
+mod layers;
 mod mem;
 mod render;
 mod vision;
@@ -39,10 +40,11 @@ fn main() -> ExitCode {
         Some("export") => export::run(),
         Some("probe") => cmd_probe(&args[1..]),
         Some("vision") => vision::run(&args[1..]),
+        Some("layers") => layers::run(&args[1..]),
         Some("bench") => bench::driver(&args[1..]),
         Some("bench-one") => bench::child(&args[1..]),
         _ => {
-            Err("usage: spike-pdfium-render <fixtures|tiles|extract|geometry|export|probe|vision|bench>".into())
+            Err("usage: spike-pdfium-render <fixtures|tiles|extract|geometry|export|probe|vision|layers|bench>".into())
         }
     };
     match result {

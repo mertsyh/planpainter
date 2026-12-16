@@ -8,7 +8,7 @@
 
 1. Maintainer review of ADRs 0001–0005 (`docs/adr/`) and of `docs/PHASE0_REPORT.md`.
 2. Phase 1 task 1.1 — production workspace skeleton (ADR 0005).
-3. A real floor-plan PDF in `testpdfs/` for the vector-evidence experiment (task 1.10).
+3. Task 1.10 done: light CAD ink is the main real-plan failure (`spikes/pdfium-render/LAYERS_RESULTS.md`).
 
 ## Latest handoff
 

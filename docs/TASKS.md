@@ -30,7 +30,7 @@ Order follows ROADMAP Phase 1 and `docs/PHASE0_REPORT.md` §4.
 - [ ] 1.7 CLI: create, import, inspect, render, export.
 - [ ] 1.8 Testkit metrics module and first golden baselines (`docs/QUALITY_METRICS.md`).
 - [ ] 1.9 Integration and determinism tests.
-- [ ] 1.10 Vector-evidence experiment on a real floor plan (blocked on a maintainer-provided PDF).
+- [x] 1.10 Vector-evidence experiment on a real floor plan (`spikes/pdfium-render/LAYERS_RESULTS.md`).
 
 ## Task reporting format
 
@@ -158,6 +158,16 @@ For each completed task, record:
 - **Changed:** `docs/PHASE0_REPORT.md`. ROADMAP Phase 1 and TASKS Phase 1 (1.1–1.10) were rewritten from the spike evidence and ADRs 0001–0005.
 - **Tests:** none (documentation).
 - **Follow-up:** the maintainer reviews ADRs 0001–0005 and provides a real floor-plan PDF; Phase 1 starts with 1.1.
+
+### 1.10 — Vector-evidence experiment on a real plan (2026-12-16)
+- **Changed:** `spikes/pdfium-render/src/layers.rs` (`layers` command: list OCGs; render chosen layer sets, segment, proxy metrics); `PLANPAINT_RENDER_FLAGS` for spike renders; `LAYERS_RESULTS.md`.
+- **Input:** a real AutoCAD plan, plotted from the maintainer's open drawing via the AutoCAD MCP into `testpdfs/` (git-ignored).
+- **Findings:**
+  1. On real CAD plots 71–85% of the ink is light grey or coloured, so the 0.7 threshold of 50% leaks through walls everywhere. A low threshold (32/255) recovers the rooms at 100–300 dpi.
+  2. Hiding CAD layers changes little, and hiding the wrong one removes a real boundary (the terrace parapet). Blocks inherit their insert layer, so the furniture sits on the wall layer.
+  3. Closing again hurt.
+- **Consequence:** ink means "not background"; layers are user/agent-assigned hints with provenance; testkit needs grey and coloured hairline fixtures.
+- **Tests:** `cargo clippy -D warnings` OK. No ground truth for this plan; the metrics are proxies, and the preview observations are qualitative.
 
 ## Rules
 

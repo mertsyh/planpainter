@@ -115,7 +115,7 @@ pub fn render_window(
                 -(win.x0 as f32),
                 -(win.y0 as f32),
             ];
-            page.render_matrix(win.width, win.height, m, 0, sink)
+            page.render_matrix(win.width, win.height, m, extra_flags(), sink)
         }
     }
 }
@@ -206,4 +206,16 @@ pub fn seam_share(a: &Gray, b: &Gray, core: usize, band: usize) -> (usize, usize
         }
     }
     (near, total)
+}
+
+/// Spike-only: extra PDFium render flags from `PLANPAINT_RENDER_FLAGS` (decimal or
+/// 0x-hex), e.g. 0x4000 = FPDF_RENDER_NO_SMOOTHPATH. Default 0.
+fn extra_flags() -> i32 {
+    std::env::var("PLANPAINT_RENDER_FLAGS")
+        .ok()
+        .and_then(|v| match v.strip_prefix("0x") {
+            Some(h) => i32::from_str_radix(h, 16).ok(),
+            None => v.parse().ok(),
+        })
+        .unwrap_or(0)
 }

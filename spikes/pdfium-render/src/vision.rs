@@ -19,7 +19,7 @@ fn pastel(id: u32) -> [u8; 3] {
 
 /// Original render (black on white) multiplied by a colour per detected room;
 /// contained regions take their room's colour.
-fn preview(g: &render::Gray, seg: &Segmentation) -> Result<Vec<u8>, String> {
+pub fn preview(g: &render::Gray, seg: &Segmentation) -> Result<Vec<u8>, String> {
     let rooms = seg.rooms();
     let mut rgb = vec![0u8; g.data.len() * 3];
     for (i, &c) in g.data.iter().enumerate() {
