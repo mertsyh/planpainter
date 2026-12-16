@@ -11,3 +11,11 @@ unsafe_code = "deny"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
+
+[dependencies]
+planpaint-domain = { path = "../planpaint-domain" }
+lopdf = { version = "0.48", default-features = false }
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe"] }
+
+[dev-dependencies]
+planpaint-testkit = { path = "../planpaint-testkit" }

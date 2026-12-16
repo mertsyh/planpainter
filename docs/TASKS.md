@@ -23,7 +23,7 @@ Order follows ROADMAP Phase 1 and `docs/PHASE0_REPORT.md` §4.
 
 - [x] 1.1 Production workspace skeleton (ADR 0005): `planpaint-domain`, `planpaint-raster`, `planpaint-application`, `planpaint-pdf-pdfium`, `apps/planpaint-cli`; `xtask` allowed-dependency check; CI (Windows x64), `cargo-deny` licenses and advisories.
 - [x] 1.2 Typed geometry and `PageGeometry` in domain (from `spikes/coordinates`), with its tests.
-- [ ] 1.3 PDFium adapter: worker thread, bitmap safety (Codex F06), F01 resolution, lopdf metadata reader with cross-check, invalid-page errors.
+- [x] 1.3 PDFium adapter: worker thread, bitmap safety (Codex F06), F01 resolution, lopdf metadata reader with cross-check, invalid-page errors.
 - [ ] 1.4 Versioned project schema and project creation/opening (ADR 0003 skeleton).
 - [ ] 1.5 Page rendering with render profile and cache; tiled path under a memory budget.
 - [ ] 1.6 PNG export.
@@ -188,6 +188,20 @@ For each completed task, record:
   - The PDF metadata reader and its edge-case tests move with the adapter in 1.3.
   - Dev-dependency on testkit; dev builds of domain and testkit use opt-level 2.
 - **Tests:** `cargo test -p planpaint-domain`: 5 unit, 6 integration (testkit derivation, round trips, composition, pixel centres vs ground truth, absolute tile/matrix values, tiny UserUnit) and 2 compile-fail doctests, all pass. clippy, check-deps and deny are clean.
+
+### 1.3 — PDFium adapter (2026-12-16)
+- **Changed:** `crates/planpaint-pdf-pdfium`. Drafted by Codex CLI (read-only); reviewed, built and tested by Claude.
+  - `metadata.rs`: lopdf page-geometry reader. MediaBox, CropBox and Rotate are inherited; UserUnit is not. Cycles and missing MediaBox are errors. Invalid pages get explicit per-page errors, as accepted for D-017.
+  - `worker.rs`: one dedicated thread owns PDFium for the process lifetime (ADR 0004).
+    - Requests go through a bounded queue, and every PDFium call runs on that thread. Native handles never leave it.
+    - Initialization happens once per process.
+    - `open` cross-checks lopdf and PDFium (page count, size, rotation, boxes) and fails on disagreement.
+  - `worker/ffi.rs` is the only unsafe module:
+    - **F01:** documents load through `FPDF_LoadCustomDocument` with a range-checked callback. The `FPDF_LoadMemDocument*` length signatures are not used, and inputs above `u32::MAX` are rejected on Windows.
+    - **F06:** bitmaps are Rust-owned, 4-byte-aligned memory, created with `FPDFBitmap_CreateEx`. Returned pointer, size, stride and format are validated before rendering.
+    - Rendering uses `FPDF_RenderPageBitmapWithMatrix` with `k = UserUnit · dpi / 72` over `Window`.
+  - `Gray8` (0 = black) is adapter-local until `planpaint-raster` has buffers.
+- **Tests:** 10 unit tests (reader, cross-check, matrix, callback bounds, bitmap layout). One native test runs with `PLANPAINT_PDFIUM_DLL` and covers all 11 fixtures: geometry, pixel probes at fixed canonical positions at 72 and 144 dpi, determinism, error paths and lifecycle. It prints SKIP and passes when the DLL is unset, as in CI. clippy, check-deps and deny are clean.
 
 ## Rules
 
