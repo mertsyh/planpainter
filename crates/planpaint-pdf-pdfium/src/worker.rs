@@ -160,6 +160,12 @@ struct OpenDocument<'a> {
 
 impl<'a> OpenDocument<'a> {
     fn open(library: &'a ffi::Library, bytes: Vec<u8>) -> Result<Self> {
+        // Admission limit before eager lopdf parsing. This does NOT bound
+        // decompressed size (lopdf has no aggregate budget); parsing untrusted
+        // PDFs in a memory-limited subprocess is an open ADR 0004 question.
+        if bytes.len() > MAX_INPUT_BYTES {
+            return Err(Error::InputTooLarge);
+        }
         let geometries = metadata::read_geometries(&bytes)?;
         let native = library.open(bytes)?;
 
@@ -315,6 +321,13 @@ fn cross_check(page: usize, inspection: &Inspection) -> Result<()> {
     Ok(())
 }
 
+/// Largest accepted PDF input. Plotted A0 sheets are tens of MiB.
+const MAX_INPUT_BYTES: usize = 512 * 1024 * 1024;
+
+/// Largest tolerated tile misalignment from f32 matrix precision, in pixels.
+/// An A0 sheet at 600 dpi (28 087 px) stays below 0.01 px.
+const MAX_ALIGNMENT_ERROR_PX: f64 = 1.0 / 32.0;
+
 fn render_matrix(g: &PageGeometry, dpi: f64, win: Window) -> Result<[f32; 6]> {
     let grid = RasterGrid::for_page(g, dpi).map_err(Error::InvalidGrid)?;
 
@@ -336,6 +349,17 @@ fn render_matrix(g: &PageGeometry, dpi: f64, win: Window) -> Result<[f32; 6]> {
 
     // PDFium's matrix stores translations as f32. Never silently move a tile.
     if f64::from(x) != f64::from(win.x0) || f64::from(y) != f64::from(win.y0) {
+        return Err(Error::InvalidMatrix);
+    }
+
+    // PDFium also stores the scale as f32 and evaluates in f32. Bound the worst
+    // displacement over the window: scale rounding grows with the far edge, and
+    // f32 evaluation adds about 2^-22 relative error. Reject instead of
+    // silently misaligning tiles (Codex 1.3 review).
+    let k64 = g.user_unit * grid.scale();
+    let far = f64::from(x1.max(y1));
+    let worst = (f64::from(k) - k64).abs() / k64 * far + far * 2f64.powi(-22);
+    if worst > MAX_ALIGNMENT_ERROR_PX {
         return Err(Error::InvalidMatrix);
     }
 
@@ -428,5 +452,29 @@ mod tests {
         ] {
             assert_eq!(render_matrix(&g, 144.0, bad), Err(Error::InvalidWindow));
         }
+    }
+
+    #[test]
+    fn huge_grids_that_f32_cannot_align_are_rejected() {
+        let media = UserRect::from_corners([0.0, 0.0, 1.0e4, 1.0e4]).unwrap();
+        let g = PageGeometry::new(media, None, Rotation::R0, 1.0e4).unwrap();
+        let win = Window {
+            x0: 666_666_624,
+            y0: 0,
+            width: 64,
+            height: 64,
+        };
+        assert_eq!(render_matrix(&g, 600.0, win), Err(Error::InvalidMatrix));
+
+        // A0 at 600 dpi, far corner tile: accepted.
+        let a0 = UserRect::from_corners([0.0, 0.0, 2384.0, 3370.0]).unwrap();
+        let g = PageGeometry::new(a0, None, Rotation::R0, 1.0).unwrap();
+        let win = Window {
+            x0: 19_000,
+            y0: 27_000,
+            width: 800,
+            height: 1000,
+        };
+        assert!(render_matrix(&g, 600.0, win).is_ok());
     }
 }

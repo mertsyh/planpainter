@@ -53,6 +53,12 @@ fn allowed(from: &str, to: &str, kind: &str) -> bool {
         return false;
     }
 
+    // ADR 0004: exactly one PDFium owner per process. No other engine crate may
+    // bind PDFium itself (Codex 1.3 review).
+    if to == "pdfium-render" {
+        return from == "planpaint-pdf-pdfium";
+    }
+
     if to == "planpaint-testkit" {
         return kind == "dev" && from != to;
     }
@@ -133,6 +139,8 @@ mod tests {
             ("planpaint-cli", "planpaint", "normal"),
             ("planpaint-mcp", "planpaint", "normal"),
             ("spike-pdfium-render", "spike-vision", "normal"),
+            ("planpaint-pdf-pdfium", "pdfium-render", "normal"),
+            ("spike-pdfium-render", "pdfium-render", "normal"),
         ] {
             assert!(allowed(from, to, kind), "{from} -> {to} ({kind})");
         }
@@ -153,6 +161,8 @@ mod tests {
             ("planpaint", "spike-vision", "normal"),
             ("planpaint-domain", "spike-coordinates", "dev"),
             ("planpaint-pdf-pdfium", "spike-pdfium-render", "build"),
+            ("planpaint-render", "pdfium-render", "normal"),
+            ("planpaint", "pdfium-render", "normal"),
         ] {
             assert!(!allowed(from, to, kind), "{from} -> {to} ({kind})");
         }

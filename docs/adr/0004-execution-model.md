@@ -54,4 +54,6 @@ Phase 1 must test concurrent submissions, worker lifetime, cancellation around c
 
 D-013 remains proposed. Its binding-length mismatch, path-coordinate verification and representative CAD validation remain outstanding.
 
+**Open risk (Codex 1.3 review).** lopdf parses eagerly without an aggregate memory budget, so a hostile compressed PDF can exhaust memory before any check. The adapter caps input at 512 MiB. Parsing untrusted PDFs in a memory-limited subprocess must be decided before public beta.
+
 **Open questions.** Determine worker and queue limits, operation-specific memory budgets, tile sizing policy, progress coalescing frequency and whether future PDF processing requires process isolation.

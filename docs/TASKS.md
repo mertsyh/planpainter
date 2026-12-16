@@ -202,6 +202,10 @@ For each completed task, record:
     - Rendering uses `FPDF_RenderPageBitmapWithMatrix` with `k = UserUnit · dpi / 72` over `Window`.
   - `Gray8` (0 = black) is adapter-local until `planpaint-raster` has buffers.
 - **Tests:** 10 unit tests (reader, cross-check, matrix, callback bounds, bitmap layout). One native test runs with `PLANPAINT_PDFIUM_DLL` and covers all 11 fixtures: geometry, pixel probes at fixed canonical positions at 72 and 144 dpi, determinism, error paths and lifecycle. It prints SKIP and passes when the DLL is unset, as in CI. clippy, check-deps and deny are clean.
+- **Review:** Codex (`docs/CODEX_1.3_REVIEW.md`, 3 High):
+  1. **f32 matrix scale could misalign huge grids by about 21 px.** Fixed: renders are rejected when the worst displacement exceeds 1/32 px, with a regression test. A0 at 600 dpi stays below 0.01 px.
+  2. **A second PDFium owner could destroy the library.** Fixed structurally: `xtask check-deps` now forbids `pdfium-render` in every engine crate except `planpaint-pdf-pdfium`.
+  3. **Unbounded lopdf memory on hostile PDFs.** Mitigated only: a 512 MiB input limit. A decompression budget is not possible with lopdf; subprocess isolation is recorded as an open risk in ADR 0004.
 
 ## Rules
 
