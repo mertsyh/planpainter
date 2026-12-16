@@ -7,6 +7,7 @@
 //! meaningful inside their analysis.
 
 use crate::RenderIdentity;
+use crate::space::{Page, Point};
 use std::fmt;
 
 /// One region of a label map. Ids are 1-based and dense: region `id` is
@@ -171,24 +172,134 @@ impl Regions {
     }
 }
 
-/// Complete identity of an analysis: what was rendered and how it was segmented.
+/// Who placed a barrier. Provenance is recorded but does not change the
+/// segmentation, so it is not part of the analysis identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BarrierSource {
+    User,
+    Agent,
+}
+
+/// Largest absolute barrier coordinate, in points (about 3.5 km): bounds the
+/// rasterization work of one barrier.
+pub const MAX_BARRIER_COORD: f64 = 1.0e7;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarrierError {
+    /// A coordinate is not finite or exceeds [`MAX_BARRIER_COORD`].
+    InvalidCoordinate,
+}
+
+impl fmt::Display for BarrierError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCoordinate => write!(
+                f,
+                "barrier coordinates must be finite and within ±{MAX_BARRIER_COORD} pt"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BarrierError {}
+
+/// A virtual wall (task 2.5, TR-04): a straight segment in canonical page
+/// space, applied as ink before labelling. Only approved barriers exist as
+/// values of this type; automatic proposals (task 2.8) are separate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Barrier {
+    from: Point<Page>,
+    to: Point<Page>,
+    source: BarrierSource,
+}
+
+impl Barrier {
+    pub fn new(
+        from: Point<Page>,
+        to: Point<Page>,
+        source: BarrierSource,
+    ) -> Result<Self, BarrierError> {
+        let ok = |v: f64| v.is_finite() && v.abs() <= MAX_BARRIER_COORD;
+        if ![from.x, from.y, to.x, to.y].into_iter().all(ok) {
+            return Err(BarrierError::InvalidCoordinate);
+        }
+        Ok(Self { from, to, source })
+    }
+
+    pub fn from(&self) -> Point<Page> {
+        self.from
+    }
+
+    pub fn to(&self) -> Point<Page> {
+        self.to
+    }
+
+    pub fn source(&self) -> BarrierSource {
+        self.source
+    }
+
+    /// Direction-independent geometry with negative zero canonicalized:
+    /// endpoints ordered by (x, y).
+    fn key(&self) -> [f64; 4] {
+        let z = |v: f64| if v == 0.0 { 0.0 } else { v };
+        let a = [z(self.from.x), z(self.from.y)];
+        let b = [z(self.to.x), z(self.to.y)];
+        let first = a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).is_le();
+        if first {
+            [a[0], a[1], b[0], b[1]]
+        } else {
+            [b[0], b[1], a[0], a[1]]
+        }
+    }
+}
+
+/// Complete identity of an analysis: what was rendered, how it was
+/// segmented, and the effective barriers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnalysisIdentity {
     render: RenderIdentity,
     algorithm: String,
     parameters: String,
+    barriers: Vec<Barrier>,
 }
 
 impl AnalysisIdentity {
     /// `algorithm` names the segmenter and its version; `parameters` is the
     /// canonical text of its profile. Both are opaque here (the vision crate
     /// owns their meaning) but must be stable for equal inputs.
-    pub fn new(render: RenderIdentity, algorithm: String, parameters: String) -> Self {
+    pub fn new(
+        render: RenderIdentity,
+        algorithm: String,
+        parameters: String,
+        barriers: Vec<Barrier>,
+    ) -> Self {
         Self {
             render,
             algorithm,
             parameters,
+            barriers,
         }
+    }
+
+    /// Barriers as given, with their provenance.
+    pub fn barriers(&self) -> &[Barrier] {
+        &self.barriers
+    }
+
+    /// Effective barrier geometry: direction-independent, sorted, without
+    /// duplicates. Order and duplication cannot change the rasterized ink.
+    pub fn barrier_geometry(&self) -> Vec<[f64; 4]> {
+        let mut keys: Vec<[f64; 4]> = self.barriers.iter().map(Barrier::key).collect();
+        let cmp = |a: &[f64; 4], b: &[f64; 4]| {
+            a.iter()
+                .zip(b)
+                .map(|(x, y)| x.total_cmp(y))
+                .find(|o| o.is_ne())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        };
+        keys.sort_by(cmp);
+        keys.dedup_by(|a, b| cmp(a, b).is_eq());
+        keys
     }
 
     pub fn render(&self) -> &RenderIdentity {
@@ -203,15 +314,16 @@ impl AnalysisIdentity {
         &self.parameters
     }
 
-    /// Canonical encoding v1, in order, without padding:
-    /// - Literal `planpaint/analysis/1\0`.
+    /// Canonical encoding v2, in order, without padding:
+    /// - Literal `planpaint/analysis/2\0`.
     /// - Render identity canonical bytes: length (u64), then the bytes.
     /// - Algorithm UTF-8: length (u64), then the bytes.
     /// - Parameters UTF-8: length (u64), then the bytes.
-    /// - Barrier count (u64), currently always 0 (barriers arrive in task 2.5
-    ///   and will bump the version when they carry data).
+    /// - Barrier count (u64), then each barrier of [`Self::barrier_geometry`]
+    ///   as four f64 (x0, y0, x1, y1). Provenance is excluded.
     ///
-    /// Integers are little endian. Every variable-length field is
+    /// v1 (task 2.3) had no barrier data. Integers are little endian, floats
+    /// IEEE 754 binary64 little endian. Every variable-length field is
     /// length-prefixed, so distinct identities cannot share an encoding.
     pub fn canonical_bytes(&self) -> Vec<u8> {
         fn field(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -221,11 +333,17 @@ impl AnalysisIdentity {
         let render = self.render.canonical_bytes();
         let mut out =
             Vec::with_capacity(64 + render.len() + self.algorithm.len() + self.parameters.len());
-        out.extend_from_slice(b"planpaint/analysis/1\0");
+        out.extend_from_slice(b"planpaint/analysis/2\0");
         field(&mut out, &render);
         field(&mut out, self.algorithm.as_bytes());
         field(&mut out, self.parameters.as_bytes());
-        out.extend_from_slice(&0u64.to_le_bytes());
+        let geometry = self.barrier_geometry();
+        out.extend_from_slice(&(geometry.len() as u64).to_le_bytes());
+        for key in geometry {
+            for v in key {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
         out
     }
 }
@@ -337,16 +455,16 @@ mod tests {
 
     #[test]
     fn identity_bytes_separate_every_field() {
-        let a = AnalysisIdentity::new(render(), "seg/1".into(), "thr32".into());
+        let a = AnalysisIdentity::new(render(), "seg/1".into(), "thr32".into(), vec![]);
         let bytes = a.canonical_bytes();
-        assert!(bytes.starts_with(b"planpaint/analysis/1\0"));
+        assert!(bytes.starts_with(b"planpaint/analysis/2\0"));
         assert_eq!(bytes, a.clone().canonical_bytes());
         // Moving a character between length-prefixed fields changes the bytes.
-        let shifted = AnalysisIdentity::new(render(), "seg/1t".into(), "hr32".into());
+        let shifted = AnalysisIdentity::new(render(), "seg/1t".into(), "hr32".into(), vec![]);
         assert_ne!(bytes, shifted.canonical_bytes());
-        let algo = AnalysisIdentity::new(render(), "seg/2".into(), "thr32".into());
+        let algo = AnalysisIdentity::new(render(), "seg/2".into(), "thr32".into(), vec![]);
         assert_ne!(bytes, algo.canonical_bytes());
-        let params = AnalysisIdentity::new(render(), "seg/1".into(), "thr33".into());
+        let params = AnalysisIdentity::new(render(), "seg/1".into(), "thr33".into(), vec![]);
         assert_ne!(bytes, params.canonical_bytes());
         let other = RenderProfile::new(150.0, Layout::Whole).unwrap();
         let g = PageGeometry::new(
@@ -359,7 +477,66 @@ mod tests {
         let r150 = RenderIdentity::new("fake".into(), Sha256([0; 32]), 0, g, other).unwrap();
         assert_ne!(
             bytes,
-            AnalysisIdentity::new(r150, "seg/1".into(), "thr32".into()).canonical_bytes()
+            AnalysisIdentity::new(r150, "seg/1".into(), "thr32".into(), vec![]).canonical_bytes()
         );
+    }
+
+    fn bar(x0: f64, y0: f64, x1: f64, y1: f64, src: BarrierSource) -> Barrier {
+        Barrier::new(Point::new(x0, y0), Point::new(x1, y1), src).unwrap()
+    }
+
+    #[test]
+    fn barriers_validate_coordinates() {
+        let p = |x, y| Point::<Page>::new(x, y);
+        for bad in [f64::NAN, f64::INFINITY, -f64::INFINITY, 1.0e7 + 1.0, -2.0e7] {
+            assert_eq!(
+                Barrier::new(p(bad, 0.0), p(1.0, 1.0), BarrierSource::User),
+                Err(BarrierError::InvalidCoordinate),
+                "{bad}"
+            );
+            assert!(Barrier::new(p(0.0, 0.0), p(1.0, bad), BarrierSource::User).is_err());
+        }
+        assert!(Barrier::new(p(-1.0e7, 1.0e7), p(0.0, 0.0), BarrierSource::Agent).is_ok());
+    }
+
+    #[test]
+    fn barrier_identity_ignores_order_direction_duplicates_and_source() {
+        use BarrierSource::{Agent, User};
+        let id = |b: Vec<Barrier>| {
+            AnalysisIdentity::new(render(), "seg/1".into(), "thr32".into(), b).canonical_bytes()
+        };
+        let a = bar(10.0, 20.0, 30.0, 40.0, User);
+        let b = bar(5.0, 5.0, 5.0, 50.0, User);
+        let base = id(vec![a, b]);
+        assert_eq!(base, id(vec![b, a]), "order");
+        assert_eq!(
+            base,
+            id(vec![bar(30.0, 40.0, 10.0, 20.0, User), b]),
+            "direction"
+        );
+        assert_eq!(base, id(vec![a, b, a]), "duplicate");
+        assert_eq!(
+            base,
+            id(vec![bar(10.0, 20.0, 30.0, 40.0, Agent), b]),
+            "source"
+        );
+        assert_eq!(
+            id(vec![bar(0.0, 1.0, 2.0, 3.0, User)]),
+            id(vec![bar(-0.0, 1.0, 2.0, 3.0, User)]),
+            "negative zero"
+        );
+        // Geometry changes do change the identity.
+        assert_ne!(base, id(vec![a]));
+        assert_ne!(base, id(vec![]));
+        assert_ne!(base, id(vec![bar(10.0, 20.0, 30.0, 40.5, User), b]));
+        // A barrier from (x0,y0) to (x1,y1) differs from one with swapped axes.
+        assert_ne!(
+            id(vec![bar(1.0, 2.0, 3.0, 4.0, User)]),
+            id(vec![bar(2.0, 1.0, 4.0, 3.0, User)])
+        );
+        // Provenance is kept for the record.
+        let kept = AnalysisIdentity::new(render(), "s".into(), "p".into(), vec![a, a]);
+        assert_eq!(kept.barriers().len(), 2);
+        assert_eq!(kept.barrier_geometry().len(), 1);
     }
 }

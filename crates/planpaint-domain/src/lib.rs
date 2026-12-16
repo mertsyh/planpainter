@@ -14,7 +14,10 @@ pub mod project;
 pub mod render;
 pub mod space;
 
-pub use analysis::{AnalysisIdentity, Region, RegionError, RegionRef, Regions};
+pub use analysis::{
+    AnalysisIdentity, Barrier, BarrierError, BarrierSource, MAX_BARRIER_COORD, Region, RegionError,
+    RegionRef, Regions,
+};
 pub use geometry::{GeometryError, PageGeometry, RasterGrid, Rotation, UserRect, Window};
 pub use project::{Project, Sha256, SourceDocument};
 pub use render::{Layout, ProfileError, RenderIdentity, RenderProfile};

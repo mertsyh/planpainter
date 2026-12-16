@@ -18,7 +18,7 @@ fn identity(params: &str) -> AnalysisIdentity {
     let geometry = PageGeometry::new(rect, None, Rotation::R0, 1.0).unwrap();
     let profile = RenderProfile::new(72.0, Layout::Whole).unwrap();
     let render = RenderIdentity::new("fake".into(), Sha256([7; 32]), 0, geometry, profile).unwrap();
-    AnalysisIdentity::new(render, "seg/1".into(), params.into())
+    AnalysisIdentity::new(render, "seg/1".into(), params.into(), vec![])
 }
 
 fn project(tag: &str) -> PathBuf {
@@ -252,7 +252,7 @@ fn label_png_of_another_size_is_rejected() {
         RenderProfile::new(72.0, Layout::Whole).unwrap(),
     )
     .unwrap();
-    let big_id = AnalysisIdentity::new(render, "seg/1".into(), "x".into());
+    let big_id = AnalysisIdentity::new(render, "seg/1".into(), "x".into(), vec![]);
     save_analysis(&other_dir, 0, &big_id, &big, &big_regions).unwrap();
     let (big_png, big_bytes) = files(&other_dir)
         .into_iter()
