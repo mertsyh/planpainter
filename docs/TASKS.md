@@ -50,7 +50,7 @@ Split into stages; each stage ends green (tests, clippy, check-deps, deny) and w
 
 **2D — Evidence and confidence**
 - [x] 2.7 Vector and text evidence port (PDFium path/text extraction) with the D-013 path-coordinate verification.
-- [ ] 2.8 Confidence features, uncertainty states, conservative gap analysis and proposed barriers.
+- [x] 2.8 Confidence features, uncertainty states, conservative gap analysis and proposed barriers.
 
 **2E — Interfaces and evaluation**
 - [ ] 2.9 Region preview and annotated overview images.
@@ -535,6 +535,49 @@ Codex reported 4 High findings for 2.7, none Critical (`docs/CODEX_2.7_REVIEW.md
 3. **Quadratic text-page build:** fixed. Text objects, including those inside forms, are counted during the walk, and more than `MAX_TEXT_OBJECTS` (10 000) is refused before PDFium builds its text page. Tested at 10 001 (refused) and 10 000 (all characters read).
 4. **Form expansion during page loading:** partly addressed. A cumulative object budget now applies (`MAX_EVIDENCE_OBJECTS`, 1 M). The expansion itself happens inside `FPDF_LoadPage`, which rendering also calls, so it remains the open ADR 0004 question: parsing untrusted PDFs in a memory- and time-limited subprocess.
 - Workspace with PDFium: 178 passed. The real-plan alignment numbers are unchanged.
+
+### 2.8 — Confidence features, uncertainty states, gap proposals (2026-12-16)
+- **Changed:** `planpaint_vision::confidence` (`CONFIDENCE_VERSION` "planpaint-vision/confidence/1"). `ConfidenceProfile` thresholds are in 1/100 pt; the default `thin800cpt-gap4800cpt` means an inscribed radius of 8 pt and an opening of up to 48 pt.
+  - **Features** (`RegionFeatures`), for each kept region off the border, measured on its filled area (the region plus everything it encloses):
+    - `area_pt2` (with descendants), `bbox_fill`, `inscribed_pt` (exact EDT), `descendants`;
+    - `words`: evidence words whose box centre lies in the innermost enclosing region;
+    - `proposals`.
+  - **States:**
+    - `Fragment` if the inscribed radius is below the thin limit;
+    - otherwise `Merged` if the region holds a verified gap proposal;
+    - otherwise `Candidate`.
+    - **No numeric confidence score** (TR-29): it needs calibration against labelled plans (2.11).
+  - **Gap proposals** (`GapProposal`), conservative and never applied automatically. `approve(source)` turns one into a `Barrier`.
+    1. Cores are the pixels farther than half the gap limit from the boundary, with at least r² pixels each.
+    2. Pixels are assigned to cores by breadth-first search.
+    3. Each touching pair gives a cut along the principal axis of its seam, extended by 2 px. The cut must be no longer than one opening (2r + 4 px).
+    4. The cut is verified only if removing its barrier pixels really separates the two cores.
+    - Border regions are analysed without filling; their proposals are marked `open`.
+- **Tests:**
+  - **Unit, vision (10):**
+    - a door is proposed, verified, and separates the rooms once approved;
+    - a chain of three rooms gets one proposal per door;
+    - negative controls: closed rooms, wide L shapes, openings wider than the limit (including two doors around a free-standing post, which is filled like furniture), and a room too small to have a core is not cut in half;
+    - several collinear necks are rejected by length;
+    - a triangle of cores yields no proposal because nothing separates;
+    - fragments and word placement; grid mismatch.
+    - Mutations disabling the separation check, the length rule or the core-size rule each fail a test.
+  - **Facade with PDFium** (`crates/planpaint/tests/confidence.rs`):
+    - `basic-two-rooms`: one region, `Merged`, holding the words LEFT and RIGHT. One proposal at x 350.2, y 209.5–250.8, in the opening (x 345–355, y 210–250). Once approved: 0 merged rooms, min IoU 0.998.
+    - `apartment` and its grey and coloured hairline variants: 58 of the 59 BATH hatch cells and all 14 hollow-wall interiors (the 2.2 known failure) are `Fragment`; every room name lies in exactly one non-fragment region; no proposals, because the door swings close the doors.
+- **Measured on the private real plans** (`evidence_real.rs`, aggregates only, no truth yet):
+
+  | Plan | Regions | Candidate | Fragment | Merged | Proposals | Words placed |
+  |---|---|---|---|---|---|---|
+  | Roof terrace | 155 | 33 | 121 | 1 | 1 | 13/24 |
+  | Section | 1 185 | 428 | 754 | 3 | 6 | 0/26 |
+
+  Whether these states and proposals are right is unknown until 2.11 provides labelled truth. On the section, the text lies outside regions or on ink. A release run of the section (render, segmentation, evidence and assessment) takes 3.4 s.
+- **Known limitations:**
+  - Rooms joined in a cycle (a hole inside the merged region) are filled into one region, so they get no proposal.
+  - Rooms too small to have a core are never separated.
+  - Cost grows with the sum of region bounding-box areas.
+- Workspace with PDFium: 184 passed. fmt, clippy, check-deps and deny are clean.
 
 ## Rules
 

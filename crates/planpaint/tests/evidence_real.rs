@@ -90,6 +90,45 @@ fn real_plan_evidence_lines_up_with_the_render() {
     let (aligned, n) = ink_rate(&ev, &image, dpi / 72.0, 0.0, 0.0);
     let (shifted, _) = ink_rate(&ev, &image, dpi / 72.0, 17.3, 23.9);
     eprintln!("ink on outlines {aligned:.4} over {n} samples; shifted {shifted:.4}");
+    // Task 2.8 aggregates: region states and gap proposals.
+    let grid = planpaint_domain::RasterGrid {
+        dpi,
+        width: image.width(),
+        height: image.height(),
+    };
+    let seg = planpaint_vision::segment(
+        &image,
+        planpaint_vision::Profile::DEFAULT.params(dpi).unwrap(),
+    )
+    .unwrap();
+    let words = ev.words();
+    let a = planpaint_vision::confidence::assess(
+        &seg.labels,
+        &seg.regions,
+        &grid,
+        &words,
+        &planpaint_vision::confidence::ConfidenceProfile::DEFAULT,
+    )
+    .unwrap();
+    use planpaint_vision::confidence::RegionState as S;
+    let count_state = |s| a.regions.iter().filter(|f| f.state == s).count();
+    let worded = a
+        .regions
+        .iter()
+        .filter(|f| !f.words.is_empty() && f.state != S::Fragment)
+        .count();
+    eprintln!(
+        "regions {}: candidate {}, fragment {}, merged {}; non-fragment regions with words {}; proposals {} ({} open), placed words {}/{}",
+        a.regions.len(),
+        count_state(S::Candidate),
+        count_state(S::Fragment),
+        count_state(S::Merged),
+        worded,
+        a.proposals.len(),
+        a.proposals.iter().filter(|p| p.open).count(),
+        a.regions.iter().map(|f| f.words.len()).sum::<usize>(),
+        words.len()
+    );
     std::fs::remove_dir_all(&work).unwrap();
     assert!(n > 1000);
     assert!(aligned > 0.98, "aligned {aligned}");

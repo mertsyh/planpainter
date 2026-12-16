@@ -17,6 +17,7 @@ use planpaint_raster::{Exterior, Gray8, LabelMap};
 use std::collections::VecDeque;
 use std::fmt;
 
+pub mod confidence;
 pub mod edit;
 
 /// Version of this algorithm; part of the analysis identity (task 2.3).
