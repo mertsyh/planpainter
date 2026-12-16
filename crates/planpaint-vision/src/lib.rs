@@ -30,10 +30,57 @@ pub struct Params {
     pub min_area: u32,
 }
 
+/// Preprocessing profile in page units, independent of the render resolution
+/// (task 2.2). Lengths are integers so the profile has one exact byte form for
+/// the analysis identity: radius in hundredths of a point, area in pt².
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Profile {
+    /// Coverage (1–255) at or above which a pixel is ink.
+    pub ink_threshold: u8,
+    /// Closing radius in 1/100 pt.
+    pub close_radius_cpt: u32,
+    /// Minimum region area in pt².
+    pub min_area_pt2: u32,
+}
+
+impl Profile {
+    /// Pixel parameters at `dpi`. The radius rounds to the nearest pixel; the
+    /// area truncates, as in spike 0.7, so its baselines are unchanged.
+    pub fn params(&self, dpi: f64) -> Result<Params, VisionError> {
+        if !(dpi.is_finite() && dpi > 0.0) {
+            return Err(VisionError::InvalidDpi);
+        }
+        if self.ink_threshold == 0 {
+            return Err(VisionError::ZeroInkThreshold);
+        }
+        let scale = dpi / 72.0;
+        let radius = (f64::from(self.close_radius_cpt) / 100.0 * scale).round();
+        let area = (f64::from(self.min_area_pt2) * scale * scale).floor();
+        if radius > f64::from(u32::MAX) || area > f64::from(u32::MAX) {
+            return Err(VisionError::InvalidDpi);
+        }
+        Ok(Params {
+            ink_threshold: self.ink_threshold,
+            close_radius: radius as u32,
+            min_area: area as u32,
+        })
+    }
+
+    /// Stable text form for identities and reports, e.g. `thr128-r0cpt-min100pt2`.
+    pub fn canonical(&self) -> String {
+        format!(
+            "thr{}-r{}cpt-min{}pt2",
+            self.ink_threshold, self.close_radius_cpt, self.min_area_pt2
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VisionError {
     /// A threshold of 0 would make every pixel ink.
     ZeroInkThreshold,
+    /// The render resolution is not a positive finite number, or too large.
+    InvalidDpi,
     /// The label map could not be built (size limits of `planpaint-raster`).
     Raster(String),
 }
@@ -42,6 +89,7 @@ impl fmt::Display for VisionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ZeroInkThreshold => f.write_str("ink threshold must be at least 1"),
+            Self::InvalidDpi => f.write_str("dpi must be positive, finite and in range"),
             Self::Raster(m) => write!(f, "label map: {m}"),
         }
     }
@@ -558,6 +606,38 @@ mod tests {
         let left = sealed.label(10, 28);
         assert_ne!(inner, 0);
         assert_eq!(sealed.region(inner).parent, Some(left));
+    }
+
+    #[test]
+    fn profile_converts_page_units_to_pixels() {
+        let p = Profile {
+            ink_threshold: 128,
+            close_radius_cpt: 150,
+            min_area_pt2: 100,
+        };
+        // 1.5 pt at 150 dpi = 3.125 px -> 3; 100 pt² -> 434.03 px² -> 434 (spike 0.7).
+        assert_eq!(
+            p.params(150.0).unwrap(),
+            Params {
+                ink_threshold: 128,
+                close_radius: 3,
+                min_area: 434
+            }
+        );
+        assert_eq!(
+            p.params(72.0).unwrap().close_radius,
+            2,
+            "1.5 px rounds half away from zero"
+        );
+        assert_eq!(p.canonical(), "thr128-r150cpt-min100pt2");
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e300] {
+            assert_eq!(p.params(bad), Err(VisionError::InvalidDpi), "{bad}");
+        }
+        let zero = Profile {
+            ink_threshold: 0,
+            ..p
+        };
+        assert_eq!(zero.params(150.0), Err(VisionError::ZeroInkThreshold));
     }
 
     #[test]

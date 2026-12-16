@@ -10,7 +10,7 @@
 use planpaint::{Engine, Layout, RenderProfile};
 use planpaint_testkit::metrics::{self, GoldenReport, compare_baseline};
 use planpaint_testkit::raster::{LABEL_FIRST_ROOM, rasterize};
-use planpaint_vision::{ALGORITHM_VERSION, Params, segment};
+use planpaint_vision::{ALGORITHM_VERSION, Profile, segment};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -33,12 +33,13 @@ fn segmenter_matches_its_baseline_on_fixtures() {
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
     let bless = std::env::var_os("PLANPAINT_BLESS").is_some();
-    let params = Params {
+    // Spike 0.7 settings.
+    let profile_v = Profile {
         ink_threshold: 128,
-        close_radius: 0,
-        // 100 pt² at 150 dpi, as in spike 0.7.
-        min_area: (100.0 * (f64::from(DPI) / 72.0).powi(2)) as u32,
+        close_radius_cpt: 0,
+        min_area_pt2: 100,
     };
+    let params = profile_v.params(f64::from(DPI)).unwrap();
 
     let mut reports = BTreeMap::new();
     for name in ["basic-two-rooms", "apartment", "apartment-combined"] {
@@ -67,8 +68,8 @@ fn segmenter_matches_its_baseline_on_fixtures() {
         let report = GoldenReport {
             version: metrics::METRIC_VERSION,
             profile: format!(
-                "{name}/truth-v1/{DPI}dpi/pdfium-8179/{ALGORITHM_VERSION}/thr{}-r{}-min{}",
-                params.ink_threshold, params.close_radius, params.min_area
+                "{name}/truth-v1/{DPI}dpi/pdfium-8179/{ALGORITHM_VERSION}/{}",
+                profile_v.canonical()
             ),
             width: w,
             height: h,
