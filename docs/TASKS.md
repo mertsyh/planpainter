@@ -46,7 +46,7 @@ Split into stages; each stage ends green (tests, clippy, check-deps, deny) and w
 
 **2C — Edit primitives**
 - [x] 2.5 Barriers: page-space virtual walls applied before labelling; recorded with provenance.
-- [ ] 2.6 Merge and split of cells as operations producing derived regions.
+- [x] 2.6 Merge and split of cells as operations producing derived regions.
 
 **2D — Evidence and confidence**
 - [ ] 2.7 Vector and text evidence port (PDFium path/text extraction) with the D-013 path-coordinate verification.
@@ -452,6 +452,24 @@ For each completed task, record:
   - unit: vertical, steep reversed and shallow diagonal barriers at r 0 and r 2; clipping of a ±10⁷ pt segment; entirely outside; exact 4-connected cell count; grid mismatch;
   - facade: `crates/planpaint/tests/barriers.rs`.
   - Workspace with PDFium: 154 passed. fmt, clippy, check-deps and deny are clean.
+
+### 2.6 — Merge and split of cells (2026-12-16)
+- **Changed:**
+  - `planpaint_raster::CropMask`: a binary mask placed on the canvas (the ADR 0003 bounding-box crop), never empty, with overflow-checked placement.
+  - `planpaint_domain::Derivation`:
+    - `Merge { cells }`, ids ascending;
+    - `Split { cell, barrier, part, parts }`.
+  - `planpaint_vision::edit`, where both operations return `DerivedRegion`s and never change the analysis. A cell is a region together with its descendants.
+    - **`merge_cells`** builds the union. It rejects fewer than two cells, unknown, dropped, border, duplicate or nested cells, and size mismatches.
+    - **`split_cell`** cuts along a barrier using exactly the pixels a barrier draws (`barrier_cells`, now shared with `apply_barriers`). It labels 4-connected parts, then gives the cut pixels back by BFS from raster-order seeds, so the parts partition the cell exactly. Fewer than two parts gives `NotSplit`.
+  - Ink between merged cells is not added; what is painted under ink is decided by the effective paint area (ADR 0002, Phase 3).
+- **Measured** (PDFium, apartment, 150 dpi, default profile): the hatched room shatters into 58 fragments, and its best single cell has IoU 0.111. Merging the 59 cells lying mostly inside it raises IoU to **0.910**. The rest is hatch-line ink.
+- **Tests:**
+  - **Unit:** the merge equals cells plus children exactly; every invalid selection is rejected; three cuts (vertical, diagonal, through a child) each partition the cell exactly, with no gap or overlap; a cut that misses or stops short gives `NotSplit`; border and size checks.
+  - **Raster:** CropMask placement and overflow.
+  - **Facade:** `crates/planpaint/tests/edits.rs` asserts the gain is > 0.4 and that the merge contains only pixels of the chosen cells.
+  - Workspace with PDFium: 160 passed. fmt, clippy, check-deps and deny are clean.
+- **Deferred:** recording derivations in the operation log (history lands with painting in Phase 3).
 
 ## Rules
 

@@ -437,6 +437,23 @@ impl AnalysisFacts {
     }
 }
 
+/// How a derived region (task 2.6, ADR 0003) was made from the cells of one
+/// analysis. Derivations never change the analysis; they keep references to
+/// their constituent cells so they can be replayed or migrated later.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Derivation {
+    /// Union of two or more cells (each with its descendants), ids ascending.
+    Merge { cells: Vec<u32> },
+    /// Part `part` (1-based, raster order of first pixel) of `parts` produced
+    /// by cutting `cell` along `barrier`.
+    Split {
+        cell: u32,
+        barrier: Barrier,
+        part: u32,
+        parts: u32,
+    },
+}
+
 /// Reference to a region: only meaningful together with its analysis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RegionRef {

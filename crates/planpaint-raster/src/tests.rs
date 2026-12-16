@@ -236,3 +236,18 @@ fn stitching_tiles_reconstructs_original_for_all_formats() {
     stitch!(Mask, (0u8..35).map(|v| v % 2).collect(), 0);
     stitch!(LabelMap, (0u32..35).map(|v| v * 100_000).collect(), 0);
 }
+
+#[test]
+fn crop_mask_places_and_counts() {
+    let m = Mask::new(3, 2, vec![1, 0, 1, 0, 1, 0]).unwrap();
+    let c = CropMask::new(10, 20, m).unwrap();
+    assert_eq!(c.bbox(), [10, 20, 13, 22]);
+    assert_eq!(c.area(), 3);
+    assert!(c.contains(10, 20) && c.contains(12, 20) && c.contains(11, 21));
+    assert!(!c.contains(11, 20) && !c.contains(9, 20) && !c.contains(10, 22));
+    let m = Mask::new(2, 1, vec![1, 1]).unwrap();
+    assert_eq!(
+        CropMask::new(u32::MAX - 1, 0, m),
+        Err(RasterError::SizeOverflow)
+    );
+}

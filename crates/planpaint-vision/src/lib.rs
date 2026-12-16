@@ -17,6 +17,8 @@ use planpaint_raster::{Gray8, LabelMap};
 use std::collections::VecDeque;
 use std::fmt;
 
+pub mod edit;
+
 /// Version of this algorithm; part of the analysis identity (task 2.3).
 pub const ALGORITHM_VERSION: &str = "planpaint-vision/segment/1";
 
@@ -189,45 +191,55 @@ pub fn apply_barriers(
     if (image.width(), image.height()) != (grid.width, grid.height) {
         return Err(VisionError::GridMismatch);
     }
-    let to_raster = grid.page_to_raster();
-    let (w, h) = (i64::from(grid.width), i64::from(grid.height));
     for b in barriers {
-        let a = to_raster.apply(b.from());
-        let c = to_raster.apply(b.to());
-        let Some(((x0, y0), (x1, y1))) = clip(
-            (a.x, a.y),
-            (c.x, c.y),
-            (-1.0, -1.0, w as f64 + 1.0, h as f64 + 1.0),
-        ) else {
-            continue;
-        };
-        let cell = |v: f64| v.floor() as i64;
-        let (mut x, mut y) = (cell(x0), cell(y0));
-        let (ex, ey) = (cell(x1), cell(y1));
-        let (dx, dy) = ((ex - x).abs(), -(ey - y).abs());
-        let (sx, sy) = ((ex - x).signum(), (ey - y).signum());
-        let mut err = dx + dy;
-        loop {
-            if (0..w).contains(&x) && (0..h).contains(&y) {
-                image
-                    .set(x as u32, y as u32, 0)
-                    .map_err(|e| VisionError::Raster(format!("{e:?}")))?;
-            }
-            if x == ex && y == ey {
-                break;
-            }
-            // 4-connected Bresenham: one axis step at a time, never diagonal.
-            let e2 = 2 * err;
-            if e2 - dy > dx - e2 {
-                err += dy;
-                x += sx;
-            } else {
-                err += dx;
-                y += sy;
-            }
+        for (x, y) in barrier_cells(grid, b) {
+            image
+                .set(x, y, 0)
+                .map_err(|e| VisionError::Raster(format!("{e:?}")))?;
         }
     }
     Ok(())
+}
+
+/// Canvas pixels of one barrier, in drawing order (see [`apply_barriers`]).
+/// Shared by barriers and cell splitting so both cut along the same pixels.
+pub fn barrier_cells(grid: &RasterGrid, barrier: &Barrier) -> Vec<(u32, u32)> {
+    let to_raster = grid.page_to_raster();
+    let (w, h) = (i64::from(grid.width), i64::from(grid.height));
+    let a = to_raster.apply(barrier.from());
+    let c = to_raster.apply(barrier.to());
+    let Some(((x0, y0), (x1, y1))) = clip(
+        (a.x, a.y),
+        (c.x, c.y),
+        (-1.0, -1.0, w as f64 + 1.0, h as f64 + 1.0),
+    ) else {
+        return Vec::new();
+    };
+    let cell = |v: f64| v.floor() as i64;
+    let (mut x, mut y) = (cell(x0), cell(y0));
+    let (ex, ey) = (cell(x1), cell(y1));
+    let (dx, dy) = ((ex - x).abs(), -(ey - y).abs());
+    let (sx, sy) = ((ex - x).signum(), (ey - y).signum());
+    let mut err = dx + dy;
+    let mut out = Vec::new();
+    loop {
+        if (0..w).contains(&x) && (0..h).contains(&y) {
+            out.push((x as u32, y as u32));
+        }
+        if x == ex && y == ey {
+            break;
+        }
+        // 4-connected Bresenham: one axis step at a time, never diagonal.
+        let e2 = 2 * err;
+        if e2 - dy > dx - e2 {
+            err += dy;
+            x += sx;
+        } else {
+            err += dx;
+            y += sy;
+        }
+    }
+    out
 }
 
 /// Liang–Barsky clipping of segment `a`–`b` to the box `(x0, y0, x1, y1)`.

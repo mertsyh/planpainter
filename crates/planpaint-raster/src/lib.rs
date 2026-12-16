@@ -281,5 +281,52 @@ impl Rgb8 {
     }
 }
 
+/// A binary mask placed at `(x0, y0)` on a canvas: the bounding-box crop
+/// used for edited and derived regions (ADR 0003). The mask is never empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CropMask {
+    x0: u32,
+    y0: u32,
+    mask: Mask,
+}
+
+impl CropMask {
+    /// Fails if the mask would extend past `u32` coordinates.
+    pub fn new(x0: u32, y0: u32, mask: Mask) -> Result<Self> {
+        x0.checked_add(mask.width())
+            .ok_or(RasterError::SizeOverflow)?;
+        y0.checked_add(mask.height())
+            .ok_or(RasterError::SizeOverflow)?;
+        Ok(Self { x0, y0, mask })
+    }
+
+    /// `[x0, y0, x1, y1)` on the canvas.
+    pub fn bbox(&self) -> [u32; 4] {
+        [
+            self.x0,
+            self.y0,
+            self.x0 + self.mask.width(),
+            self.y0 + self.mask.height(),
+        ]
+    }
+
+    pub fn mask(&self) -> &Mask {
+        &self.mask
+    }
+
+    /// Whether canvas pixel `(x, y)` is set.
+    pub fn contains(&self, x: u32, y: u32) -> bool {
+        match (x.checked_sub(self.x0), y.checked_sub(self.y0)) {
+            (Some(mx), Some(my)) => self.mask.get(mx, my) == Some(1),
+            _ => false,
+        }
+    }
+
+    /// Number of set pixels.
+    pub fn area(&self) -> u64 {
+        self.mask.data().iter().map(|&v| u64::from(v)).sum()
+    }
+}
+
 #[cfg(test)]
 mod tests;
