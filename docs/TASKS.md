@@ -148,6 +148,11 @@ For each completed task, record:
   - D-017 sub-decision: reject invalid pages explicitly. ACCEPTED.
 - **Still Proposed:** ADRs 0001–0005. They await maintainer review; 0002 also needs a check in other viewers. D-009 stays deferred.
 - **Tests:** none (documentation). `cargo test` unaffected.
+- **Review:** Codex reviewed ADRs 0001, 0002 and 0005 (`docs/CODEX_ADR_REVIEW.md`, 4 High), and all four were fixed:
+  - export now paints the replayed effective paint area, so protection and exclusions apply;
+  - raster-fallback accuracy is stated per pixel class;
+  - PNG/PDF agreement is defined by class tolerances, not as exact;
+  - raster accuracy is separated from text-anchor accuracy.
 
 ### 0.10 — Phase 0 report (2026-12-16)
 - **Changed:** `docs/PHASE0_REPORT.md`. ROADMAP Phase 1 and TASKS Phase 1 (1.1–1.10) were rewritten from the spike evidence and ADRs 0001–0005.

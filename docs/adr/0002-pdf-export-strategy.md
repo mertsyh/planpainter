@@ -17,20 +17,30 @@ Measured in 0.6 by re-rendering every output with PDFium.
 |---|---|
 | **Vector Multiply overlay** after the original content | Correct on all inputs: 99.98–100% of room interiors and 99.91–99.94% of all room pixels, with a ≤ 1 px edge band and doorway bleed. No spill outside rooms, 7/7 text labels, +~700 B |
 | Underlay before the original content | Fails on any opaque white fill: 0.4% correct |
-| Raster overlay (image + soft mask, Multiply) | Within 1/255 at the analysis grid; edges quantized when viewed at higher DPI; ~9× larger |
+| Raster overlay (image + soft mask, Multiply) | Room interiors within 1/255 at the analysis grid. Edges are not exact: on the rotated, cropped, UserUnit page, 3 126 edge pixels fall outside 6/255 and 166 doorway pixels change, even at the analysis DPI; quantized edges when viewed at higher DPI. ~9× larger |
 | Full page rasterization | Text lost (0/7), lines blur (40% ink kept at 2× DPI) |
 
 ## Decision
 
 1. **Default: vector fills with ExtGState `/BM /Multiply`, written as an incremental update.**
    - Page contents become `[q] + original streams + [Q] + paint stream`. The isolation is mandatory: without it only 21% of the paint was correct on a "dirty state" input.
-   - Paint geometry is the region outline in canonical page space, placed with `page_to_user` (ADR 0001).
+   - **What is painted:** the *effective paint area*, the single area derived by replaying the operation log (ADR 0003):
+     - mask corrections, exclusions and the child-selection policy;
+     - protection always takes precedence.
+
+     PNG and PDF export both use this area.
+   - **Vector export condition:** vector export is allowed only when a canonical page-space outline represents that area faithfully. Otherwise the corrected raster mask is used (decision 2).
+   - **Placement** uses `page_to_user` (ADR 0001).
+   - Spike 0.6 tested ground-truth polygons only; checking effective-area export against masks is Phase 3 work.
    - The original bytes are an exact prefix of the output.
-2. **Fallback: raster overlay** with a soft mask at the analysis grid, Multiply. Used when a region has no reliable vector outline.
+2. **Fallback: raster overlay** with a soft mask at the analysis grid, Multiply. Used when the effective paint area has no faithful vector outline.
+   - **Before acceptance:** regression tests for registration of the mask on rotated pages and for protected areas, because edge pixels are not exact (see Options).
 3. **Last resort: full rasterization.** Only on explicit request. It must be reported in the export result, because it removes text and vector quality.
 4. **Underlay is not offered.**
 5. **Writer technology: lopdf `IncrementalDocument`** (MIT, pure Rust). It is already used for metadata (ADR 0001).
-6. **Raster (PNG) export** uses the same Multiply semantics in 8-bit sRGB-encoded values, so the two exports agree (TR-09).
+6. **Raster (PNG) export: 8-bit sRGB-encoded Multiply is the reference composition (TR-09).** PDF export is evaluated against it.
+   - **They do not agree exactly.** PDFium blends partial coverage before multiplying, so anti-aliased text and lines differ by up to 72/255 (0.6).
+   - **Agreement is measured per pixel class** — interiors, ink, boundaries, doorways and protected areas — using the class-specific tolerances in `docs/QUALITY_METRICS.md`.
 
 ## Consequences
 

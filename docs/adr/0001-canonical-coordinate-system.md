@@ -51,12 +51,11 @@ PDF pages complicate this. They have MediaBox and CropBox with arbitrary origins
 ## Consequences
 
 - **Benefits:**
-  - The four independent checks agree:
-    - the testkit table;
-    - the composed derivation;
-    - PDFium geometry (0 mismatches on 22 pages);
-    - PDFium render and text positions (0.0000 pt).
-  - Round trips are < 10⁻¹² pt.
+  - The evidence comes in four kinds, each with its own precision:
+    - **Mathematical:** the composed derivation equals the testkit table, and round trips are < 10⁻¹² pt.
+    - **Metadata:** PDFium reports the same boxes, size and rotation (0 mismatches on 22 pages).
+    - **Text anchors:** first-glyph origins map with 0.0000 pt error (0.4 R7).
+    - **Raster coverage:** rendered fill edges were snapped to whole pixels, for example −0.333 px at 150 dpi (0.4 R3). **No general raster displacement bound is established.** Alignment and protection guarantees must therefore be stated in pixels at a given DPI, with a measured tolerance, not as exact.
   - Typed spaces cost nothing at runtime.
 - **Trade-offs:**
   - A second PDF parser (lopdf) is needed for metadata; that adds a dependency and the risk of the two parsers disagreeing on malformed files. Mitigation: cross-check page count and boxes with PDFium, and fail if they disagree.
