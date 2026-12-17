@@ -27,8 +27,9 @@ pub use material::{
     BlendMode, MaterialReport, MaterialRequest, SettingsReport, define_material, materials,
 };
 pub use paint::{
-    Composition, EffectivePaint, Layers, LegendEntry, MaterialPaint, OpReport, PaintFill,
-    PaintLayer, SolidPaint, approve_regions, effective_paints, material_defaults, redo, undo,
+    Composition, EffectivePaint, Layers, LegendEntry, MAX_BATCH, MaterialPaint, OpReport,
+    PaintFill, PaintLayer, PaintRequest, SolidPaint, approve_regions, effective_paints,
+    material_defaults, redo, undo,
 };
 pub use pdf::{PageCheck, PdfExport};
 pub use planpaint_domain::BarrierSource;

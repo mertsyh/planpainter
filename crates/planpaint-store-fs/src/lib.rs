@@ -36,7 +36,8 @@ pub use export::{
     export_png,
 };
 pub use history::{
-    LOCK, MAX_HISTORY_BYTES, ProjectLock, append, load_history, load_history_at, redo, undo,
+    LOCK, MAX_HISTORY_BYTES, ProjectLock, append, append_many, load_history, load_history_at, redo,
+    undo,
 };
 pub use texture::{
     MAX_TEXTURE_FILE_BYTES, MAX_TEXTURE_PIXELS, MIN_TEXTURE_SIDE, TextureAsset, decode_texture,

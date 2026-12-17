@@ -201,6 +201,7 @@ impl Server {
             "get_region_preview" => self.get_region_preview(arguments),
             "paint_solid" => self.paint_solid(arguments),
             "paint_material" => self.paint_material(arguments),
+            "paint_batch" => self.paint_batch(arguments),
             "undo" => self.undo_redo(arguments, false),
             "redo" => self.undo_redo(arguments, true),
             "get_history" => self.get_history(arguments),

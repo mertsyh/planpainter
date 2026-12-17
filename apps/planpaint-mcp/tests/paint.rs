@@ -100,6 +100,7 @@ fn tools_are_listed_with_strict_schemas() {
     for t in [
         "paint_solid",
         "paint_material",
+        "paint_batch",
         "undo",
         "redo",
         "get_history",
@@ -272,6 +273,27 @@ fn agent_paints_previews_exports_and_undoes() {
             call(13, "undo", json!({"project": "plan"})),
             call(14, "get_history", json!({"project": "plan"})),
             call(15, "redo", json!({"project": "plan"})),
+            call(
+                16,
+                "paint_batch",
+                json!({"project": "plan", "paints": [
+                {"type": "solid", "regions": [a], "color": "#C0D0E0"},
+                {"type": "solid", "regions": [unapproved], "color": "#C0D0E0"}]}),
+            ),
+            call(
+                17,
+                "paint_batch",
+                json!({"project": "plan", "expected_revision": rev + 5, "paints": [
+                {"type": "solid", "regions": [b], "color": "#C0D0E0", "opacity": 0.5},
+                {"type": "material", "regions": [a], "material": "oak", "rotation_degrees": 10}]}),
+            ),
+            call(18, "get_history", json!({"project": "plan"})),
+            call(
+                19,
+                "paint_batch",
+                json!({"project": "plan", "paints": [
+                {"type": "solid", "regions": [a], "color": "#C0D0E0", "expected_revision": 1}]}),
+            ),
         ],
     );
     let p = ok(&r, 1);
@@ -328,5 +350,26 @@ fn agent_paints_previews_exports_and_undoes() {
     );
     assert_eq!(h["redo"], m);
     assert_eq!(ok(&r, 15)["head"], m);
+
+    // Batches: one refused item records nothing; otherwise one revision.
+    assert_eq!(failed(&r, 16), "approval");
+    let msg = r[&16]["structuredContent"]["error"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(msg.starts_with("paint 2:"), "{msg}");
+    let b2 = ok(&r, 17);
+    assert_eq!(b2["revision"], rev + 6);
+    assert_eq!(b2["paints"].as_array().unwrap().len(), 2);
+    let h = ok(&r, 18);
+    let ops = h["operations"].as_array().unwrap();
+    assert_eq!(
+        ops.len(),
+        6,
+        "define, paint, scale, material, two batch items"
+    );
+    assert_eq!(ops[4]["type"], "paint_solid");
+    assert_eq!(ops[5]["type"], "paint_material");
+    assert_eq!(ops[5]["parent"], ops[4]["op"]);
+    assert_eq!(failed(&r, 19), "input", "no expected_revision per item");
     std::fs::remove_dir_all(&work).unwrap();
 }

@@ -87,7 +87,7 @@ Goal: an MCP client completes a sample colouring workflow without touching pixel
 
 **4A — Agent painting**
 - [x] 4.1 MCP painting tools on the ADR 0006 contract: `paint_solid`, `paint_material`, `undo`, `redo`, `get_history`, `list_materials`, `get_scale`/`set_scale`, `get_painted_preview` (in memory, with legend and quality report), `export` (PNG/TIFF/PDF into `exports/` with a validated stem). Agent actor throughout; D-024 refusals returned as structured errors; `expected_revision` on every write.
-- [ ] 4.2 Batch paints: several paints in one call, checked together and recorded as consecutive operations at one expected revision, all or nothing.
+- [x] 4.2 Batch paints: several paints in one call, checked together and recorded as consecutive operations at one expected revision, all or nothing.
 - [ ] 4.3 Material import for agents within the root (no path arguments; ADR 0006). Needs a maintainer decision on where agent-supplied textures come from (a project inbox folder, or fetched by URL: network, so an ADR first).
 - [ ] 4.4 `protect` operation (PROJECT_SPEC §5.6): user-marked areas no paint may cover. New operation type, so a file-format addition; design note first.
 
@@ -890,6 +890,14 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
   - `expected_revision` on every write; D-024 refusals come back as `approval` errors; strict argument keys; `approve_regions` is not exposed. Server instructions describe the painting workflow.
 - **Tests:** `apps/planpaint-mcp/tests/paint.rs`: schemas strict and input errors without PDFium; with PDFium on `apartment`: candidate painted, fragment refused (`approval`), material without scale refused, stale revision a conflict, `declared` refused, scale and material paint with overrides, preview with image, legend and safe quality, PNG export and its refused overwrite, PDF aligned with the source as prefix, no absolute paths, undo/redo through history. Workspace with PDFium: 269 passed. fmt, clippy, check-deps and `cargo deny` are clean.
 - **Known limitations:** agents cannot import textures (4.3) or batch paints (4.2); the export overwrite check and the write are not atomic against a concurrent writer of the same stem.
+
+### 4.2 — Batch paints (2026-12-17)
+- **Changed:**
+  - Store: `append_many` writes a chain of operations (each the parent of the next) under one lock, validated first, in one synced write and one manifest publish: all or nothing, one project revision. `append` is the one-item case.
+  - Facade: `Engine::paint_batch(dir, actor, Vec<PaintRequest>, expected_revision)` checks every item (targets, D-024, material, scale) at one revision, then appends them together; errors name the 1-based item (`paint 2: …`). At most `MAX_BATCH` = 100. `paint_solid` and `paint_material` are one-item batches.
+  - MCP `paint_batch`: items are `paint_solid`/`paint_material` arguments plus `type`, without their own `expected_revision`; result has one revision and the ops.
+- **Tests:** store (chain, one revision, nothing written for a refused item, a stale revision or an empty batch; undo per item); MCP (refused second item records nothing and is named, mixed solid/material batch at `expected_revision`, history order, per-item revision refused). Workspace with PDFium: 270 passed. fmt, clippy, check-deps and `cargo deny` are clean.
+- **Known limitations:** undo goes one paint at a time, not one batch; no CLI batch command.
 
 ## Rules
 

@@ -3,8 +3,8 @@
 
 use planpaint_domain::{Actor, ChildPolicy, OpId, Opacity, OperationKind, RegionRef, Rgb};
 use planpaint_store_fs::{
-    Error, HISTORY, LOCK, MANIFEST, ProjectLock, append, create, load_history, read_manifest, redo,
-    undo,
+    Error, HISTORY, LOCK, MANIFEST, ProjectLock, append, append_many, create, load_history,
+    read_manifest, redo, undo,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -426,5 +426,56 @@ fn materials_round_trip_and_provenance_is_checked() {
             "{bad}"
         );
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn batches_are_all_or_nothing() {
+    let dir = scratch("batch");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    append(&dir, Actor::User, paint(1, [1, 1, 1]), None).unwrap();
+    let batch = vec![
+        paint(2, [2, 2, 2]),
+        paint(3, [3, 3, 3]),
+        paint(4, [4, 4, 4]),
+    ];
+    // One revision for the whole chain.
+    assert_eq!(
+        append_many(&dir, Actor::Agent, batch.clone(), Some(1)).unwrap(),
+        (vec![OpId(2), OpId(3), OpId(4)], 2)
+    );
+    let h = load_history(&dir).unwrap();
+    assert_eq!(h.get(OpId(3)).unwrap().parent, Some(OpId(2)));
+    assert_eq!(h.get(OpId(4)).unwrap().parent, Some(OpId(3)));
+    assert_eq!(active(&dir), [1, 2, 3, 4]);
+
+    // Nothing is written when any item is refused, the revision is stale,
+    // or the batch is empty.
+    let len = fs::metadata(dir.join(HISTORY)).unwrap().len();
+    let approval = OperationKind::ApproveRegions {
+        targets: vec![RegionRef {
+            analysis_revision: 1,
+            region: 2,
+        }],
+    };
+    assert!(
+        append_many(
+            &dir,
+            Actor::Agent,
+            vec![paint(5, [5, 5, 5]), approval],
+            None
+        )
+        .is_err()
+    );
+    assert!(matches!(
+        append_many(&dir, Actor::Agent, batch, Some(1)),
+        Err(Error::Conflict { .. })
+    ));
+    assert!(append_many(&dir, Actor::Agent, Vec::new(), None).is_err());
+    assert_eq!(fs::metadata(dir.join(HISTORY)).unwrap().len(), len);
+    assert_eq!(read_manifest(&dir).unwrap().revision, 2);
+
+    // Each item stays its own operation for undo.
+    assert_eq!(undo(&dir, None).unwrap().0, Some(OpId(3)));
     fs::remove_dir_all(&dir).unwrap();
 }

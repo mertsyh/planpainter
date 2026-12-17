@@ -540,23 +540,53 @@ pub fn append(
     kind: OperationKind,
     expected_revision: Option<u64>,
 ) -> Result<(OpId, u64)> {
-    kind.validate().map_err(|e| bad(e.to_string()))?;
+    let (ids, revision) = append_many(dir, actor, vec![kind], expected_revision)?;
+    Ok((ids[0], revision))
+}
+
+/// Appends operations as a chain from the head (each the parent of the
+/// next) and makes the last one the head, all or nothing: every operation
+/// is validated first, the lines are written and synced together, and the
+/// manifest is published once, so the batch costs one project revision
+/// (task 4.2). Returns their ids and the new project revision.
+pub fn append_many(
+    dir: &Path,
+    actor: Actor,
+    kinds: Vec<OperationKind>,
+    expected_revision: Option<u64>,
+) -> Result<(Vec<OpId>, u64)> {
+    if kinds.is_empty() {
+        return Err(bad("nothing to append"));
+    }
+    for kind in &kinds {
+        kind.validate().map_err(|e| bad(e.to_string()))?;
+    }
     let _lock = ProjectLock::acquire(dir)?;
     let manifest = read_manifest_dto(dir)?;
     check_revision(&manifest, expected_revision)?;
     let (history, complete) = read(dir, &manifest)?;
-    let op = Operation {
-        id: history.next_id(),
-        parent: history.head(),
-        actor,
-        engine: format!("planpaint/{}", env!("CARGO_PKG_VERSION")),
-        time_unix_ms: now_ms(),
-        kind,
-    };
-    op.check_actor().map_err(|e| bad(e.to_string()))?;
-    let line = to_line(&op)?;
+    let (mut id, mut parent) = (history.next_id(), history.head());
+    let engine = format!("planpaint/{}", env!("CARGO_PKG_VERSION"));
+    let time = now_ms();
+    let mut ids = Vec::with_capacity(kinds.len());
+    let mut lines = String::new();
+    for kind in kinds {
+        let op = Operation {
+            id,
+            parent,
+            actor,
+            engine: engine.clone(),
+            time_unix_ms: time,
+            kind,
+        };
+        op.check_actor().map_err(|e| bad(e.to_string()))?;
+        lines.push_str(&to_line(&op)?);
+        ids.push(id);
+        parent = Some(id);
+        id = OpId(id.0 + 1);
+    }
     // Refuse a commit the reader would refuse afterwards (Codex 3A review).
-    if complete + line.len() as u64 > MAX_HISTORY_BYTES {
+    if complete + lines.len() as u64 > MAX_HISTORY_BYTES {
         return Err(bad(format!(
             "history would exceed {MAX_HISTORY_BYTES} bytes"
         )));
@@ -572,11 +602,11 @@ pub fn append(
         .map_err(io(&path))?;
     file.set_len(complete).map_err(io(&path))?;
     file.seek(SeekFrom::End(0)).map_err(io(&path))?;
-    file.write_all(line.as_bytes()).map_err(io(&path))?;
+    file.write_all(lines.as_bytes()).map_err(io(&path))?;
     file.sync_all().map_err(io(&path))?;
     drop(file);
-    let revision = publish(dir, manifest, Some(op.id))?;
-    Ok((op.id, revision))
+    let revision = publish(dir, manifest, parent)?;
+    Ok((ids, revision))
 }
 
 /// Moves the head to its parent. Returns the new head and project revision.

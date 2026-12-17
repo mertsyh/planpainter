@@ -161,6 +161,24 @@ fn current_revision(dir: &Path, expected: Option<u64>) -> Result<u64> {
     }
 }
 
+/// One item of [`Engine::paint_batch`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum PaintRequest {
+    Solid(SolidPaint),
+    Material(MaterialPaint),
+}
+
+/// Most paints in one batch.
+pub const MAX_BATCH: usize = 100;
+
+/// A checked paint, not yet recorded.
+struct Planned {
+    kind: OperationKind,
+    analysis_revision: u64,
+    pixels: u64,
+    area_pt2: f64,
+}
+
 impl Engine {
     /// Records a solid colour paint after checking its targets and the
     /// approval policy. The project must still be at `expected_revision`
@@ -172,23 +190,13 @@ impl Engine {
         paint: SolidPaint,
         expected_revision: Option<u64>,
     ) -> Result<OpReport> {
-        let (color, opacity) = (paint.color, paint.opacity);
-        self.record_paint(
+        let mut r = self.paint_batch(
             dir,
             actor,
-            paint.analysis_revision,
-            &paint.regions,
-            paint.children,
+            vec![PaintRequest::Solid(paint)],
             expected_revision,
-            |_, targets, children| {
-                Ok(OperationKind::PaintSolid {
-                    targets,
-                    children,
-                    color,
-                    opacity,
-                })
-            },
-        )
+        )?;
+        Ok(r.remove(0))
     }
 
     /// Records a material paint (task 3.6). The material must be defined and
@@ -200,20 +208,98 @@ impl Engine {
         paint: MaterialPaint,
         expected_revision: Option<u64>,
     ) -> Result<OpReport> {
-        // The revision first: the defaults read below must belong to the
-        // state the paint is appended to (Codex 3B review).
+        let mut r = self.paint_batch(
+            dir,
+            actor,
+            vec![PaintRequest::Material(paint)],
+            expected_revision,
+        )?;
+        Ok(r.remove(0))
+    }
+
+    /// Records several paints, all or nothing (task 4.2): every item is
+    /// checked (targets, approval policy, material and scale) against one
+    /// project revision, then all are appended as consecutive operations in
+    /// one write that costs one revision. Each stays its own operation for
+    /// undo. An error names the 1-based item that failed.
+    pub fn paint_batch(
+        &self,
+        dir: &Path,
+        actor: Actor,
+        paints: Vec<PaintRequest>,
+        expected_revision: Option<u64>,
+    ) -> Result<Vec<OpReport>> {
+        if paints.is_empty() || paints.len() > MAX_BATCH {
+            return Err(err(
+                ErrorKind::Input,
+                format!("a batch holds 1 to {MAX_BATCH} paints"),
+            ));
+        }
+        // The revision first: everything read below (defaults, scale,
+        // analyses, approvals) belongs to the state the paints are appended
+        // to (Codex 3B review), and the append refuses any other.
         let revision = current_revision(dir, expected_revision)?;
-        let material = active_material(dir, &paint.material)?;
-        let settings = paint.settings.unwrap_or(material.defaults);
-        settings.validate().map_err(|e| err(ErrorKind::Input, e))?;
-        let id = paint.material;
-        self.record_paint(
+        let single = paints.len() == 1;
+        let mut planned = Vec::with_capacity(paints.len());
+        for (i, p) in paints.into_iter().enumerate() {
+            let checked = match p {
+                PaintRequest::Solid(p) => self.plan_solid(dir, actor, p),
+                PaintRequest::Material(p) => self.plan_material(dir, actor, p),
+            };
+            planned.push(checked.map_err(|mut e| {
+                if !single {
+                    e.message = format!("paint {}: {}", i + 1, e.message);
+                }
+                e
+            })?);
+        }
+        let kinds = planned.iter().map(|p| p.kind.clone()).collect();
+        let (ids, project_revision) =
+            planpaint_store_fs::append_many(dir, actor, kinds, Some(revision))
+                .map_err(history_err)?;
+        Ok(ids
+            .into_iter()
+            .zip(planned)
+            .map(|(id, p)| OpReport {
+                op: id.to_string(),
+                project_revision,
+                analysis_revision: p.analysis_revision,
+                pixels: p.pixels,
+                area_pt2: p.area_pt2,
+            })
+            .collect())
+    }
+
+    fn plan_solid(&self, dir: &Path, actor: Actor, paint: SolidPaint) -> Result<Planned> {
+        let (color, opacity) = (paint.color, paint.opacity);
+        self.plan_paint(
             dir,
             actor,
             paint.analysis_revision,
             &paint.regions,
             paint.children,
-            Some(revision),
+            |_, targets, children| {
+                Ok(OperationKind::PaintSolid {
+                    targets,
+                    children,
+                    color,
+                    opacity,
+                })
+            },
+        )
+    }
+
+    fn plan_material(&self, dir: &Path, actor: Actor, paint: MaterialPaint) -> Result<Planned> {
+        let material = active_material(dir, &paint.material)?;
+        let settings = paint.settings.unwrap_or(material.defaults);
+        settings.validate().map_err(|e| err(ErrorKind::Input, e))?;
+        let id = paint.material;
+        self.plan_paint(
+            dir,
+            actor,
+            paint.analysis_revision,
+            &paint.regions,
+            paint.children,
             |stored, targets, children| {
                 if crate::page_scale(dir, stored.page)?.is_none() {
                     return Err(err(
@@ -234,20 +320,17 @@ impl Engine {
         )
     }
 
-    /// Checks targets and the approval policy, then appends the operation
-    /// `make` builds, at the revision the checks saw.
-    #[allow(clippy::too_many_arguments)]
-    fn record_paint(
+    /// Checks targets and the approval policy and builds the operation
+    /// `make` returns, without recording it.
+    fn plan_paint(
         &self,
         dir: &Path,
         actor: Actor,
         analysis_revision: Option<u64>,
         regions: &[u32],
         children: ChildPolicy,
-        expected_revision: Option<u64>,
         make: impl FnOnce(&StoredAnalysis, Vec<RegionRef>, ChildPolicy) -> Result<OperationKind>,
-    ) -> Result<OpReport> {
-        let revision = current_revision(dir, expected_revision)?;
+    ) -> Result<Planned> {
         let stored = load_stored(dir, analysis_revision)?;
         let ids = sorted(regions);
         let mask =
@@ -264,12 +347,9 @@ impl Engine {
             })
             .collect();
         let kind = make(&stored, targets, children)?;
-        let (op, project_revision) =
-            planpaint_store_fs::append(dir, actor, kind, Some(revision)).map_err(history_err)?;
         let pixels = mask.area();
-        Ok(OpReport {
-            op: op.to_string(),
-            project_revision,
+        Ok(Planned {
+            kind,
             analysis_revision: stored.revision,
             pixels,
             area_pt2: pt2(pixels, stored.dpi),

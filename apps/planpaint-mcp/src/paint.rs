@@ -4,8 +4,8 @@
 
 use crate::{Args, CONTRACT, Server, ToolError, ToolResult, input};
 use planpaint::{
-    Actor, BlendMode, ChildPolicy, DEFAULT_BUDGET_BYTES, ExportFormat, Layers, MaterialPaint,
-    Opacity, PatternSettings, RatioSource, Rgb, SolidPaint,
+    Actor, BlendMode, ChildPolicy, DEFAULT_BUDGET_BYTES, ExportFormat, Layers, MAX_BATCH,
+    MaterialPaint, Opacity, PaintRequest, PatternSettings, RatioSource, Rgb, SolidPaint,
 };
 use serde_json::{Map, Value, json};
 
@@ -112,6 +112,107 @@ impl Args<'_> {
     }
 }
 
+const SOLID_KEYS: &[&str] = &[
+    "regions",
+    "color",
+    "opacity",
+    "children",
+    "analysis_revision",
+    "expected_revision",
+];
+const MATERIAL_KEYS: &[&str] = &[
+    "regions",
+    "material",
+    "opacity",
+    "rotation_degrees",
+    "scale_percent",
+    "blend",
+    "children",
+    "analysis_revision",
+    "expected_revision",
+];
+
+/// Keys of one batch item: no project or expected revision of its own.
+fn item_keys(keys: &[&'static str]) -> Vec<&'static str> {
+    keys.iter()
+        .copied()
+        .filter(|&k| k != "expected_revision")
+        .chain(["type"])
+        .collect()
+}
+
+fn with_project(keys: &[&'static str]) -> Vec<&'static str> {
+    std::iter::once("project")
+        .chain(keys.iter().copied())
+        .collect()
+}
+
+fn solid(args: &Args<'_>) -> Result<PaintRequest, ToolError> {
+    let color = args
+        .string("color")?
+        .and_then(Rgb::from_hex)
+        .ok_or_else(|| input("color must be \"#RRGGBB\""))?;
+    Ok(PaintRequest::Solid(SolidPaint {
+        analysis_revision: args.uint("analysis_revision", None, 1, u64::MAX)?,
+        regions: args.ids("regions")?,
+        children: args.children()?,
+        color,
+        opacity: args.opacity()?.unwrap_or(Opacity::FULL),
+    }))
+}
+
+/// A material paint; overrides apply to the material's defaults, read at
+/// the revision the paint must still find, which is pinned in `expected`.
+fn material(
+    args: &Args<'_>,
+    dir: &std::path::Path,
+    expected: &mut Option<u64>,
+) -> Result<PaintRequest, ToolError> {
+    let material = args
+        .string("material")?
+        .ok_or_else(|| input("material (an id from list_materials) is required"))?
+        .to_string();
+    let opacity = args.opacity()?;
+    let rotation = args.number("rotation_degrees")?;
+    let scale = args.number("scale_percent")?;
+    let blend = args
+        .string("blend")?
+        .map(|b| BlendMode::parse(b).ok_or_else(|| input("blend must be multiply or normal")))
+        .transpose()?;
+    let regions = args.ids("regions")?;
+    let children = args.children()?;
+    let analysis_revision = args.uint("analysis_revision", None, 1, u64::MAX)?;
+    if args
+        .expected()?
+        .is_some_and(|e| expected.is_some_and(|x| x != e))
+    {
+        return Err(input("expected_revision differs from the batch's"));
+    }
+    let settings = if opacity.is_some() || rotation.is_some() || scale.is_some() || blend.is_some()
+    {
+        if expected.is_none() {
+            *expected = Some(planpaint::history(dir)?.revision);
+        }
+        let d = planpaint::material_defaults(dir, &material)?;
+        Some(PatternSettings {
+            opacity: opacity.unwrap_or(d.opacity),
+            rotation_degrees: rotation.unwrap_or(d.rotation_degrees),
+            scale_percent: scale.unwrap_or(d.scale_percent),
+            blend: blend.unwrap_or(d.blend),
+            ..d
+        })
+    } else {
+        None
+    };
+    Ok(PaintRequest::Material(MaterialPaint {
+        analysis_revision,
+        regions,
+        children,
+        material,
+        settings,
+    }))
+}
+
 fn op(project: &str, r: &planpaint::OpReport) -> Value {
     json!({"contract": CONTRACT, "project": project, "op": r.op,
         "revision": r.project_revision, "analysis_revision": r.analysis_revision,
@@ -120,102 +221,81 @@ fn op(project: &str, r: &planpaint::OpReport) -> Value {
 
 impl Server {
     pub(crate) fn paint_solid(&mut self, arguments: &Value) -> ToolResult {
-        let args = Args::new(
-            arguments,
-            &[
-                "project",
-                "regions",
-                "color",
-                "opacity",
-                "children",
-                "analysis_revision",
-                "expected_revision",
-            ],
-        )?;
+        let args = Args::new(arguments, &with_project(SOLID_KEYS))?;
         let name = args.project()?;
-        let color = args
-            .string("color")?
-            .and_then(Rgb::from_hex)
-            .ok_or_else(|| input("color must be \"#RRGGBB\""))?;
-        let paint = SolidPaint {
-            analysis_revision: args.uint("analysis_revision", None, 1, u64::MAX)?,
-            regions: args.ids("regions")?,
-            children: args.children()?,
-            color,
-            opacity: args.opacity()?.unwrap_or(Opacity::FULL),
-        };
+        let request = solid(&args)?;
         let expected = args.expected()?;
         let dir = self.dir(name)?;
         let r = self
             .engine()?
-            .paint_solid(&dir, Actor::Agent, paint, expected)?;
-        Ok((op(name, &r), None))
+            .paint_batch(&dir, Actor::Agent, vec![request], expected)?;
+        Ok((op(name, &r[0]), None))
     }
 
     pub(crate) fn paint_material(&mut self, arguments: &Value) -> ToolResult {
-        let args = Args::new(
-            arguments,
-            &[
-                "project",
-                "regions",
-                "material",
-                "opacity",
-                "rotation_degrees",
-                "scale_percent",
-                "blend",
-                "children",
-                "analysis_revision",
-                "expected_revision",
-            ],
-        )?;
+        let args = Args::new(arguments, &with_project(MATERIAL_KEYS))?;
         let name = args.project()?;
-        let material = args
-            .string("material")?
-            .ok_or_else(|| input("material (an id from list_materials) is required"))?
-            .to_string();
-        let opacity = args.opacity()?;
-        let rotation = args.number("rotation_degrees")?;
-        let scale = args.number("scale_percent")?;
-        let blend = args
-            .string("blend")?
-            .map(|b| BlendMode::parse(b).ok_or_else(|| input("blend must be multiply or normal")))
-            .transpose()?;
-        let regions = args.ids("regions")?;
-        let children = args.children()?;
-        let analysis_revision = args.uint("analysis_revision", None, 1, u64::MAX)?;
         let mut expected = args.expected()?;
         let dir = self.dir(name)?;
-        // Overrides apply to the material's defaults, read at the revision
-        // the paint must still find.
-        let settings =
-            if opacity.is_some() || rotation.is_some() || scale.is_some() || blend.is_some() {
-                let at = match expected {
-                    Some(e) => e,
-                    None => planpaint::history(&dir)?.revision,
-                };
-                expected = Some(at);
-                let d = planpaint::material_defaults(&dir, &material)?;
-                Some(PatternSettings {
-                    opacity: opacity.unwrap_or(d.opacity),
-                    rotation_degrees: rotation.unwrap_or(d.rotation_degrees),
-                    scale_percent: scale.unwrap_or(d.scale_percent),
-                    blend: blend.unwrap_or(d.blend),
-                    ..d
-                })
-            } else {
-                None
-            };
-        let paint = MaterialPaint {
-            analysis_revision,
-            regions,
-            children,
-            material,
-            settings,
-        };
+        let request = material(&args, &dir, &mut expected)?;
         let r = self
             .engine()?
-            .paint_material(&dir, Actor::Agent, paint, expected)?;
-        Ok((op(name, &r), None))
+            .paint_batch(&dir, Actor::Agent, vec![request], expected)?;
+        Ok((op(name, &r[0]), None))
+    }
+
+    /// Several paints, all or nothing (task 4.2).
+    pub(crate) fn paint_batch(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(arguments, &["project", "paints", "expected_revision"])?;
+        let name = args.project()?;
+        let mut expected = args.expected()?;
+        let items = args
+            .0
+            .get("paints")
+            .and_then(Value::as_array)
+            .filter(|l| !l.is_empty() && l.len() <= MAX_BATCH)
+            .ok_or_else(|| {
+                input(format!(
+                    "paints must be an array of 1 to {MAX_BATCH} paints"
+                ))
+            })?;
+        let dir = self.dir(name)?;
+        let mut requests = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            let at = |e: ToolError| ToolError {
+                kind: e.kind,
+                message: format!("paint {}: {}", i + 1, e.message),
+            };
+            let kind = item.get("type").and_then(Value::as_str);
+            let request = match kind {
+                Some("solid") => {
+                    let keys = item_keys(SOLID_KEYS);
+                    solid(&Args::new(item, &keys).map_err(at)?).map_err(at)?
+                }
+                Some("material") => {
+                    let keys = item_keys(MATERIAL_KEYS);
+                    let a = Args::new(item, &keys).map_err(at)?;
+                    material(&a, &dir, &mut expected).map_err(at)?
+                }
+                _ => return Err(at(input("type must be solid or material"))),
+            };
+            requests.push(request);
+        }
+        let r = self
+            .engine()?
+            .paint_batch(&dir, Actor::Agent, requests, expected)?;
+        let ops: Vec<Value> = r
+            .iter()
+            .map(|o| {
+                json!({"op": o.op, "analysis_revision": o.analysis_revision,
+                    "pixels": o.pixels, "area_pt2": o.area_pt2})
+            })
+            .collect();
+        Ok((
+            json!({"contract": CONTRACT, "project": name,
+                "revision": r[0].project_revision, "paints": ops}),
+            None,
+        ))
     }
 
     pub(crate) fn undo_redo(&mut self, arguments: &Value, redo: bool) -> ToolResult {
@@ -475,6 +555,15 @@ pub(crate) fn tools(project: &Value) -> Vec<Value> {
                 "blend": {"enum": ["multiply", "normal"]},
                 "children": children, "analysis_revision": analysis, "expected_revision": expected}),
             &["regions", "material"],
+        ),
+        obj(
+            "paint_batch",
+            "Several paints at once, all or nothing: every item is checked (regions, approval, material, scale) and then all are recorded together as consecutive operations at one project revision; if any item is refused nothing is recorded and the error names it. Each paint stays undoable on its own.",
+            json!({"paints": {"type": "array", "minItems": 1, "maxItems": MAX_BATCH,
+                    "items": {"type": "object", "description": "A paint_solid or paint_material argument object without project and expected_revision, plus type.",
+                        "properties": {"type": {"enum": ["solid", "material"]}}, "required": ["type", "regions"]}},
+                "expected_revision": expected}),
+            &["paints"],
         ),
         obj(
             "undo",

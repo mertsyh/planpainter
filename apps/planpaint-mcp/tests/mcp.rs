@@ -199,6 +199,7 @@ fn protocol_and_scope() {
             "get_region_preview",
             "paint_solid",
             "paint_material",
+            "paint_batch",
             "undo",
             "redo",
             "get_history",
