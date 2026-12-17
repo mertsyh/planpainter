@@ -335,6 +335,12 @@ fn active_material(dir: &Path, id: &str) -> Result<Material> {
         .ok_or_else(|| err(ErrorKind::Input, format!("material {id:?} is not defined")))
 }
 
+/// The default pattern settings of active material `id`, for interfaces
+/// that override some of them (task 3.11).
+pub fn material_defaults(dir: &Path, id: &str) -> Result<PatternSettings> {
+    Ok(active_material(dir, id)?.defaults)
+}
+
 /// Records the user's approval of regions for agent paints (D-024). There
 /// is no agent variant: user interfaces call this only on a person's
 /// explicit request, and the MCP server never exposes it.

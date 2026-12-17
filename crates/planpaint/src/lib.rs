@@ -15,18 +15,20 @@ use serde::Serialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod history;
 mod material;
 mod paint;
 mod pdf;
 mod quality;
 pub(crate) mod scale;
 
+pub use history::{HistoryEntry, HistoryReport, history};
 pub use material::{
     BlendMode, MaterialReport, MaterialRequest, SettingsReport, define_material, materials,
 };
 pub use paint::{
     Composition, EffectivePaint, Layers, LegendEntry, MaterialPaint, OpReport, PaintFill,
-    PaintLayer, SolidPaint, approve_regions, effective_paints, redo, undo,
+    PaintLayer, SolidPaint, approve_regions, effective_paints, material_defaults, redo, undo,
 };
 pub use pdf::{PageCheck, PdfExport};
 pub use planpaint_domain::BarrierSource;

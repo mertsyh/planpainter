@@ -79,7 +79,7 @@ Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; 
 - [x] 3.10 Quality validation reports: boundary safety and line preservation, measured per pixel class (QUALITY_METRICS).
 
 **3D — Interface**
-- [ ] 3.11 CLI `paint`, `undo`, `redo`, `history` and `export` commands (`--json`). MCP paint tools follow in Phase 4.
+- [x] 3.11 CLI `paint`, `undo`, `redo`, `history` and `export` commands (`--json`). MCP paint tools follow in Phase 4.
 
 **Backlog from Phase 2**
 - Door-swing arcs and stair treads split rooms (task 2.11); until fixed, a paint target may list several regions.
@@ -847,6 +847,17 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
 - **Metric note:** `metrics::export`'s `ink_preserved` expects ink inside rooms to be multiplied as a vector overlay does; the engine never paints ink, so grey ink is "lighter than expected" there (rate 0.28) while keeping its original darkness. It is recorded, not asserted; line preservation is asserted as `dark_lightened == 0`.
 - **Tests:** unit test of the classes with negative controls (changed outside pixel, lightened line); fixture goldens; real-plan report. Workspace with PDFium: 264 passed. fmt, clippy, check-deps and `cargo deny` are clean.
 - **Known limitations:** without truth the report cannot see paint in the wrong room (a merged region painted as one) or rooms left unpainted; those need labelled plans (2.11). No CLI command yet (3.11).
+
+### 3.11 — CLI painting commands (2026-12-17)
+- **Changed:**
+  - CLI (`apps/planpaint-cli/src/paint.rs`), all with `--json` and `--expect-revision` for writes:
+    - `paint --region ID[,ID] (--color #RRGGBB | --material ID) [--opacity] [--children include|exclude|IDS] [--analysis REV] [--rotation] [--scale-percent] [--blend]`; material overrides apply to the material's defaults, read at the revision the paint must still find;
+    - `undo`, `redo`, `history` (every operation, `*` for active ones, the redo target);
+    - `export [--format png|tiff|pdf] [--page] [--dpi] [--layers drawing,solid,material,annotations] [--out]`: PNG/TIFF return the legend and the 3.10 quality report; PDF returns the 3.9 per-page check and warns when not aligned. `--page`/`--layers` with pdf are usage errors (the PDF covers every page with its drawing).
+    - `scale` and `material` (show or set the page scale; list or define materials). Not named in the task, but material paints cannot be used without them, and the facade already had both.
+  - Facade: `history(dir) -> HistoryReport` (operations with actor, type, active flag, targets and a one-line summary; head, undo/redo availability) and `material_defaults(dir, id)`.
+- **Tests:** `apps/planpaint-cli/tests/paint.rs`: usage errors without PDFium; with PDFium the whole workflow on `apartment` (analyze, solid paint, material without scale refused, stale `--expect-revision` is a conflict, scale, material paint with overrides, history, undo/redo, PNG with annotations, TIFF header, PDF aligned with the source as a byte prefix). Tried by hand on the real plan: two paints, undo/redo, annotated PNG with legend and "quality: safe", PDF with 0 core failures. Workspace with PDFium: 266 passed. fmt, clippy, check-deps and `cargo deny` are clean.
+- **Known limitations:** pattern offset, anchor, tint and seed overrides, and material origin URL, are not exposed on the CLI (the facade takes them); `approve_regions` has no CLI command yet (agents come with Phase 4). **Phase 3 is complete.**
 
 ## Rules
 

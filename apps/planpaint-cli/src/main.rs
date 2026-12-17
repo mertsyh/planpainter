@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod paint;
+
 const USAGE: &str = "\
 usage: planpaint [--pdfium <pdfium.dll>] <command> [options]
 
@@ -31,13 +33,38 @@ commands:
   regions <project-dir> [--revision R] [--preview ID] [--budget-mib M]
       List the regions of an analysis (default: the latest); --preview writes
       exports/analysis-<REV>-region-<ID>.png.
+  scale <project-dir> [--page N] [--ratio N [--source declared|manual] | --calibrate X0,Y0,X1,Y1 --length-m L]
+      Show or set the page's drawing scale (needed for materials). Points
+      are page points.
+  material <project-dir> [--id ID --texture FILE --tile-m W,H [--category C] [--license L]]
+      List materials, or define one from a PNG/JPEG texture whose tile is
+      W x H metres.
+  paint <project-dir> --region ID[,ID...] (--color #RRGGBB | --material ID)
+        [--opacity O] [--children include|exclude|ID,...] [--analysis REV]
+        [--rotation DEG] [--scale-percent P] [--blend multiply|normal]
+      Paint regions of an analysis (default: the latest). Enclosed regions
+      (furniture) are painted too unless --children says otherwise.
+      --rotation, --scale-percent and --blend override a material's defaults.
+  undo <project-dir> / redo <project-dir>
+      Undo the newest active operation, or redo the newest undone one.
+  history <project-dir>
+      List every operation; * marks the active ones.
+  export <project-dir> [--format png|tiff|pdf] [--page N] [--dpi D]
+         [--layers drawing,solid,material,annotations] [--out STEM]
+      png/tiff: the painted page with its legend and quality report, to
+      exports/<STEM>.<ext> (default layers: drawing,solid,material).
+      pdf: the source PDF with every page's paint as a vector overlay,
+      reopened and checked, to exports/<STEM>.pdf (default STEM painted).
 
 options:
   --json        machine-readable output
   --page N      1-based page number (default 1)
   --dpi D       render resolution (default 150; a whole number for analyze)
   --tile CORE   render in CORE x CORE pixel tiles (default: whole page)
-  --pdfium P    absolute path to pdfium.dll (default: PLANPAINT_PDFIUM_DLL)";
+  --pdfium P    absolute path to pdfium.dll (default: PLANPAINT_PDFIUM_DLL)
+  --budget-mib M          memory budget (default 1024)
+  --expect-revision R     refuse a write unless the project is at revision R
+                          (scale, material, paint, undo, redo)";
 
 /// Parsed command line. Options are `--key value` except the flag `--json`.
 struct Args {
@@ -319,6 +346,13 @@ fn run(mut args: Args, pdfium: Option<PathBuf>) -> Result<(Value, String), Failu
                 }
             }
         }
+        "scale" => paint::scale(args, || start(pdfium)),
+        "material" => paint::material(args),
+        "paint" => paint::paint(args, || start(pdfium)),
+        "undo" => paint::undo_redo(args, false),
+        "redo" => paint::undo_redo(args, true),
+        "history" => paint::history(args),
+        "export" => paint::export(args, || start(pdfium)),
         other => Err(usage(format!("unknown command {other:?}"))),
     }
 }
