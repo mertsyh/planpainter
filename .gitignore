@@ -31,3 +31,6 @@ Thumbs.db
 
 # Private local test plans (never committed)
 /testpdfs/
+
+# Local texture library (large, licence unknown)
+/textures/
