@@ -336,6 +336,9 @@ fn layers(v: &str) -> Result<Layers, Failure> {
 
 pub(crate) fn export(mut args: Args, engine: impl FnOnce() -> Result<Engine, Failure>) -> Outcome {
     let dir = args.dir(0, "project-dir").map_err(usage)?;
+    // Whether --page was given at all: `--format pdf --page 1` must not
+    // quietly export every page (Codex 3D review).
+    let page_given = args.options.iter().any(|(k, _)| k == "page");
     let page = args.page()?;
     let dpi: Option<u32> = args.optional("dpi")?;
     let budget = args.budget()?;
@@ -346,7 +349,7 @@ pub(crate) fn export(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fai
     };
     let stem = args.take("out");
     args.finish(1).map_err(usage)?;
-    if format == "pdf" && (layers.is_some() || page != 0) {
+    if format == "pdf" && (layers.is_some() || page_given) {
         return Err(usage(
             "pdf exports every painted page with its drawing; --page and --layers apply to png and tiff"
                 .into(),
@@ -408,7 +411,7 @@ pub(crate) fn export(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fai
         )
     });
     let path = c.preview.export_as(&dir, &stem, image)?;
-    let quality = engine.quality(&dir, page, Some(c.preview.dpi as u32), budget)?;
+    let quality = &c.quality;
     let mut text = format!(
         "wrote {} ({} x {} px, revision {})",
         path.display(),

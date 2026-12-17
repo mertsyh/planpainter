@@ -561,6 +561,8 @@ pub struct Composition {
     pub preview: crate::Preview,
     pub layers: Layers,
     pub legend: Vec<LegendEntry>,
+    /// Boundary safety and line preservation of this image (task 3.10).
+    pub quality: crate::QualityReport,
 }
 
 impl Engine {
@@ -609,7 +611,6 @@ impl Engine {
         let paints = paints(&fills, &textures);
         let mut image = planpaint_raster::compose::compose_paints(&base, &top, &paints)
             .map_err(|e| err(ErrorKind::Engine, e))?;
-        drop(base);
         let mut counts = vec![0u64; legend.len()];
         for &t in &top {
             if let Some(c) = (t as usize).checked_sub(1).and_then(|k| counts.get_mut(k)) {
@@ -648,6 +649,10 @@ impl Engine {
                 });
             }
         }
+        // The quality report of exactly this image and snapshot, on the
+        // buffers already held (Codex 3D review).
+        let quality =
+            crate::quality::measure(page, revision, dpi, layers, &base, &top, &legend, &image);
         Ok(Composition {
             preview: crate::Preview {
                 revision,
@@ -656,6 +661,7 @@ impl Engine {
             },
             layers,
             legend,
+            quality,
         })
     }
 

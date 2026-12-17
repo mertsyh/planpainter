@@ -859,6 +859,9 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
 - **Tests:** `apps/planpaint-cli/tests/paint.rs`: usage errors without PDFium; with PDFium the whole workflow on `apartment` (analyze, solid paint, material without scale refused, stale `--expect-revision` is a conflict, scale, material paint with overrides, history, undo/redo, PNG with annotations, TIFF header, PDF aligned with the source as a byte prefix). Tried by hand on the real plan: two paints, undo/redo, annotated PNG with legend and "quality: safe", PDF with 0 core failures. Workspace with PDFium: 266 passed. fmt, clippy, check-deps and `cargo deny` are clean.
 - **Known limitations:** pattern offset, anchor, tint and seed overrides, and material origin URL, are not exposed on the CLI (the facade takes them); `approve_regions` has no CLI command yet (agents come with Phase 4). **Phase 3 is complete.**
 
+### Stage 3C/3D review fixes (2026-12-17)
+- Codex review of 3.10–3.11 (`docs/CODEX_3D_REVIEW.md`): 5 High, all fixed. Quality is measured on the exported composition (same layers, labels, snapshot and buffers); per-paint line contrast catches dark paints that hide lines; `--format pdf --page N` is refused. Workspace with PDFium: 267 passed; fmt and clippy clean.
+
 ## Rules
 
 - Do not implement future-phase features just because they seem convenient.

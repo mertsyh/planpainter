@@ -89,6 +89,10 @@ fn usage_errors_of_painting_commands() {
         "usage"
     );
     assert_eq!(
+        fails(&["export", "x", "--format", "pdf", "--page", "1", "--json"]),
+        "usage"
+    );
+    assert_eq!(
         fails(&["export", "x", "--layers", "ink", "--json"]),
         "usage"
     );
