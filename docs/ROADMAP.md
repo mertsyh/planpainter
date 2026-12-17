@@ -48,7 +48,7 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 - [x] Region preview and annotated overview generation.
 - [x] Confidence features and uncertainty states.
 - [x] Region split/merge/refine and barrier primitives.
-- [ ] Visual regression test set (task 2.11: needs one real plan with maintainer-labelled room outlines).
+- [x] Visual regression test set, including one real plan with maintainer-labelled rooms (task 2.11).
 - [x] Thin MCP slice: open project, inspect page, list regions (validates DTOs with an agent client; D-025).
 
 **Exit criteria:** regions are inspectable and masks can be evaluated against ground truth fixtures.

@@ -59,6 +59,41 @@ impl LabelMap {
         )
     }
 
+    /// Reads a map written by [`Self::to_png16`] (real-plan truth, task 2.11).
+    /// The DPI is not stored in the PNG and is given by the caller.
+    pub fn from_png16(bytes: &[u8], dpi: u32) -> Result<Self, String> {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .map_err(|e| e.to_string())?;
+        let info = reader.info();
+        let (width, height) = (info.width, info.height);
+        if (info.color_type, info.bit_depth) != (png::ColorType::Grayscale, png::BitDepth::Sixteen)
+        {
+            return Err("label maps are 16-bit grayscale".into());
+        }
+        if u64::from(width) * u64::from(height) > MAX_PIXELS {
+            return Err(format!("{width} x {height} exceeds MAX_PIXELS"));
+        }
+        let size = reader.output_buffer_size().ok_or("image too large")?;
+        let mut buf = vec![0; size];
+        reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+        let data = buf
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_be_bytes(c))
+            .collect::<Vec<_>>();
+        if data.len() != width as usize * height as usize {
+            return Err("label map size mismatch".into());
+        }
+        Ok(Self {
+            dpi,
+            width,
+            height,
+            data,
+        })
+    }
+
     /// Colour preview for humans. Not used by metrics.
     pub fn to_preview_png(&self) -> Result<Vec<u8>, png::EncodingError> {
         const ROOM_COLOURS: [[u8; 3]; 8] = [
@@ -233,5 +268,19 @@ mod tests {
         big.page.width_pt = 100_000.0;
         big.page.height_pt = 100_000.0;
         assert!(rasterize(&big, 300).is_err());
+    }
+
+    #[test]
+    fn png16_round_trips() {
+        let map = LabelMap {
+            dpi: 150,
+            width: 3,
+            height: 2,
+            data: vec![0, 1, 2, 300, LABEL_IGNORE, 65_534],
+        };
+        let back = LabelMap::from_png16(&map.to_png16().unwrap(), 150).unwrap();
+        assert_eq!(back, map);
+        let preview = map.to_preview_png().unwrap();
+        assert!(LabelMap::from_png16(&preview, 150).is_err(), "RGB is refused");
     }
 }

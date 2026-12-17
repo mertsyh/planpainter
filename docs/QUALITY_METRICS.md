@@ -87,6 +87,7 @@ Require successful reopening, identical page count and geometry, expected text e
   - a preview image reviewed by a human when the hash changes.
 
   Metric-based pass/fail applies only to labelled fixtures.
+- **Labelled real plans (task 2.11)** are the exception: the maintainer labels rooms as region ids of one analysis, which is frozen into a private truth map in `testpdfs/`. Ink and unassigned pixels are ignored, so these measure merges, fragments and missing rooms only, not spill or boundary accuracy. See `crates/planpaint/tests/real_plan.rs`.
 
 ## 2. Implementation ownership
 

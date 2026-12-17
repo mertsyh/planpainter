@@ -55,7 +55,7 @@ Split into stages; each stage ends green (tests, clippy, check-deps, deny) and w
 **2E — Interfaces and evaluation**
 - [x] 2.9 Region preview and annotated overview images.
 - [x] 2.10 CLI `analyze` and `regions` commands (`--json`).
-- [ ] 2.11 Visual regression set, including one real plan with labelled truth (maintainer-provided room outlines).
+- [x] 2.11 Visual regression set, including one real plan with labelled truth (maintainer-provided room outlines).
 - [x] 2.12 Thin MCP slice: open project, inspect page, list regions (D-025).
 
 ## Task reporting format
@@ -696,6 +696,20 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
 9. **New (fix check): aggregate tree scans in `list_projects`:** fixed. Listing does not scan project trees; it reads only manifests that are not links. Aliases are refused, so one tree cannot be scanned many times. Tested; removing the alias check fails the test.
 - ADR 0006 updated: link-free projects, negotiated versions, in-memory previews, storing only after a complete analysis.
 - Workspace with PDFium: 202 passed. fmt and clippy are clean.
+
+### 2.11 — Real-plan labelled truth (2026-12-17)
+- **Changed:**
+  - The maintainer labelled the roof-terrace plan (`ezgi-cati.pdf`) on the numbered overview: bathroom = 18 + 73, the stair treads belong to stair 31, door swings are floor, and the proposed barrier in 17 is wrong (no wall there). Unmarked candidates are taken as the algorithm found them.
+  - `testpdfs/ezgi-cati.rooms.json` (private, git-ignored) names 16 rooms as region ids of that analysis, with anchors that check the ids, an optional page-point box (the stair) and ignored regions (401, 615: unclear).
+  - `crates/planpaint/tests/real_plan.rs`: with `PLANPAINT_TRUTH=1` it freezes the spec into a 16-bit truth map (`testpdfs/ezgi-cati.truth-150dpi.png`, with a preview). Later runs measure the current segmenter against that frozen map, so the truth no longer depends on region ids. Metrics are compared with a private golden (`PLANPAINT_BLESS=1` to re-bless). Without PDFium or the private files the test prints SKIP.
+  - `planpaint_testkit::raster::LabelMap::from_png16`.
+- **Result (150 dpi, default profile):** 16 rooms, none missing, none merged; mean IoU 0.93, minimum 0.44.
+  - Clean (IoU 1.0): terrace with all furniture, 11 other rooms.
+  - Known failures, asserted by the test: the stair is shattered by its treads (32 fragments, IoU 0.44); door swings split rooms (bathroom 0.85, room 171 0.74, interior 17 0.98 with 2 fragments); a fixture splits room 397 (0.89).
+  - Assessment: region 17 is marked `merged` and gets one gap proposal, which is a false positive (no wall there). Not yet measured by the test.
+- **Limits:** ink pixels and unassigned regions are ignored, so this truth measures merges, fragments and missing rooms, not spill or boundary accuracy; and it starts from the algorithm's own regions, so it can under-report errors the maintainer did not mark.
+- **Tests:** PNG16 round trip; real-plan test with PDFium. Workspace with PDFium: 204 passed. fmt, clippy and check-deps are clean.
+- **Follow-ups (Phase 3 or a later vision task):** door-swing arcs and stair treads should not split rooms; proposals need a check against real plans.
 
 ## Rules
 
