@@ -31,6 +31,8 @@ The initial focus is high-quality coloring of PDF-based architectural floor plan
 
 Contributors and coding agents: start with the canonical reading list in [AI workflow](docs/AI_WORKFLOW.md) §1.
 
+- [Command-line usage](docs/CLI.md)
+- [MCP server for agents](docs/MCP.md)
 - [Project status](docs/PROJECT_STATUS.md)
 - [Project specification](docs/PROJECT_SPEC.md)
 - [Architecture](docs/ARCHITECTURE.md)

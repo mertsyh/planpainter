@@ -92,7 +92,7 @@ Goal: an MCP client completes a sample colouring workflow without touching pixel
 - [x] 4.4 `protect` operation (PROJECT_SPEC §5.6): user-marked areas no paint may cover. New operation type, so a file-format addition; design note first.
 
 **4B — Contract and tests**
-- [ ] 4.5 CLI and MCP contract documentation (`docs/CLI.md`, `docs/MCP.md`): commands, tools, JSON shapes, error kinds, exit codes; compact responses reviewed.
+- [x] 4.5 CLI and MCP contract documentation (`docs/CLI.md`, `docs/MCP.md`): commands, tools, JSON shapes, error kinds, exit codes; compact responses reviewed.
 - [ ] 4.6 End-to-end agent workflow test: a scripted JSON-RPC session (open, analyze, list, preview, paint, refused unapproved paint, undo, quality, export) against fixtures.
 
 ## Vision follow-ups (after Phase 4)
@@ -913,6 +913,10 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
   - CLI `protect` / `unprotect`; MCP `protect` (no `unprotect` tool).
 - **Tests:** store round trip and agent refusal; facade (`crates/planpaint/tests/protect.rs`): an earlier paint is hidden, a later batch paint of the same region stays hidden while another region paints, PDF has one fill and aligns, agent unprotect refused, user unprotect restores, undo re-protects, history types; CLI protect/unprotect; MCP protect by the agent on a region it may not paint. Workspace with PDFium: 273 passed. fmt, clippy, check-deps and `cargo deny` are clean.
 - **Known limitations:** a paint entirely inside protection is recorded and reported with its unclipped pixel count (the preview and legend show 0 visible pixels); `effective_paints` lists paints without clipping.
+
+### 4.5 — CLI and MCP documentation (2026-12-17)
+- **Changed:** `docs/CLI.md` (setup on Windows, conventions, exit codes and error kinds, workflow, every command with its JSON fields, quality report, PDF export, policies) and `docs/MCP.md` (setup for Claude Code and Claude Desktop, scope and safety, every tool with arguments and results, error kinds with what an agent should do, a sample session). Linked from the README. Responses were reviewed for compactness: region lists are paged, images are capped, previews never write files; no change needed.
+- **Tests:** documentation only; tool and argument lists checked against `tools/list` and `planpaint --help`.
 
 ## Rules
 

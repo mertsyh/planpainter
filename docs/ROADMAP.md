@@ -76,12 +76,12 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 
 **Goal:** expose stable engine capabilities to automation and AI agents.
 
-- [ ] CLI command contract and help documentation.
-- [ ] Full MCP server adapter.
+- [x] CLI command contract and help documentation (docs/CLI.md, docs/MCP.md).
+- [x] Full MCP server adapter (ADR 0006 transport; tasks 2.12, 4.1–4.4).
 - [x] Tools for open/inspect/detect/list/preview/paint/protect/undo/status/export (tasks 2.12, 4.1, 4.4).
 - [x] Batch operations (task 4.2).
-- [ ] Compact structured responses.
-- [ ] Tool input validation, project-root scoping, and path safety.
+- [x] Compact structured responses.
+- [x] Tool input validation, project-root scoping, and path safety (ADR 0006).
 - [ ] End-to-end agent workflow tests using mocked tool calls.
 
 **Exit criteria:** an MCP-compatible client can complete a sample coloring workflow without direct pixel manipulation.
