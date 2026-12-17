@@ -39,16 +39,16 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 
 **Goal:** detect candidate paintable regions without destructive changes.
 
-- [ ] Preprocessing profiles.
-- [ ] Line and boundary detection (raster; vector/text evidence where available, per D-022).
-- [ ] Conservative gap analysis and proposed barriers.
-- [ ] Connected-component/candidate-region extraction with containment hierarchy.
-- [ ] Region IDs and metadata.
-- [ ] Label-map and mask storage.
-- [ ] Region preview and annotated overview generation.
-- [ ] Confidence features and uncertainty states.
-- [ ] Region split/merge/refine and barrier primitives.
-- [ ] Visual regression test set.
+- [x] Preprocessing profiles.
+- [x] Line and boundary detection (raster; vector/text evidence where available, per D-022).
+- [x] Conservative gap analysis and proposed barriers.
+- [x] Connected-component/candidate-region extraction with containment hierarchy.
+- [x] Region IDs and metadata.
+- [x] Label-map and mask storage.
+- [x] Region preview and annotated overview generation.
+- [x] Confidence features and uncertainty states.
+- [x] Region split/merge/refine and barrier primitives.
+- [ ] Visual regression test set (task 2.11: needs one real plan with maintainer-labelled room outlines).
 - [x] Thin MCP slice: open project, inspect page, list regions (validates DTOs with an agent client; D-025).
 
 **Exit criteria:** regions are inspectable and masks can be evaluated against ground truth fixtures.
