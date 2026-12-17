@@ -75,7 +75,7 @@ Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; 
 
 **3C — Export and quality**
 - [x] 3.8 Layer composition (solid, material, annotations) and PNG/TIFF export.
-- [ ] 3.9 PDF overlay export (ADR 0002): vector Multiply fills by incremental update, raster overlay with soft mask for textures and for areas without a faithful outline; reopen and alignment validation.
+- [x] 3.9 PDF overlay export (ADR 0002): vector Multiply fills by incremental update, raster overlay with soft mask for textures and for areas without a faithful outline; reopen and alignment validation.
 - [ ] 3.10 Quality validation reports: boundary safety and line preservation, measured per pixel class (QUALITY_METRICS).
 
 **3D — Interface**
@@ -819,6 +819,21 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
   - Dependency: `flate2` used directly by `planpaint-store-fs` (already in the tree through `png`; no new crate).
 - **Tests:** TIFF round trip over several strips and grey/RGB, determinism, refused inputs (store); deepest-pixel anchors on an L shape (facade unit); with PDFium: default layers equal `painted`, the covered solid paint has 0 visible pixels, hiding materials restores the exact solid Multiply, no paint layers give the page, no drawing gives the colour on white, annotations change only the label box and the label sits inside the area, TIFF export matches its bytes. Manual: the exported TIFF decodes in Windows WIC to the same pixels as the PNG, at 150 dpi. Workspace with PDFium: 248 passed. fmt, clippy, check-deps and `cargo deny` are clean.
 - **Known limitations:** layer visibility is an export option, not stored in the project; the "protected linework/objects" layers of PROJECT_SPEC §5.6 are not separate (ink is never painted, which covers line protection for now); labels may overlap when paints are tiny or adjacent; no BigTIFF, no ICC profile in either format. CLI `export` comes with 3.11.
+
+### 3.9 — PDF overlay export (2026-12-17)
+- **Changed:**
+  - New adapter crate `planpaint-pdf-export` (ADR 0005, lopdf only): `write_overlays` writes paint into a copy of the source as an incremental update. Page contents become `[q] + original + [Q] + paint`; the paint stream maps page space with `page_to_user`; solid items are even-odd fills with an ExtGState (`/BM`, `/ca`); image items are RGB XObjects clipped by an even-odd outline. Resource names never reuse existing ones; every added name is verified. Encrypted sources are refused; signed sources (`/SigFlags` bit 1 or `/Perms`) are written and reported. The original bytes must be a prefix of the output.
+  - `planpaint_raster::trace::outline`: exact pixel-edge outlines (holes, diagonal pinches), straight runs merged. Because the outline reproduces the mask exactly, every effective paint area has a faithful vector outline, so solid paints never need the raster fallback.
+  - Facade `Engine::export_pdf(dir, dpi, stem, budget) -> PdfExport`: every page with active paints, composed as for the PNG (same index grid: later paints replace earlier ones, ink never covered). Solid → vector `/Multiply` fill; material → texture image at the composition dpi clipped by the outline, `/Multiply` or `/Darken` for the `normal` blend (equal to the PNG's `min(mix, page)` at any opacity). Report: revision, sizes, `signed_source`, `rasterized_textures`, per-page checks, `aligned`.
+  - Validation before writing: PDFium reopens the output (same page count, same geometry per page); each painted page is rendered in colour and compared with the reference composition over the *colour* render of the source, per class (QUALITY_METRICS §1.3 core radius): painted core, unpainted core, edge band; tolerance 6/255; a page is aligned when at most 1 ‰ of each core class fails. Misalignment is reported, not refused.
+  - `planpaint-pdf-pdfium`: `Worker::render_window_rgb` (colour render). `planpaint-raster`: `compose_paints_rgb` (per-channel reference over a colour page). `planpaint-store-fs`: `export_bytes`. Composition setup in `paint.rs` refactored into a shared `prepare` step.
+  - Finding: PDFium rounds an image's device box outward, so float error on an exact pixel edge added a pixel and stretched the texture by one (up to 25/255 off on 5 % of the area). Images are now drawn 0.01 px inside their box; the clip stays exact.
+- **Tests:** outline unit tests (exact area and even-odd membership on noise, holes, pinches); writer unit tests (content layout, shared states, inset image matrix, name collisions, signed source, bad requests); with PDFium: `apartment` with a solid and a rotated 70 % `normal` texture at 150 and 300 dpi, `apartment-combined` (Rotate 270, CropBox, UserUnit 2, white background), and the private real plan (`ezgi-cati.pdf`, AutoCAD, coloured pens): all aligned, 0 painted-core failures (max error 0–1), 0 unpainted core pixels changed, output byte-identical on repeat, original bytes a prefix; real plan +20 KB. Manual: the exported real plan and fixtures render correctly in the Windows PDF engine (`Windows.Data.Pdf`), a second viewer besides PDFium. Workspace with PDFium: 259 passed. fmt, clippy, check-deps and `cargo deny` are clean.
+- **Known limitations:**
+  - Outlines follow the composition pixels (staircase edges at the composition dpi; export at a higher dpi for finer edges). Under very thin vector lines a hairline of paper can show at high zoom, because ink pixels of the analysis are never painted.
+  - Textures are raster images (reported as `rasterized_textures`); file size grows with painted area and dpi (apartment: +214 KB at 150 dpi, +713 KB at 300 dpi).
+  - The PNG pipeline is grey: colour pens are kept in the PDF export but not in PNG/TIFF exports.
+  - Not yet tested: existing transparency groups, annotations, object streams in sources, Acrobat/pdf.js/macOS viewers, a PDF validator (qpdf/veraPDF). The per-class report is the start of 3.10.
 
 ## Rules
 

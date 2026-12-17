@@ -106,13 +106,26 @@ pub fn export_image(
     if !valid_stem(stem) {
         return Err(Error::InvalidExport(format!("file name {stem:?}")));
     }
+    let bytes = encode_image(image, dpi, format)?;
+    export_bytes(dir, stem, format.extension(), &bytes)
+}
+
+/// Writes finished export bytes to `exports/<stem>.<extension>` atomically
+/// and returns the path (an existing export of that name is replaced).
+/// `extension` is `png`, `tiff` or `pdf`.
+pub fn export_bytes(dir: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Result<PathBuf> {
+    if !valid_stem(stem) {
+        return Err(Error::InvalidExport(format!("file name {stem:?}")));
+    }
+    if !matches!(extension, "png" | "tiff" | "pdf") {
+        return Err(Error::InvalidExport(format!("extension {extension:?}")));
+    }
     let exports = dir.join("exports");
     if !exports.is_dir() {
         return Err(Error::NotAProject(dir.to_path_buf()));
     }
-    let bytes = encode_image(image, dpi, format)?;
-    let path = exports.join(format!("{stem}.{}", format.extension()));
-    write_atomic(&path, &bytes)?;
+    let path = exports.join(format!("{stem}.{extension}"));
+    write_atomic(&path, bytes)?;
     // Fail loudly if the rename did not land where expected.
     std::fs::metadata(&path).map_err(io(&path))?;
     Ok(path)

@@ -51,4 +51,8 @@ Measured in 0.6 by re-rendering every output with PDFium.
   - **Encrypted PDFs:** lopdf rejects incremental saves of still-encrypted input; that becomes a clear error.
   - **Existing transparency groups, annotations and object/xref streams** have not been tested.
   - **No PDF validator** (qpdf/veraPDF) has been run on the output yet.
+- **Implementation (task 3.9, 2026-12-17):**
+  - The effective paint area is traced along pixel edges, which represents the mask exactly; so solid paints always use decision 1 (vector Multiply) and decision 2 is not needed for them.
+  - Textures are RGB images clipped by the same outline (a clip path in place of a soft mask), `/Multiply` or `/Darken`. Images are drawn 0.01 px inside their box, because PDFium rounds the device box outward and otherwise stretches the image by a pixel.
+  - Measured on the fixtures (including Rotate 270 + CropBox + UserUnit 2) and one real AutoCAD plan: 0 failing core pixels against the reference composition over the colour source render. The Windows PDF engine renders the output correctly as a second viewer. Signed sources are written with a warning; encrypted sources are refused.
 - **Follow-up:** a viewer check in Phase 3 with the export implementation, a signed-PDF policy, and a validator in CI if its licence fits D-016.

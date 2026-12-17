@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 mod material;
 mod paint;
+mod pdf;
 pub(crate) mod scale;
 
 pub use material::{
@@ -26,6 +27,7 @@ pub use paint::{
     Composition, EffectivePaint, Layers, LegendEntry, MaterialPaint, OpReport, PaintFill,
     PaintLayer, SolidPaint, approve_regions, effective_paints, redo, undo,
 };
+pub use pdf::{PageCheck, PdfExport};
 pub use planpaint_domain::BarrierSource;
 pub use planpaint_domain::{Actor, ChildPolicy, DrawingScale, Opacity, RatioSource, Rgb};
 pub use planpaint_domain::{Anchor, PatternSettings};

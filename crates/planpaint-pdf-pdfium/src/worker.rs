@@ -4,7 +4,7 @@
 #[allow(unsafe_code)]
 mod ffi;
 
-use crate::{DocId, Error, Gray8, Inspection, PageError, Result, metadata};
+use crate::{DocId, Error, Gray8, Inspection, PageError, Result, Rgb8, metadata};
 use planpaint_domain::{PageEvidence, PageGeometry, RasterGrid, UserRect, Window};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -25,6 +25,7 @@ enum Request {
     PageCount(DocId, Reply<usize>),
     Inspect(DocId, usize, Reply<Inspection>),
     Render(DocId, usize, f64, Window, Reply<Gray8>),
+    RenderRgb(DocId, usize, f64, Window, Reply<Rgb8>),
     Evidence(DocId, usize, Reply<PageEvidence>),
     Close(DocId, Reply<()>),
     Shutdown,
@@ -135,6 +136,17 @@ impl Worker {
         self.call(|reply| Request::Render(doc, page, dpi, window, reply))
     }
 
+    /// Like [`Worker::render_window`], in colour (8-bit sRGB-encoded RGB).
+    pub fn render_window_rgb(
+        &self,
+        doc: DocId,
+        page: usize,
+        dpi: f64,
+        window: Window,
+    ) -> Result<Rgb8> {
+        self.call(|reply| Request::RenderRgb(doc, page, dpi, window, reply))
+    }
+
     /// Vector paths and text of one page, in canonical page space.
     pub fn evidence(&self, doc: DocId, page: usize) -> Result<PageEvidence> {
         self.call(|reply| Request::Evidence(doc, page, reply))
@@ -216,6 +228,12 @@ impl<'a> OpenDocument<'a> {
         let matrix = render_matrix(&geometry, dpi, window)?;
         self.native.render(page, window, matrix)
     }
+
+    fn render_rgb(&self, page: usize, dpi: f64, window: Window) -> Result<Rgb8> {
+        let geometry = self.inspect(page)?.geometry;
+        let matrix = render_matrix(&geometry, dpi, window)?;
+        self.native.render_rgb(page, window, matrix)
+    }
 }
 
 fn serve(library: &ffi::Library, rx: Receiver<Request>) {
@@ -258,6 +276,13 @@ fn serve(library: &ffi::Library, rx: Receiver<Request>) {
                     .get(&id)
                     .ok_or(Error::UnknownDocument(id))
                     .and_then(|doc| doc.render(page, dpi, window));
+                let _ = reply.send(result);
+            }
+            Request::RenderRgb(id, page, dpi, window, reply) => {
+                let result = documents
+                    .get(&id)
+                    .ok_or(Error::UnknownDocument(id))
+                    .and_then(|doc| doc.render_rgb(page, dpi, window));
                 let _ = reply.send(result);
             }
             Request::Evidence(id, page, reply) => {

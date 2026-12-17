@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 planpaint-application = { path = "../planpaint-application" }
 planpaint-domain = { path = "../planpaint-domain" }
+planpaint-pdf-export = { path = "../planpaint-pdf-export" }
 planpaint-pdf-pdfium = { path = "../planpaint-pdf-pdfium" }
 planpaint-raster = { path = "../planpaint-raster" }
 planpaint-store-fs = { path = "../planpaint-store-fs" }

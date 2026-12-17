@@ -411,7 +411,7 @@ pub fn effective_paints(dir: &Path) -> Result<Vec<EffectivePaint>> {
 /// Calls `f` for each active paint (on `page`, if given), oldest first.
 /// Analyses on other pages are never loaded, and one analysis is kept at a
 /// time, so memory stays at one label map plus one mask (Codex 3A review).
-fn replay(
+pub(crate) fn replay(
     dir: &Path,
     history: &History,
     page: Option<usize>,
@@ -587,6 +587,68 @@ impl Engine {
         // One snapshot of the history for paints, materials and the scale,
         // reported with its revision (Codex 3B review).
         let (history, revision) = planpaint_store_fs::load_history_at(dir).map_err(history_err)?;
+        // The distance map for annotation anchors costs four bytes a pixel.
+        let extra = if layers.annotations { 4 } else { 0 };
+        let Prepared {
+            dpi,
+            base,
+            top,
+            fills,
+            textures,
+            mut legend,
+        } = self.prepare(dir, &history, page, dpi, layers, extra, budget_bytes)?;
+        let w = base.width();
+        let paints = paints(&fills, &textures);
+        let mut image = planpaint_raster::compose::compose_paints(&base, &top, &paints)
+            .map_err(|e| err(ErrorKind::Engine, e))?;
+        let mut counts = vec![0u64; legend.len()];
+        for &t in &top {
+            if let Some(c) = (t as usize).checked_sub(1).and_then(|k| counts.get_mut(k)) {
+                *c += 1;
+            }
+        }
+        for (entry, count) in legend.iter_mut().zip(counts) {
+            entry.visible_pixels = count;
+        }
+        if layers.annotations {
+            let anchors = deepest_pixels(&top, w, legend.len());
+            drop(top);
+            for (entry, anchor) in legend.iter_mut().zip(anchors) {
+                if let Some([x, y]) = anchor {
+                    entry.label_box = planpaint_vision::preview::stamp_number(
+                        &mut image,
+                        f64::from(x) + 0.5,
+                        f64::from(y) + 0.5,
+                        entry.number,
+                        label_scale(dpi),
+                    );
+                }
+            }
+        }
+        Ok(Composition {
+            preview: crate::Preview {
+                revision,
+                image,
+                dpi,
+            },
+            layers,
+            legend,
+        })
+    }
+
+    /// Renders the page and resolves its visible paints into an index grid
+    /// (see [`Engine::compose_layers`]), from one history snapshot.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare(
+        &self,
+        dir: &Path,
+        history: &History,
+        page: usize,
+        dpi: Option<u32>,
+        layers: Layers,
+        extra_bytes_per_pixel: u64,
+        budget_bytes: u64,
+    ) -> Result<Prepared> {
         let dpi = match dpi {
             Some(d) => f64::from(d),
             None => {
@@ -619,9 +681,9 @@ impl Engine {
             base = planpaint_raster::Gray8::filled(w, h, 255)
                 .map_err(|e| err(ErrorKind::Engine, format!("{e:?}")))?;
         }
-        // The index grid costs four bytes per pixel, and the distance map
-        // for annotation anchors as much again: hold them to the budget.
-        let grid_bytes = u64::from(w) * u64::from(h) * 4 * if layers.annotations { 2 } else { 1 };
+        // The index grid costs four bytes per pixel, plus what the caller
+        // needs per pixel afterwards: hold them to the budget.
+        let grid_bytes = u64::from(w) * u64::from(h) * (4 + extra_bytes_per_pixel);
         if grid_bytes > budget_bytes {
             return Err(err(
                 ErrorKind::Input,
@@ -631,15 +693,15 @@ impl Engine {
         let mut top = vec![0u32; w as usize * h as usize];
         // Materials and the scale as they are now: redefining a material or
         // the scale updates every paint that uses it.
-        let library: BTreeMap<String, Material> = active_materials(&history);
-        let scale = crate::scale::scale_in(&history, page);
+        let library: BTreeMap<String, Material> = active_materials(history);
+        let scale = crate::scale::scale_in(history, page);
         let mut fills: Vec<Fill> = Vec::new();
         let mut total_bytes = grid_bytes;
         // Texture sizes come from the stored PNG headers, never only from
         // the record (Codex 3B review).
         let mut sizes: BTreeMap<[u8; 32], (u32, u32)> = BTreeMap::new();
         let mut legend: Vec<LegendEntry> = Vec::new();
-        replay(dir, &history, Some(page), |p| {
+        replay(dir, history, Some(page), |p| {
             let shown = match p.fill {
                 PaintFill::Solid { .. } => layers.solid,
                 PaintFill::Material { .. } => layers.material,
@@ -752,58 +814,12 @@ impl Engine {
                 textures.insert(texture.0, t);
             }
         }
-        let paints: Vec<Paint<'_>> = fills
-            .iter()
-            .map(|f| match *f {
-                Fill::Solid(color, opacity) => Paint::Solid { color, opacity },
-                Fill::Pattern {
-                    texture,
-                    affine,
-                    tint,
-                    opacity,
-                    blend,
-                } => Paint::Pattern(Pattern {
-                    texture: &textures[&texture.0],
-                    affine,
-                    tint,
-                    opacity,
-                    blend,
-                }),
-            })
-            .collect();
-        let mut image = planpaint_raster::compose::compose_paints(&base, &top, &paints)
-            .map_err(|e| err(ErrorKind::Engine, e))?;
-        let mut counts = vec![0u64; legend.len()];
-        for &t in &top {
-            if let Some(c) = (t as usize).checked_sub(1).and_then(|k| counts.get_mut(k)) {
-                *c += 1;
-            }
-        }
-        for (entry, count) in legend.iter_mut().zip(counts) {
-            entry.visible_pixels = count;
-        }
-        if layers.annotations {
-            let anchors = deepest_pixels(&top, w, legend.len());
-            drop(top);
-            for (entry, anchor) in legend.iter_mut().zip(anchors) {
-                if let Some([x, y]) = anchor {
-                    entry.label_box = planpaint_vision::preview::stamp_number(
-                        &mut image,
-                        f64::from(x) + 0.5,
-                        f64::from(y) + 0.5,
-                        entry.number,
-                        label_scale(dpi),
-                    );
-                }
-            }
-        }
-        Ok(Composition {
-            preview: crate::Preview {
-                revision,
-                image,
-                dpi,
-            },
-            layers,
+        Ok(Prepared {
+            dpi,
+            base,
+            top,
+            fills,
+            textures,
             legend,
         })
     }
@@ -873,8 +889,45 @@ fn deepest_pixels(top: &[u32], width: u32, n: usize) -> Vec<Option<[u32; 2]>> {
     best.into_iter().map(|b| b.map(|(_, p)| p)).collect()
 }
 
+/// A page ready to compose: base render, index grid, resolved paints.
+pub(crate) struct Prepared {
+    pub(crate) dpi: f64,
+    pub(crate) base: planpaint_raster::Gray8,
+    /// 1-based index into `fills` per output pixel, 0 for none.
+    pub(crate) top: Vec<u32>,
+    pub(crate) fills: Vec<Fill>,
+    pub(crate) textures: BTreeMap<[u8; 32], planpaint_raster::Rgb8>,
+    pub(crate) legend: Vec<LegendEntry>,
+}
+
+/// The raster paints for `fills`, borrowing the loaded textures.
+pub(crate) fn paints<'a>(
+    fills: &[Fill],
+    textures: &'a BTreeMap<[u8; 32], planpaint_raster::Rgb8>,
+) -> Vec<Paint<'a>> {
+    fills
+        .iter()
+        .map(|f| match *f {
+            Fill::Solid(color, opacity) => Paint::Solid { color, opacity },
+            Fill::Pattern {
+                texture,
+                affine,
+                tint,
+                opacity,
+                blend,
+            } => Paint::Pattern(Pattern {
+                texture: &textures[&texture.0],
+                affine,
+                tint,
+                opacity,
+                blend,
+            }),
+        })
+        .collect()
+}
+
 /// A paint resolved for composition, before textures are loaded.
-enum Fill {
+pub(crate) enum Fill {
     Solid([u8; 3], f64),
     Pattern {
         texture: Sha256,

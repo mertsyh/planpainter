@@ -183,6 +183,39 @@ pub fn compose_paints(base: &Gray8, top: &[u32], paints: &[Paint<'_>]) -> Result
     Rgb8::new(w, base.height(), data)
 }
 
+/// Like [`compose_paints`] over a colour page, channel by channel: the
+/// blends PDF viewers apply (`/Multiply`, and `/Darken` for the `normal`
+/// pattern blend), used to check exported PDFs of colour drawings.
+pub fn compose_paints_rgb(base: &Rgb8, top: &[u32], paints: &[Paint<'_>]) -> Result<Rgb8> {
+    let w = base.width();
+    let data = base
+        .data()
+        .iter()
+        .zip(top)
+        .enumerate()
+        .map(
+            |(i, (&g, &t))| match paints.get((t as usize).wrapping_sub(1)) {
+                None => g,
+                Some(Paint::Solid { color, opacity }) => {
+                    std::array::from_fn(|k| multiply(g[k], color[k], *opacity))
+                }
+                Some(Paint::Pattern(p)) => {
+                    let t = p.sample(i as u32 % w, i as u32 / w);
+                    let a = p.opacity.clamp(0.0, 1.0);
+                    std::array::from_fn(|k| match p.blend {
+                        PatternBlend::Multiply => multiply(g[k], t[k], a),
+                        PatternBlend::Normal => {
+                            let mix = (f64::from(t[k]) * a + f64::from(g[k]) * (1.0 - a)).round();
+                            (mix as u8).min(g[k])
+                        }
+                    })
+                }
+            },
+        )
+        .collect();
+    Rgb8::new(w, base.height(), data)
+}
+
 /// Multiply blend of one channel.
 pub fn multiply(base: u8, color: u8, opacity: f64) -> u8 {
     let b = f64::from(base);
@@ -346,5 +379,12 @@ mod pattern_tests {
         ];
         let out = compose_paints(&base, &[1, 2, 2], &paints).unwrap();
         assert_eq!(out.data(), [[10, 20, 30], [255; 3], [0; 3]]);
+        // Over a grey page the colour version agrees; over colour ink each
+        // channel blends on its own.
+        let grey = Rgb8::new(3, 1, vec![[255; 3]; 3]).unwrap();
+        assert_eq!(compose_paints_rgb(&grey, &[1, 2, 2], &paints).unwrap(), out);
+        let red = Rgb8::new(3, 1, vec![[255, 0, 0], [255; 3], [255; 3]]).unwrap();
+        let out = compose_paints_rgb(&red, &[1, 0, 2], &paints).unwrap();
+        assert_eq!(out.data(), [[10, 0, 0], [255; 3], [0; 3]]);
     }
 }

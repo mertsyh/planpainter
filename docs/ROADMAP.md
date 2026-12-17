@@ -61,14 +61,14 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 - [x] Material schema (physical units, D-023). No bundled catalog (D-028 amended).
 - [x] Texture import from user files and agent-fetched files, with provenance and license (D-028).
 - [x] Texture mapping with pattern settings: angle, scale %, offset, anchor, opacity, tint, blend mode, seed (D-028).
-- [ ] Mask-aware clipping.
+- [x] Mask-aware clipping (exact outlines of the effective paint area, task 3.9).
 - [ ] Boundary safety and line protection.
 - [x] Layer composition (visibility of drawing, solid, material and annotation layers).
 - [x] Approval policy enforcement (D-024).
 - [x] Operation history and undo/redo.
 - [ ] Quality validation reports.
 - [x] PNG/TIFF export as appropriate.
-- [ ] PDF overlay export with reopen and alignment validation (D-018, D-025).
+- [x] PDF overlay export with reopen and alignment validation (D-018, D-025).
 
 **Exit criteria:** representative plans can be colored with measured boundary and line-preservation quality, and exported to PNG and aligned PDF.
 

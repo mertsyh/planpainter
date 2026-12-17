@@ -6,7 +6,7 @@
 //! - Pages borrow documents. Bitmap storage outlives its native bitmap.
 //! - No native handle or foreign-memory reference crosses the worker boundary.
 
-use crate::{Error, Gray8, Inspection, Result};
+use crate::{Error, Gray8, Inspection, Result, Rgb8};
 use pdfium_render::prelude::FPDF_BOOL;
 use pdfium_render::prelude::{
     FPDF_BITMAP, FPDF_DOCUMENT, FPDF_FILEACCESS, FPDF_PAGE, FPDF_PAGEOBJ_FORM, FPDF_PAGEOBJ_PATH,
@@ -215,6 +215,21 @@ impl Document<'_> {
         let layout = Layout::new(win.width, win.height)?;
         let page = self.page(index)?;
         page.render(layout, matrix)
+    }
+
+    /// Colour render (task 3.9: checking exported paint).
+    pub(super) fn render_rgb(&self, index: usize, win: Window, matrix: [f32; 6]) -> Result<Rgb8> {
+        let layout = Layout::new(win.width, win.height)?;
+        let page = self.page(index)?;
+        let words = page.render_bgrx(layout, matrix)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(layout.pixels)
+            .map_err(|_| Error::BitmapAllocation)?;
+        data.extend(words.into_iter().map(|word| {
+            let [blue, green, red, _] = word.to_ne_bytes();
+            [red, green, blue]
+        }));
+        Rgb8::new(layout.width as u32, layout.height as u32, data).map_err(|_| Error::BitmapLayout)
     }
 
     /// Paths and characters of one page in canonical page space.
@@ -654,6 +669,22 @@ impl Page<'_> {
     }
 
     fn render(&self, layout: Layout, m: [f32; 6]) -> Result<Gray8> {
+        let words = self.render_bgrx(layout, m)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(layout.pixels)
+            .map_err(|_| Error::BitmapAllocation)?;
+
+        data.extend(words.into_iter().map(|word| {
+            let [blue, green, red, _] = word.to_ne_bytes();
+            let sum = u16::from(blue) + u16::from(green) + u16::from(red);
+            ((sum + 1) / 3) as u8
+        }));
+
+        Gray8::new(layout.width as u32, layout.height as u32, data).map_err(|_| Error::BitmapLayout)
+    }
+
+    /// Renders into a white BGRx buffer, one native-endian word per pixel.
+    fn render_bgrx(&self, layout: Layout, m: [f32; 6]) -> Result<Vec<u32>> {
         let b = self.bindings;
         let format = PdfBitmapFormat::BGRx as i32;
 
@@ -727,18 +758,7 @@ impl Page<'_> {
         // PDFium does not own the external buffer. Release its access before
         // reading words through Rust.
         drop(bitmap);
-
-        let mut data = Vec::new();
-        data.try_reserve_exact(layout.pixels)
-            .map_err(|_| Error::BitmapAllocation)?;
-
-        data.extend(words.into_iter().map(|word| {
-            let [blue, green, red, _] = word.to_ne_bytes();
-            let sum = u16::from(blue) + u16::from(green) + u16::from(red);
-            ((sum + 1) / 3) as u8
-        }));
-
-        Gray8::new(layout.width as u32, layout.height as u32, data).map_err(|_| Error::BitmapLayout)
+        Ok(words)
     }
 }
 

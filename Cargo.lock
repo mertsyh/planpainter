@@ -528,6 +528,7 @@ version = "0.0.0"
 dependencies = [
  "planpaint-application",
  "planpaint-domain",
+ "planpaint-pdf-export",
  "planpaint-pdf-pdfium",
  "planpaint-raster",
  "planpaint-store-fs",
@@ -570,6 +571,13 @@ dependencies = [
  "planpaint",
  "planpaint-testkit",
  "serde_json",
+]
+
+[[package]]
+name = "planpaint-pdf-export"
+version = "0.0.0"
+dependencies = [
+ "lopdf",
 ]
 
 [[package]]
