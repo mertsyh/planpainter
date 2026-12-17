@@ -81,6 +81,26 @@ Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; 
 **3D — Interface**
 - [x] 3.11 CLI `paint`, `undo`, `redo`, `history` and `export` commands (`--json`). MCP paint tools follow in Phase 4.
 
+## Phase 4 — Agent interfaces
+
+Goal: an MCP client completes a sample colouring workflow without touching pixels (ROADMAP Phase 4; ADR 0006, D-024, D-027). A Codex review follows each stage.
+
+**4A — Agent painting**
+- [ ] 4.1 MCP painting tools on the ADR 0006 contract: `paint_solid`, `paint_material`, `undo`, `redo`, `get_history`, `list_materials`, `get_scale`/`set_scale`, `get_painted_preview` (in memory, with legend and quality report), `export` (PNG/TIFF/PDF into `exports/` with a validated stem). Agent actor throughout; D-024 refusals returned as structured errors; `expected_revision` on every write.
+- [ ] 4.2 Batch paints: several paints in one call, checked together and recorded as consecutive operations at one expected revision, all or nothing.
+- [ ] 4.3 Material import for agents within the root (no path arguments; ADR 0006). Needs a maintainer decision on where agent-supplied textures come from (a project inbox folder, or fetched by URL: network, so an ADR first).
+- [ ] 4.4 `protect` operation (PROJECT_SPEC §5.6): user-marked areas no paint may cover. New operation type, so a file-format addition; design note first.
+
+**4B — Contract and tests**
+- [ ] 4.5 CLI and MCP contract documentation (`docs/CLI.md`, `docs/MCP.md`): commands, tools, JSON shapes, error kinds, exit codes; compact responses reviewed.
+- [ ] 4.6 End-to-end agent workflow test: a scripted JSON-RPC session (open, analyze, list, preview, paint, refused unapproved paint, undo, quality, export) against fixtures.
+
+## Vision follow-ups (after Phase 4)
+
+Agreed with the maintainer on 2026-12-17: the room-splitting errors found in 2.11 are fixed after Phase 4, measured against the maintainer's labelled truth for `ezgi-cati.pdf` and the fixture goldens.
+- [ ] V.1 Door-swing arcs and stair treads must not split rooms: the stair one region (today 32 fragments, IoU 0.44), the bathroom and rooms 171, 17 and 397 whole; no regression on the fixtures.
+- [ ] V.2 Gap proposals checked against real plans: the false barrier in region 17 must go.
+
 **Backlog from Phase 2**
 - Door-swing arcs and stair treads split rooms (task 2.11); until fixed, a paint target may list several regions.
 - The gap proposal in a real plan was a false positive (task 2.11).
