@@ -22,7 +22,8 @@ pub use material::{
     BlendMode, MaterialReport, MaterialRequest, SettingsReport, define_material, materials,
 };
 pub use paint::{
-    EffectivePaint, OpReport, SolidPaint, approve_regions, effective_paints, redo, undo,
+    EffectivePaint, MaterialPaint, OpReport, PaintFill, SolidPaint, approve_regions,
+    effective_paints, redo, undo,
 };
 pub use planpaint_domain::BarrierSource;
 pub use planpaint_domain::{Actor, ChildPolicy, DrawingScale, Opacity, RatioSource, Rgb};

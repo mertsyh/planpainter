@@ -1,4 +1,4 @@
-//! Painting, approvals and history (tasks 3.1 and 3.2, ADR 0003, D-024).
+//! Painting, approvals and history (tasks 3.1, 3.2 and 3.6; ADR 0003, D-024).
 //!
 //! Approval policy (D-024, settled with the maintainer on 2026-12-17):
 //! - A user may paint any region; the paint itself is the approval.
@@ -14,9 +14,11 @@ use crate::{
     stored_grid, vision_err,
 };
 use planpaint_domain::{
-    Actor, BarrierSource, ChildPolicy, History, Opacity, OperationKind, RegionRef, Rgb,
+    Actor, Anchor, BarrierSource, BlendMode, ChildPolicy, History, Material, Opacity,
+    OperationKind, PatternSettings, RegionRef, Rgb, Sha256,
 };
 use planpaint_raster::CropMask;
+use planpaint_raster::compose::{Paint, Pattern, PatternBlend};
 use planpaint_store_fs::StoredAnalysis;
 use planpaint_vision::confidence;
 use serde::Serialize;
@@ -33,6 +35,33 @@ pub struct SolidPaint {
     pub children: ChildPolicy,
     pub color: Rgb,
     pub opacity: Opacity,
+}
+
+/// A material paint request (task 3.6).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialPaint {
+    /// Analysis whose region ids are named; the latest if `None`.
+    pub analysis_revision: Option<u64>,
+    /// Region ids (any order, duplicates removed).
+    pub regions: Vec<u32>,
+    pub children: ChildPolicy,
+    /// An active material id.
+    pub material: String,
+    /// This paint's pattern settings; the material's defaults if `None`.
+    pub settings: Option<PatternSettings>,
+}
+
+/// What an active paint puts on its area.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PaintFill {
+    Solid {
+        color: Rgb,
+        opacity: Opacity,
+    },
+    Material {
+        material: String,
+        settings: PatternSettings,
+    },
 }
 
 /// The outcome of a recorded operation.
@@ -58,8 +87,7 @@ pub struct EffectivePaint {
     pub page: usize,
     /// Analysis resolution the mask is drawn at.
     pub dpi: f64,
-    pub color: Rgb,
-    pub opacity: Opacity,
+    pub fill: PaintFill,
     /// Covered pixels on the analysis canvas; ink is never covered.
     pub mask: CropMask,
 }
@@ -81,7 +109,9 @@ fn approved(history: &History) -> BTreeSet<RegionRef> {
         .into_iter()
         .filter(|op| match op.kind {
             OperationKind::ApproveRegions { .. } => true,
-            OperationKind::PaintSolid { .. } => op.actor == Actor::User,
+            OperationKind::PaintSolid { .. } | OperationKind::PaintMaterial { .. } => {
+                op.actor == Actor::User
+            }
             OperationKind::SetScale { .. } | OperationKind::DefineMaterial(_) => false,
         })
         .flat_map(|op| op.kind.targets().iter().copied())
@@ -142,55 +172,86 @@ impl Engine {
         paint: SolidPaint,
         expected_revision: Option<u64>,
     ) -> Result<OpReport> {
-        let revision = current_revision(dir, expected_revision)?;
-        let stored = load_stored(dir, paint.analysis_revision)?;
-        let ids = sorted(&paint.regions);
-        let mask = planpaint_vision::paint::paint_mask(
-            &stored.labels,
-            &stored.regions,
-            &ids,
-            &paint.children,
+        let (color, opacity) = (paint.color, paint.opacity);
+        self.record_paint(
+            dir,
+            actor,
+            paint.analysis_revision,
+            &paint.regions,
+            paint.children,
+            expected_revision,
+            |_, targets, children| {
+                Ok(OperationKind::PaintSolid {
+                    targets,
+                    children,
+                    color,
+                    opacity,
+                })
+            },
         )
-        .map_err(vision_err)?;
+    }
+
+    /// Records a material paint (task 3.6). The material must be defined and
+    /// the page must have a drawing scale, since tiles have a real size.
+    pub fn paint_material(
+        &self,
+        dir: &Path,
+        actor: Actor,
+        paint: MaterialPaint,
+        expected_revision: Option<u64>,
+    ) -> Result<OpReport> {
+        let material = active_material(dir, &paint.material)?;
+        let settings = paint.settings.unwrap_or(material.defaults);
+        settings.validate().map_err(|e| err(ErrorKind::Input, e))?;
+        let id = paint.material;
+        self.record_paint(
+            dir,
+            actor,
+            paint.analysis_revision,
+            &paint.regions,
+            paint.children,
+            expected_revision,
+            |stored, targets, children| {
+                if crate::page_scale(dir, stored.page)?.is_none() {
+                    return Err(err(
+                        ErrorKind::Input,
+                        format!(
+                            "page {} has no drawing scale; set it before painting materials",
+                            stored.page + 1
+                        ),
+                    ));
+                }
+                Ok(OperationKind::PaintMaterial {
+                    targets,
+                    children,
+                    material: id,
+                    settings,
+                })
+            },
+        )
+    }
+
+    /// Checks targets and the approval policy, then appends the operation
+    /// `make` builds, at the revision the checks saw.
+    #[allow(clippy::too_many_arguments)]
+    fn record_paint(
+        &self,
+        dir: &Path,
+        actor: Actor,
+        analysis_revision: Option<u64>,
+        regions: &[u32],
+        children: ChildPolicy,
+        expected_revision: Option<u64>,
+        make: impl FnOnce(&StoredAnalysis, Vec<RegionRef>, ChildPolicy) -> Result<OperationKind>,
+    ) -> Result<OpReport> {
+        let revision = current_revision(dir, expected_revision)?;
+        let stored = load_stored(dir, analysis_revision)?;
+        let ids = sorted(regions);
+        let mask =
+            planpaint_vision::paint::paint_mask(&stored.labels, &stored.regions, &ids, &children)
+                .map_err(vision_err)?;
         if actor == Actor::Agent {
-            let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
-            let ok = approved(&history);
-            let grid = stored_grid(&stored);
-            let words = self.stored_words(dir, &stored)?;
-            let a = assess(&stored.labels, &stored.regions, &grid, &words)?;
-            let state: BTreeMap<u32, confidence::RegionState> =
-                a.regions.iter().map(|f| (f.region, f.state)).collect();
-            let refused: Vec<String> = ids
-                .iter()
-                .filter(|&&id| {
-                    let r = RegionRef {
-                        analysis_revision: stored.revision,
-                        region: id,
-                    };
-                    let candidate = state.get(&id) == Some(&confidence::RegionState::Candidate)
-                        && !near_agent_barrier(&stored, id);
-                    !candidate && !ok.contains(&r)
-                })
-                .map(|&id| {
-                    let why = match state.get(&id) {
-                        Some(confidence::RegionState::Candidate) => "closed by an agent barrier",
-                        Some(confidence::RegionState::Fragment) => RegionState::Fragment.name(),
-                        Some(confidence::RegionState::Merged) => RegionState::Merged.name(),
-                        None => "on the page border",
-                    };
-                    format!("{id} ({why})")
-                })
-                .collect();
-            if !refused.is_empty() {
-                return Err(err(
-                    ErrorKind::Approval,
-                    format!(
-                        "regions {} of analysis {} need the user's approval before an agent paints them",
-                        refused.join(", "),
-                        stored.revision
-                    ),
-                ));
-            }
+            self.check_agent_targets(dir, &stored, &ids)?;
         }
         let targets = ids
             .iter()
@@ -199,12 +260,7 @@ impl Engine {
                 region,
             })
             .collect();
-        let kind = OperationKind::PaintSolid {
-            targets,
-            children: paint.children,
-            color: paint.color,
-            opacity: paint.opacity,
-        };
+        let kind = make(&stored, targets, children)?;
         let (op, project_revision) =
             planpaint_store_fs::append(dir, actor, kind, Some(revision)).map_err(history_err)?;
         let pixels = mask.area();
@@ -216,6 +272,64 @@ impl Engine {
             area_pt2: pt2(pixels, stored.dpi),
         })
     }
+
+    /// D-024 for agents: every target is an approved region, or a candidate
+    /// not touched by an agent barrier.
+    fn check_agent_targets(&self, dir: &Path, stored: &StoredAnalysis, ids: &[u32]) -> Result<()> {
+        let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
+        let ok = approved(&history);
+        let grid = stored_grid(stored);
+        let words = self.stored_words(dir, stored)?;
+        let a = assess(&stored.labels, &stored.regions, &grid, &words)?;
+        let state: BTreeMap<u32, confidence::RegionState> =
+            a.regions.iter().map(|f| (f.region, f.state)).collect();
+        let refused: Vec<String> = ids
+            .iter()
+            .filter(|&&id| {
+                let r = RegionRef {
+                    analysis_revision: stored.revision,
+                    region: id,
+                };
+                let candidate = state.get(&id) == Some(&confidence::RegionState::Candidate)
+                    && !near_agent_barrier(stored, id);
+                !candidate && !ok.contains(&r)
+            })
+            .map(|&id| {
+                let why = match state.get(&id) {
+                    Some(confidence::RegionState::Candidate) => "closed by an agent barrier",
+                    Some(confidence::RegionState::Fragment) => RegionState::Fragment.name(),
+                    Some(confidence::RegionState::Merged) => RegionState::Merged.name(),
+                    None => "on the page border",
+                };
+                format!("{id} ({why})")
+            })
+            .collect();
+        if refused.is_empty() {
+            return Ok(());
+        }
+        Err(err(
+            ErrorKind::Approval,
+            format!(
+                "regions {} of analysis {} need the user's approval before an agent paints them",
+                refused.join(", "),
+                stored.revision
+            ),
+        ))
+    }
+}
+
+/// The active definition of material `id`.
+fn active_material(dir: &Path, id: &str) -> Result<Material> {
+    let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
+    history
+        .active()
+        .into_iter()
+        .rev()
+        .find_map(|op| match &op.kind {
+            OperationKind::DefineMaterial(m) if m.id == id => Some((**m).clone()),
+            _ => None,
+        })
+        .ok_or_else(|| err(ErrorKind::Input, format!("material {id:?} is not defined")))
 }
 
 /// Records the user's approval of regions for agent paints (D-024). There
@@ -306,14 +420,34 @@ fn replay(
         .collect();
     let mut cached: Option<StoredAnalysis> = None;
     for op in history.active() {
-        let OperationKind::PaintSolid {
-            targets,
-            children,
-            color,
-            opacity,
-        } = &op.kind
-        else {
-            continue;
+        let (targets, children, fill) = match &op.kind {
+            OperationKind::PaintSolid {
+                targets,
+                children,
+                color,
+                opacity,
+            } => (
+                targets,
+                children,
+                PaintFill::Solid {
+                    color: *color,
+                    opacity: *opacity,
+                },
+            ),
+            OperationKind::PaintMaterial {
+                targets,
+                children,
+                material,
+                settings,
+            } => (
+                targets,
+                children,
+                PaintFill::Material {
+                    material: material.clone(),
+                    settings: *settings,
+                },
+            ),
+            _ => continue,
         };
         let rev = targets[0].analysis_revision;
         if targets.iter().any(|t| t.analysis_revision != rev) {
@@ -346,8 +480,7 @@ fn replay(
             analysis_revision: rev,
             page: stored.page,
             dpi: stored.dpi,
-            color: *color,
-            opacity: *opacity,
+            fill,
             mask,
         })?;
     }
@@ -377,8 +510,12 @@ impl Engine {
                     .map(|s| (s.revision, (s.page, s.dpi)))
                     .collect();
                 for op in history.active() {
-                    if let OperationKind::PaintSolid { targets, .. } = &op.kind
-                        && let Some(&(p, d)) = dpis.get(&targets[0].analysis_revision)
+                    if let Some(t) = op.kind.targets().first()
+                        && matches!(
+                            op.kind,
+                            OperationKind::PaintSolid { .. } | OperationKind::PaintMaterial { .. }
+                        )
+                        && let Some(&(p, d)) = dpis.get(&t.analysis_revision)
                         && p == page
                     {
                         last = Some(d);
@@ -400,15 +537,96 @@ impl Engine {
             ));
         }
         let mut top = vec![0u32; w as usize * h as usize];
-        let mut colors = Vec::new();
+        // Materials and the scale as they are now: redefining a material or
+        // the scale updates every paint that uses it.
+        let library: BTreeMap<String, Material> = active_materials(dir)?;
+        let scale = crate::page_scale(dir, page)?;
+        let mut fills: Vec<Fill> = Vec::new();
+        let mut texture_bytes = 0u64;
         replay(dir, Some(page), |p| {
-            colors.push((p.color.0, p.opacity.get()));
-            let index = u32::try_from(colors.len())
+            let fill = match p.fill {
+                PaintFill::Solid { color, opacity } => Fill::Solid(color.0, opacity.get()),
+                PaintFill::Material { material, settings } => {
+                    let m = library.get(&material).ok_or_else(|| {
+                        err(
+                            ErrorKind::Project,
+                            format!("{}: material {material:?} is not defined", p.op),
+                        )
+                    })?;
+                    let mpp = scale.as_ref().map(|s| s.meters_per_point).ok_or_else(|| {
+                        err(
+                            ErrorKind::Project,
+                            format!("{}: page {} has no drawing scale", p.op, page + 1),
+                        )
+                    })?;
+                    let region_origin = {
+                        let [x0, y0, ..] = p.mask.bbox();
+                        let k = 72.0 / p.dpi;
+                        [f64::from(x0) * k, f64::from(y0) * k]
+                    };
+                    let affine = pattern_affine(m, &settings, mpp, dpi, region_origin);
+                    if !fills.iter().any(
+                        |f| matches!(f, Fill::Pattern { texture, .. } if *texture == m.texture),
+                    ) {
+                        texture_bytes +=
+                            u64::from(m.texture_px[0]) * u64::from(m.texture_px[1]) * 3;
+                    }
+                    Fill::Pattern {
+                        texture: m.texture,
+                        affine,
+                        tint: settings.tint.map(|t| t.0),
+                        opacity: settings.opacity.get(),
+                        blend: match settings.blend {
+                            BlendMode::Multiply => PatternBlend::Multiply,
+                            BlendMode::Normal => PatternBlend::Normal,
+                        },
+                    }
+                }
+            };
+            fills.push(fill);
+            let index = u32::try_from(fills.len())
                 .map_err(|_| err(ErrorKind::Project, "too many paints"))?;
             planpaint_raster::compose::mark_fill(&mut top, w, h, &p.mask, p.dpi / dpi, index);
             Ok(())
         })?;
-        let image = planpaint_raster::compose::compose_top(&base, &top, &colors)
+        if grid_bytes + texture_bytes > budget_bytes {
+            return Err(err(
+                ErrorKind::Input,
+                format!(
+                    "composing needs {} bytes, more than the budget",
+                    grid_bytes + texture_bytes
+                ),
+            ));
+        }
+        let mut textures: BTreeMap<[u8; 32], planpaint_raster::Rgb8> = BTreeMap::new();
+        for f in &fills {
+            if let Fill::Pattern { texture, .. } = f
+                && !textures.contains_key(&texture.0)
+            {
+                let t = planpaint_store_fs::load_texture(dir, texture).map_err(store_err)?;
+                textures.insert(texture.0, t);
+            }
+        }
+        let paints: Vec<Paint<'_>> = fills
+            .iter()
+            .map(|f| match *f {
+                Fill::Solid(color, opacity) => Paint::Solid { color, opacity },
+                Fill::Pattern {
+                    texture,
+                    affine,
+                    tint,
+                    opacity,
+                    blend,
+                } => Paint::Pattern(Pattern {
+                    texture: &textures[&texture.0],
+                    affine,
+                    tint,
+                    opacity,
+                    blend,
+                }),
+            })
+            .collect();
+        let image = planpaint_raster::compose::compose_paints(&base, &top, &paints)
             .map_err(|e| err(ErrorKind::Engine, e))?;
         Ok(crate::Preview {
             revision: planpaint_store_fs::read_manifest(dir)
@@ -417,5 +635,161 @@ impl Engine {
             image,
             dpi,
         })
+    }
+}
+
+/// A paint resolved for composition, before textures are loaded.
+enum Fill {
+    Solid([u8; 3], f64),
+    Pattern {
+        texture: Sha256,
+        affine: [f64; 6],
+        tint: Option<[u8; 3]>,
+        opacity: f64,
+        blend: PatternBlend,
+    },
+}
+
+/// The active materials by id.
+fn active_materials(dir: &Path) -> Result<BTreeMap<String, Material>> {
+    let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
+    let mut out = BTreeMap::new();
+    for op in history.active() {
+        if let OperationKind::DefineMaterial(m) = &op.kind {
+            out.insert(m.id.clone(), (**m).clone());
+        }
+    }
+    Ok(out)
+}
+
+/// SplitMix64: a fixed, well-mixed function of the seed.
+fn mix(seed: u64) -> u64 {
+    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// The affine map from output pixel `(x, y)` to texture pixels.
+///
+/// Page point of the pixel centre: `p = (x + 0.5) · 72 / dpi`. Relative to
+/// the anchor and in metres: `m = (p − anchor) · mpp − offset`. The pattern
+/// is turned counter-clockwise on the page by the rotation, so texture space
+/// is `m` turned back: `u = cos·mx − sin·my`, `v = sin·mx + cos·my` (y
+/// down). One tile spans `tile_size_m · scale% / 100`. A non-zero seed
+/// shifts the pattern by a fixed fraction of a tile.
+pub(crate) fn pattern_affine(
+    m: &Material,
+    s: &PatternSettings,
+    meters_per_point: f64,
+    dpi: f64,
+    region_origin: [f64; 2],
+) -> [f64; 6] {
+    let k = 72.0 / dpi;
+    let a1 = meters_per_point * k;
+    let anchor = match s.anchor {
+        Anchor::Page => [0.0, 0.0],
+        Anchor::Region => region_origin,
+        Anchor::Point(p) => p,
+    };
+    let b1 = meters_per_point * (k * 0.5 - anchor[0]) - s.offset_m[0];
+    let b2 = meters_per_point * (k * 0.5 - anchor[1]) - s.offset_m[1];
+    let (sin, cos) = s.rotation_degrees.to_radians().sin_cos();
+    let scale = s.scale_percent / 100.0;
+    let fu = f64::from(m.texture_px[0]) / (m.tile_size_m[0] * scale);
+    let fv = f64::from(m.texture_px[1]) / (m.tile_size_m[1] * scale);
+    let (pu, pv) = if s.seed == 0 {
+        (0.0, 0.0)
+    } else {
+        let h = mix(s.seed);
+        (
+            (h & 0xFFFF) as f64 / 65_536.0 * f64::from(m.texture_px[0]),
+            ((h >> 16) & 0xFFFF) as f64 / 65_536.0 * f64::from(m.texture_px[1]),
+        )
+    };
+    [
+        fu * cos * a1,
+        -fu * sin * a1,
+        fu * (cos * b1 - sin * b2) + pu,
+        fv * sin * a1,
+        fv * cos * a1,
+        fv * (sin * b1 + cos * b2) + pv,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use planpaint_domain::{MaterialSource, SourceKind};
+
+    fn material() -> Material {
+        Material {
+            id: "m".into(),
+            category: "c".into(),
+            texture: Sha256([0; 32]),
+            texture_px: [100, 50],
+            tile_size_m: [1.0, 0.5],
+            source: MaterialSource {
+                kind: SourceKind::User,
+                origin_url: None,
+                license: "unknown".into(),
+            },
+            defaults: PatternSettings::default(),
+        }
+    }
+
+    fn close(a: [f64; 6], b: [f64; 6]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
+    }
+
+    #[test]
+    fn pattern_mapping() {
+        // 1 pt = 1 cm at 72 dpi: one texture pixel per output pixel.
+        let m = material();
+        let s = PatternSettings::default();
+        let a = pattern_affine(&m, &s, 0.01, 72.0, [0.0, 0.0]);
+        assert!(close(a, [1.0, 0.0, 0.5, 0.0, 1.0, 0.5]), "{a:?}");
+        // 200 %: tiles twice as large, half the texture step.
+        let big = PatternSettings {
+            scale_percent: 200.0,
+            ..s
+        };
+        let a = pattern_affine(&m, &big, 0.01, 72.0, [0.0, 0.0]);
+        assert!(close(a, [0.5, 0.0, 0.25, 0.0, 0.5, 0.25]), "{a:?}");
+        // Twice the dpi: half the step per output pixel.
+        let a = pattern_affine(&m, &s, 0.01, 144.0, [0.0, 0.0]);
+        assert!(close(a, [0.5, 0.0, 0.25, 0.0, 0.5, 0.25]), "{a:?}");
+        // An offset of 10 cm moves the pattern by 10 texture pixels.
+        let off = PatternSettings {
+            offset_m: [0.1, 0.0],
+            ..s
+        };
+        let a = pattern_affine(&m, &off, 0.01, 72.0, [0.0, 0.0]);
+        assert!((a[2] - (0.5 - 10.0)).abs() < 1e-9);
+        // Region anchor at (30, 40) pt: that point is the texture origin.
+        let reg = PatternSettings {
+            anchor: Anchor::Region,
+            ..s
+        };
+        let a = pattern_affine(&m, &reg, 0.01, 72.0, [30.0, 40.0]);
+        assert!(
+            close(a, [1.0, 0.0, 0.5 - 30.0, 0.0, 1.0, 0.5 - 40.0]),
+            "{a:?}"
+        );
+        // 90 degrees counter-clockwise: moving right on the page walks
+        // down the texture's v axis; moving up the page walks along u.
+        let rot = PatternSettings {
+            rotation_degrees: 90.0,
+            ..s
+        };
+        let a = pattern_affine(&m, &rot, 0.01, 72.0, [0.0, 0.0]);
+        assert!(a[0].abs() < 1e-9 && (a[3] - 1.0).abs() < 1e-9, "{a:?}");
+        assert!((a[1] + 1.0).abs() < 1e-9 && a[4].abs() < 1e-9, "{a:?}");
+        // A seed shifts by a fixed fraction of the tile; zero does not.
+        let seeded = PatternSettings { seed: 7, ..s };
+        let a = pattern_affine(&m, &seeded, 0.01, 72.0, [0.0, 0.0]);
+        let b = pattern_affine(&m, &seeded, 0.01, 72.0, [0.0, 0.0]);
+        assert_eq!(a, b);
+        assert!(a[2] != 0.5 && (0.5..100.5).contains(&a[2]));
     }
 }

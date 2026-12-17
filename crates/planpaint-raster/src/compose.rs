@@ -72,16 +72,115 @@ pub fn mark_fill(
 /// Composes over the grey page from a precomputed `top` grid (see
 /// [`mark_fill`]); `colors[i - 1]` is the colour and opacity of index `i`.
 pub fn compose_top(base: &Gray8, top: &[u32], colors: &[([u8; 3], f64)]) -> Result<Rgb8> {
+    let paints: Vec<Paint<'_>> = colors
+        .iter()
+        .map(|&(color, opacity)| Paint::Solid { color, opacity })
+        .collect();
+    compose_paints(base, top, &paints)
+}
+
+/// How a pattern combines with the page (task 3.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternBlend {
+    /// `page × texture / 255`: lines and paper texture show through.
+    Multiply,
+    /// The texture replaces the page, then the page's darker pixels (ink)
+    /// are kept on top: `min(texture mix, page)`, so lines stay visible.
+    Normal,
+}
+
+/// A repeating texture placed on the output grid by an affine map from
+/// output pixel `(x, y)` (the pixel's index; the map includes the centre
+/// offset) to texture coordinates `(u, v)` in texture pixels. The texture
+/// repeats in both directions and is sampled bilinearly.
+#[derive(Clone, Copy, Debug)]
+pub struct Pattern<'a> {
+    pub texture: &'a Rgb8,
+    /// `u = a·x + b·y + c`, `v = d·x + e·y + f`.
+    pub affine: [f64; 6],
+    /// Multiplied into the texture.
+    pub tint: Option<[u8; 3]>,
+    /// In `[0, 1]`.
+    pub opacity: f64,
+    pub blend: PatternBlend,
+}
+
+impl Pattern<'_> {
+    /// The texture colour at output pixel `(x, y)`, tinted.
+    pub fn sample(&self, x: u32, y: u32) -> [u8; 3] {
+        let [a, b, c, d, e, f] = self.affine;
+        let (x, y) = (f64::from(x), f64::from(y));
+        let u = a * x + b * y + c - 0.5;
+        let v = d * x + e * y + f - 0.5;
+        let (w, h) = (
+            f64::from(self.texture.width()),
+            f64::from(self.texture.height()),
+        );
+        let (u, v) = (u.rem_euclid(w), v.rem_euclid(h));
+        if !(u.is_finite() && v.is_finite()) {
+            return [255; 3];
+        }
+        let (u0, v0) = (u.floor(), v.floor());
+        let (fu, fv) = (u - u0, v - v0);
+        let wrap = |i: f64, n: f64| (if i >= n { i - n } else { i }) as u32;
+        let (x0, y0) = (wrap(u0, w), wrap(v0, h));
+        let (x1, y1) = (wrap(u0 + 1.0, w), wrap(v0 + 1.0, h));
+        let px = |x: u32, y: u32| self.texture.get(x, y).unwrap_or([255; 3]);
+        let (p00, p10, p01, p11) = (px(x0, y0), px(x1, y0), px(x0, y1), px(x1, y1));
+        let mut out = [0u8; 3];
+        for k in 0..3 {
+            let top = f64::from(p00[k]) * (1.0 - fu) + f64::from(p10[k]) * fu;
+            let bottom = f64::from(p01[k]) * (1.0 - fu) + f64::from(p11[k]) * fu;
+            let mut val = top * (1.0 - fv) + bottom * fv;
+            if let Some(t) = self.tint {
+                val = val * f64::from(t[k]) / 255.0;
+            }
+            out[k] = val.round().clamp(0.0, 255.0) as u8;
+        }
+        out
+    }
+
+    /// The composed colour over grey `g` at output pixel `(x, y)`.
+    pub fn over(&self, g: u8, x: u32, y: u32) -> [u8; 3] {
+        let t = self.sample(x, y);
+        match self.blend {
+            PatternBlend::Multiply => t.map(|k| multiply(g, k, self.opacity)),
+            PatternBlend::Normal => {
+                let a = self.opacity.clamp(0.0, 1.0);
+                t.map(|k| {
+                    let mix = (f64::from(k) * a + f64::from(g) * (1.0 - a)).round() as u8;
+                    mix.min(g)
+                })
+            }
+        }
+    }
+}
+
+/// One paint for [`compose_paints`].
+#[derive(Clone, Copy, Debug)]
+pub enum Paint<'a> {
+    Solid { color: [u8; 3], opacity: f64 },
+    Pattern(Pattern<'a>),
+}
+
+/// Composes over the grey page from a `top` grid: pixel with index `i`
+/// takes `paints[i - 1]`; index 0 keeps the page.
+pub fn compose_paints(base: &Gray8, top: &[u32], paints: &[Paint<'_>]) -> Result<Rgb8> {
+    let w = base.width();
     let data = base
         .data()
         .iter()
         .zip(top)
-        .map(|(&g, &t)| match colors.get((t as usize).wrapping_sub(1)) {
-            None => [g; 3],
-            Some(&(c, a)) => c.map(|k| multiply(g, k, a)),
-        })
+        .enumerate()
+        .map(
+            |(i, (&g, &t))| match paints.get((t as usize).wrapping_sub(1)) {
+                None => [g; 3],
+                Some(Paint::Solid { color, opacity }) => color.map(|k| multiply(g, k, *opacity)),
+                Some(Paint::Pattern(p)) => p.over(g, i as u32 % w, i as u32 / w),
+            },
+        )
         .collect();
-    Rgb8::new(base.width(), base.height(), data)
+    Rgb8::new(w, base.height(), data)
 }
 
 /// Multiply blend of one channel.
@@ -177,5 +276,75 @@ mod tests {
             top_fill(5, 5, &fills).iter().filter(|&&t| t == 1).count(),
             4
         );
+    }
+}
+
+#[cfg(test)]
+mod pattern_tests {
+    use super::*;
+
+    /// 2 x 2 checker: black and white.
+    fn checker() -> Rgb8 {
+        Rgb8::new(2, 2, vec![[0; 3], [255; 3], [255; 3], [0; 3]]).unwrap()
+    }
+
+    fn pattern(t: &Rgb8, affine: [f64; 6], blend: PatternBlend) -> Pattern<'_> {
+        Pattern {
+            texture: t,
+            affine,
+            tint: None,
+            opacity: 1.0,
+            blend,
+        }
+    }
+
+    #[test]
+    fn identity_map_reproduces_and_repeats_the_texture() {
+        let t = checker();
+        // Pixel centres land on texel centres: u = x + 0.5.
+        let p = pattern(&t, [1.0, 0.0, 0.5, 0.0, 1.0, 0.5], PatternBlend::Multiply);
+        assert_eq!(p.sample(0, 0), [0; 3]);
+        assert_eq!(p.sample(1, 0), [255; 3]);
+        assert_eq!(p.sample(2, 0), [0; 3], "repeats");
+        assert_eq!(p.sample(3, 1), [0; 3]);
+        // Halfway between texels: the average.
+        let h = pattern(&t, [1.0, 0.0, 1.0, 0.0, 1.0, 0.5], PatternBlend::Multiply);
+        assert_eq!(h.sample(0, 0), [128; 3]);
+    }
+
+    #[test]
+    fn tint_opacity_and_blends() {
+        let t = Rgb8::new(1, 1, vec![[200; 3]]).unwrap();
+        let mut p = pattern(&t, [0.0, 0.0, 0.5, 0.0, 0.0, 0.5], PatternBlend::Multiply);
+        assert_eq!(p.over(255, 0, 0), [200; 3]);
+        assert_eq!(p.over(0, 0, 0), [0; 3], "ink stays black");
+        p.tint = Some([255, 0, 128]);
+        assert_eq!(p.sample(0, 0), [200, 0, 100]);
+        p.tint = None;
+        p.blend = PatternBlend::Normal;
+        assert_eq!(p.over(255, 0, 0), [200; 3]);
+        assert_eq!(p.over(100, 0, 0), [100; 3], "darker page pixels stay");
+        assert_eq!(p.over(0, 0, 0), [0; 3]);
+        p.opacity = 0.5;
+        assert_eq!(p.over(255, 0, 0), [228; 3]);
+    }
+
+    #[test]
+    fn paints_mix_in_one_pass() {
+        let t = checker();
+        let base = Gray8::new(3, 1, vec![255, 255, 255]).unwrap();
+        let paints = [
+            Paint::Solid {
+                color: [10, 20, 30],
+                opacity: 1.0,
+            },
+            Paint::Pattern(pattern(
+                &t,
+                [1.0, 0.0, 0.5, 0.0, 1.0, 0.5],
+                PatternBlend::Multiply,
+            )),
+        ];
+        let out = compose_paints(&base, &[1, 2, 2], &paints).unwrap();
+        assert_eq!(out.data(), [[10, 20, 30], [255; 3], [0; 3]]);
     }
 }

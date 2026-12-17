@@ -94,6 +94,30 @@ struct PaintSolidParams {
 #[serde(deny_unknown_fields)]
 struct NoParams {}
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaintMaterialParams {
+    material: String,
+    children: ChildrenDto,
+    settings: SettingsDto,
+}
+
+fn children_dto(c: &ChildPolicy) -> ChildrenDto {
+    match c {
+        ChildPolicy::Include => ChildrenDto::Include,
+        ChildPolicy::Exclude => ChildrenDto::Exclude,
+        ChildPolicy::Select(ids) => ChildrenDto::Select(ids.clone()),
+    }
+}
+
+fn children_of(c: ChildrenDto) -> ChildPolicy {
+    match c {
+        ChildrenDto::Include => ChildPolicy::Include,
+        ChildrenDto::Exclude => ChildPolicy::Exclude,
+        ChildrenDto::Select(ids) => ChildPolicy::Select(ids),
+    }
+}
+
 /// `set_scale` parameters: a ratio (`denominator` with `declared`,
 /// `detected` or `manual`) or a calibration (`from`, `to`, `length_m`
 /// with `calibrated`).
@@ -312,6 +336,20 @@ fn to_line(op: &Operation) -> Result<String> {
             .map_err(|e| bad(e.to_string()))?,
         ),
         OperationKind::ApproveRegions { targets } => (targets, serde_json::json!({})),
+        OperationKind::PaintMaterial {
+            targets,
+            children,
+            material,
+            settings,
+        } => (
+            targets,
+            serde_json::to_value(PaintMaterialParams {
+                material: material.clone(),
+                children: children_dto(children),
+                settings: SettingsDto::from_settings(settings),
+            })
+            .map_err(|e| bad(e.to_string()))?,
+        ),
         OperationKind::DefineMaterial(m) => (
             &Vec::new(),
             serde_json::to_value(material_params(m)).map_err(|e| bad(e.to_string()))?,
@@ -391,6 +429,16 @@ fn from_line(text: &str) -> Result<Operation> {
             let _: NoParams =
                 serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
             OperationKind::ApproveRegions { targets }
+        }
+        "paint_material" => {
+            let p: PaintMaterialParams =
+                serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
+            OperationKind::PaintMaterial {
+                targets,
+                children: children_of(p.children),
+                material: p.material,
+                settings: p.settings.to_settings()?,
+            }
         }
         "define_material" => {
             if !targets.is_empty() {

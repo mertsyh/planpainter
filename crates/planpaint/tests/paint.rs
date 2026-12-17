@@ -118,7 +118,10 @@ fn approval_policy_and_replay() {
     assert_eq!(paints.len(), 1);
     assert_eq!(paints[0].mask.area(), p.pixels);
     assert_eq!(paints[0].actor, Actor::Agent);
-    assert_eq!(paints[0].color.to_hex(), "#D8C2A3");
+    assert!(matches!(
+        paints[0].fill,
+        planpaint::PaintFill::Solid { color, .. } if color.to_hex() == "#D8C2A3"
+    ));
 
     // Undoing the paint and the approval blocks the agent again.
     undo(&dir, None).unwrap();
@@ -323,5 +326,209 @@ fn painted_page_keeps_ink_and_colours_the_area() {
     // PNG export lands in exports/.
     let path = out.export(&dir, "painted-page-1").unwrap();
     assert_eq!(path, dir.join("exports").join("painted-page-1.png"));
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// Vertical stripes: 8 columns red, 8 columns blue (16 x 16 texture).
+fn stripes(work: &Path) -> PathBuf {
+    let data = (0..16 * 16)
+        .map(|i| {
+            if i % 16 < 8 {
+                [220, 40, 40]
+            } else {
+                [40, 40, 220]
+            }
+        })
+        .collect();
+    let img = planpaint::Rgb8::new(16, 16, data).unwrap();
+    let png =
+        planpaint_store_fs::encode_png(planpaint_store_fs::ExportImage::Rgb(&img), 72.0).unwrap();
+    let path = work.join("stripes.png");
+    std::fs::write(&path, png).unwrap();
+    path
+}
+
+/// Red/blue changes along a row (`horizontal`) or a column of painted pixels.
+fn transitions(img: &planpaint::Rgb8, x0: u32, y0: u32, n: u32, horizontal: bool) -> u32 {
+    let mut last = None;
+    let mut count = 0;
+    for i in 0..n {
+        let (x, y) = if horizontal {
+            (x0 + i, y0)
+        } else {
+            (x0, y0 + i)
+        };
+        let c = img.get(x, y).unwrap();
+        let (r, b) = (u16::from(c[0]), u16::from(c[2]));
+        let red = r > b + 40;
+        let blue = b > r + 40;
+        let side = if red {
+            Some(true)
+        } else if blue {
+            Some(false)
+        } else {
+            None
+        };
+        if let Some(s) = side {
+            if last.is_some_and(|l| l != s) {
+                count += 1;
+            }
+            last = Some(s);
+        }
+    }
+    count
+}
+
+#[test]
+fn material_paint_follows_scale_and_settings() {
+    let Some((engine, work, dir)) = setup("material") else {
+        return;
+    };
+    let a = engine
+        .analyze(
+            &dir,
+            0,
+            DPI,
+            &[],
+            BarrierSource::User,
+            planpaint::DEFAULT_BUDGET_BYTES,
+        )
+        .unwrap()
+        .report;
+    let room = a
+        .regions
+        .iter()
+        .filter(|r| r.parent.is_none())
+        .max_by(|x, y| x.area_pt2.total_cmp(&y.area_pt2))
+        .unwrap();
+    let request = planpaint::MaterialRequest {
+        id: "stripes".into(),
+        category: "test".into(),
+        tile_size_m: [0.5, 0.5],
+        origin_url: None,
+        license: None,
+        defaults: planpaint::PatternSettings::default(),
+    };
+    planpaint::define_material(&dir, Actor::User, &stripes(&work), request, None).unwrap();
+    let paint = |settings: Option<planpaint::PatternSettings>| planpaint::MaterialPaint {
+        analysis_revision: None,
+        regions: vec![room.id],
+        children: ChildPolicy::Include,
+        material: "stripes".into(),
+        settings,
+    };
+    // Tiles have a real size, so the page needs a scale first.
+    let e = engine
+        .paint_material(&dir, Actor::User, paint(None), None)
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Input, "{e}");
+    assert!(e.message.contains("drawing scale"), "{e}");
+    let mut unknown = paint(None);
+    unknown.material = "nothing".into();
+    let e = engine
+        .paint_material(&dir, Actor::User, unknown, None)
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Input, "{e}");
+    engine
+        .set_scale(
+            &dir,
+            Actor::User,
+            0,
+            planpaint::ratio(50.0, planpaint::RatioSource::Declared).unwrap(),
+            None,
+        )
+        .unwrap();
+    engine
+        .paint_material(&dir, Actor::User, paint(None), None)
+        .unwrap();
+
+    // Sample a row and a column through the centre of the room's largest
+    // inscribed disc, so both stay inside the room (the merged region is
+    // two rooms; its box centre lies on the wall between them).
+    let k = f64::from(DPI) / 72.0;
+    let (cx, cy) = (
+        (room.anchor_pt[0] * k) as u32,
+        (room.anchor_pt[1] * k) as u32,
+    );
+    let span = (room.inscribed_pt * k * 1.4) as u32;
+    let (rx, ry) = (cx - span / 2, cy - span / 2);
+    eprintln!("sampling {span} px around ({cx}, {cy})");
+    let budget = planpaint::DEFAULT_BUDGET_BYTES;
+    let out = engine.painted(&dir, 0, None, budget).unwrap();
+    // A 0.5 m tile at 1:50 is 28.35 pt = 59.1 px at 150 dpi, with two
+    // colour changes per tile: about span / 29.5 changes along a row.
+    let expected = f64::from(span) / (0.5 / (50.0 * 0.0254 / 72.0) * k / 2.0);
+    let along = transitions(&out.image, rx, cy, span, true);
+    assert!(
+        (f64::from(along) - expected).abs() <= 2.0,
+        "{along} changes, expected about {expected:.1}"
+    );
+    assert_eq!(
+        transitions(&out.image, cx, ry, span, false),
+        0,
+        "vertical stripes"
+    );
+    // Deterministic.
+    assert_eq!(
+        engine.painted(&dir, 0, None, budget).unwrap().image,
+        out.image
+    );
+    // Ink stays black under the texture.
+    let profile = planpaint::RenderProfile::new(f64::from(DPI), planpaint::Layout::Whole).unwrap();
+    let base = engine.render(&dir, 0, profile, budget).unwrap();
+    for (g, c) in base.data().iter().zip(out.image.data()) {
+        if *g == 0 {
+            assert_eq!(*c, [0; 3]);
+        }
+    }
+
+    // 200 % halves the changes; 90 degrees turns the stripes horizontal.
+    let big = planpaint::PatternSettings {
+        scale_percent: 200.0,
+        ..Default::default()
+    };
+    engine
+        .paint_material(&dir, Actor::User, paint(Some(big)), None)
+        .unwrap();
+    let out = engine.painted(&dir, 0, None, budget).unwrap();
+    let half = transitions(&out.image, rx, cy, span, true);
+    assert!(
+        (f64::from(half) - expected / 2.0).abs() <= 2.0,
+        "{half} changes at 200 %"
+    );
+    let turned = planpaint::PatternSettings {
+        rotation_degrees: 90.0,
+        ..Default::default()
+    };
+    engine
+        .paint_material(&dir, Actor::User, paint(Some(turned)), None)
+        .unwrap();
+    let out = engine.painted(&dir, 0, None, budget).unwrap();
+    assert_eq!(transitions(&out.image, rx, cy, span, true), 0);
+    let col = transitions(&out.image, cx, ry, span, false);
+    assert!(
+        (f64::from(col) - expected).abs() <= 2.0,
+        "{col} vs {expected}"
+    );
+
+    // Changing the scale re-sizes every material paint: 1:100 doubles changes.
+    undo(&dir, None).unwrap();
+    undo(&dir, None).unwrap();
+    engine
+        .set_scale(
+            &dir,
+            Actor::User,
+            0,
+            planpaint::ratio(100.0, planpaint::RatioSource::Manual).unwrap(),
+            None,
+        )
+        .unwrap();
+    let out = engine.painted(&dir, 0, None, budget).unwrap();
+    let doubled = transitions(&out.image, rx, cy, span, true);
+    assert!(
+        (f64::from(doubled) - 2.0 * expected).abs() <= 3.0,
+        "{doubled} changes at 1:100"
+    );
+    out.export(&dir, "material").unwrap();
     std::fs::remove_dir_all(&work).unwrap();
 }

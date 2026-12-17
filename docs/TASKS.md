@@ -70,7 +70,7 @@ Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; 
 **3B — Materials and textures**
 - [x] 3.4 Drawing scale per page with its source (declared, calibrated from a dimension, manual) (D-023).
 - [x] 3.5 Material schema v1 and texture import into content-addressed `assets/`: user files and agent-fetched files with provenance and license; input validation and size caps (D-028).
-- [ ] 3.6 Texture fill with pattern settings: angle, scale %, offset, anchor, opacity, tint, blend mode (limited set), seed; physical tile size from the drawing scale; per-region override; deterministic output.
+- [x] 3.6 Texture fill with pattern settings: angle, scale %, offset, anchor, opacity, tint, blend mode (limited set), seed; physical tile size from the drawing scale; per-region override; deterministic output.
 - [ ] 3.7 Small bundled material catalog with licenses compatible with D-016 (procedurally generated textures first, so no third-party licensing is needed).
 
 **3C — Export and quality**
@@ -794,6 +794,15 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
   - New dependency: `zune-jpeg` 0.5 (pure Rust, MIT OR Apache-2.0 OR Zlib), because textures found on the internet are mostly JPEG. `cargo deny` licenses and bans are clean.
 - **Tests:** material validation (domain); PNG layouts, JPEG fixtures (generated for the test), refused inputs including a forged 10 000 x 10 000 header, content addressing and damaged-asset detection (store); round trip, provenance checks and six malformed records (history); facade define/list/redefine/undo and invalid requests writing nothing. Workspace with PDFium: 240 passed. fmt, clippy and check-deps are clean.
 - **Known limitations:** textures are not yet drawn (3.6); unreferenced assets are not collected; JPEG colour profiles (ICC, CMYK) are not interpreted beyond the decoder's conversion; the MCP server does not expose materials yet (Phase 4, with path confinement for texture files).
+
+### 3.6 — Texture fill with pattern settings (2026-12-17)
+- **Changed:**
+  - New operation `paint_material` (targets, child policy, material id, the full pattern settings of this paint: the material's defaults unless the caller gives its own, which is the per-region override). Format in FILE_FORMATS.md §6.
+  - `planpaint_raster::compose`: `Pattern` (repeating texture placed by an affine map, bilinear sampling, tint, opacity) and `compose_paints` mixing solid and pattern paints in one pass. Blend `multiply` keeps lines and paper; `normal` puts the texture over the page and keeps the darker page pixels on top (`min`), so lines stay visible.
+  - Facade: `Engine::paint_material` (same target checks and D-024 policy as solid paints, via a shared `record_paint`; needs an active material and a page scale); `Engine::painted` draws material paints. Mapping: page point → metres via the page scale, relative to the anchor (page origin, the painted area's top-left, or a point), minus the offset, turned by the rotation (counter-clockwise on the page), divided by `tile_size_m · scale%`. A non-zero seed shifts the pattern by a fixed fraction of a tile.
+  - Composition uses the materials and the page scale as they are now, so redefining a material or the scale updates every paint that uses it. Texture memory counts toward the budget.
+- **Tests:** mapping (unit: identity, scale %, dpi, offset, region anchor, rotation, seed); raster pattern sampling, tint, opacity and both blends; with PDFium on a striped texture at 1:50: the stripe period matches the real tile size, 200 % halves it, 90° turns the stripes, 1:100 doubles the changes, ink stays black, output is deterministic; missing scale and unknown material are input errors. Workspace with PDFium: 244 passed. fmt, clippy and check-deps are clean.
+- **Known limitations:** sampling is bilinear without mipmaps, so a fine texture drawn very small can alias; one material per paint (per-region settings mean one paint per region); undoing a material definition makes later composition fail with a clear error until it is redone or the paint is undone.
 
 ## Rules
 

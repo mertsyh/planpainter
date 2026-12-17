@@ -6,7 +6,7 @@
 //! newest child of the head, so editing after an undo starts a new branch and
 //! keeps the old one.
 
-use crate::{DrawingScale, Material, RegionRef, SourceKind};
+use crate::{DrawingScale, Material, PatternSettings, RegionRef, SourceKind, is_slug};
 use std::fmt;
 
 /// Most targets one operation may name.
@@ -107,6 +107,14 @@ pub enum OperationKind {
     /// Sets the drawing scale of a page (task 3.4, D-023); the newest
     /// active one wins. Names no regions.
     SetScale { page: u32, scale: DrawingScale },
+    /// Fills regions with a material's texture (task 3.6). `settings` are
+    /// the material's defaults with this paint's overrides applied.
+    PaintMaterial {
+        targets: Vec<RegionRef>,
+        children: ChildPolicy,
+        material: String,
+        settings: PatternSettings,
+    },
     /// Defines (or redefines) a material (task 3.5, D-028); the newest
     /// active definition of an id wins. Names no regions.
     DefineMaterial(Box<Material>),
@@ -119,6 +127,7 @@ impl OperationKind {
             Self::PaintSolid { .. } => "paint_solid",
             Self::ApproveRegions { .. } => "approve_regions",
             Self::SetScale { .. } => "set_scale",
+            Self::PaintMaterial { .. } => "paint_material",
             Self::DefineMaterial(_) => "define_material",
         }
     }
@@ -141,6 +150,13 @@ impl OperationKind {
         if let Self::DefineMaterial(m) = self {
             return m.validate().map_err(|_| HistoryError::Material);
         }
+        if let Self::PaintMaterial {
+            material, settings, ..
+        } = self
+            && (!is_slug(material) || settings.validate().is_err())
+        {
+            return Err(HistoryError::Material);
+        }
         let targets = self.targets();
         if targets.is_empty()
             || targets.len() > MAX_TARGETS
@@ -149,6 +165,10 @@ impl OperationKind {
             return Err(HistoryError::Targets);
         }
         if let Self::PaintSolid {
+            children: ChildPolicy::Select(ids),
+            ..
+        }
+        | Self::PaintMaterial {
             children: ChildPolicy::Select(ids),
             ..
         } = self
@@ -162,7 +182,9 @@ impl OperationKind {
     /// The regions the operation names.
     pub fn targets(&self) -> &[RegionRef] {
         match self {
-            Self::PaintSolid { targets, .. } | Self::ApproveRegions { targets } => targets,
+            Self::PaintSolid { targets, .. }
+            | Self::PaintMaterial { targets, .. }
+            | Self::ApproveRegions { targets } => targets,
             Self::SetScale { .. } | Self::DefineMaterial(_) => &[],
         }
     }
