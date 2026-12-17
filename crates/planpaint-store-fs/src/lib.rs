@@ -23,6 +23,7 @@ mod cache;
 mod export;
 mod history;
 mod manifest;
+mod texture;
 
 pub use analysis::{
     AnalysisSummary, MAX_ANALYSIS_PIXELS, StoredAnalysis, list_analyses, load_analysis,
@@ -31,6 +32,10 @@ pub use analysis::{
 pub use cache::{FsRenderCache, cache_key};
 pub use export::{ExportImage, encode_png, export_png};
 pub use history::{LOCK, MAX_HISTORY_BYTES, ProjectLock, append, load_history, redo, undo};
+pub use texture::{
+    MAX_TEXTURE_FILE_BYTES, MAX_TEXTURE_PIXELS, MIN_TEXTURE_SIDE, TextureAsset, decode_texture,
+    import_texture, load_texture,
+};
 
 use manifest::{Manifest, SCHEMA_VERSION, SOURCE_PATH};
 use planpaint_domain::{Project, Sha256, SourceDocument};
@@ -79,6 +84,8 @@ pub enum Error {
     },
     NothingToUndo,
     NothingToRedo,
+    /// A texture file is unsupported, too large, malformed or damaged.
+    InvalidTexture(String),
 }
 
 impl fmt::Display for Error {
@@ -98,6 +105,7 @@ impl fmt::Display for Error {
             Self::InvalidExport(m) => write!(f, "invalid export: {m}"),
             Self::InvalidAnalysis(m) => write!(f, "invalid analysis: {m}"),
             Self::InvalidHistory(m) => write!(f, "invalid history: {m}"),
+            Self::InvalidTexture(m) => write!(f, "invalid texture: {m}"),
             Self::Locked(p) => write!(
                 f,
                 "{} exists: another writer is working on this project (delete it only if none is)",

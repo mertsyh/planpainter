@@ -6,7 +6,7 @@
 //! newest child of the head, so editing after an undo starts a new branch and
 //! keeps the old one.
 
-use crate::{DrawingScale, RegionRef};
+use crate::{DrawingScale, Material, RegionRef, SourceKind};
 use std::fmt;
 
 /// Most targets one operation may name.
@@ -107,6 +107,9 @@ pub enum OperationKind {
     /// Sets the drawing scale of a page (task 3.4, D-023); the newest
     /// active one wins. Names no regions.
     SetScale { page: u32, scale: DrawingScale },
+    /// Defines (or redefines) a material (task 3.5, D-028); the newest
+    /// active definition of an id wins. Names no regions.
+    DefineMaterial(Box<Material>),
 }
 
 impl OperationKind {
@@ -116,6 +119,7 @@ impl OperationKind {
             Self::PaintSolid { .. } => "paint_solid",
             Self::ApproveRegions { .. } => "approve_regions",
             Self::SetScale { .. } => "set_scale",
+            Self::DefineMaterial(_) => "define_material",
         }
     }
 
@@ -133,6 +137,9 @@ impl OperationKind {
                 }
             };
             return if ok { Ok(()) } else { Err(HistoryError::Scale) };
+        }
+        if let Self::DefineMaterial(m) = self {
+            return m.validate().map_err(|_| HistoryError::Material);
         }
         let targets = self.targets();
         if targets.is_empty()
@@ -156,7 +163,7 @@ impl OperationKind {
     pub fn targets(&self) -> &[RegionRef] {
         match self {
             Self::PaintSolid { targets, .. } | Self::ApproveRegions { targets } => targets,
-            Self::SetScale { .. } => &[],
+            Self::SetScale { .. } | Self::DefineMaterial(_) => &[],
         }
     }
 }
@@ -181,6 +188,20 @@ impl Operation {
             (OperationKind::ApproveRegions { .. }, Actor::Agent) => {
                 Err(HistoryError::AgentApproval)
             }
+            // Provenance must match who recorded it; only the engine's own
+            // catalog (task 3.7) records bundled materials, as the user.
+            (OperationKind::DefineMaterial(m), actor) => {
+                let ok = matches!(
+                    (m.source.kind, actor),
+                    (SourceKind::Agent, Actor::Agent)
+                        | (SourceKind::User | SourceKind::Bundled, Actor::User)
+                );
+                if ok {
+                    Ok(())
+                } else {
+                    Err(HistoryError::Provenance)
+                }
+            }
             _ => Ok(()),
         }
     }
@@ -198,6 +219,10 @@ pub enum HistoryError {
     AgentApproval,
     /// A drawing scale outside its valid range.
     Scale,
+    /// An invalid material definition.
+    Material,
+    /// A material's source kind does not match the actor.
+    Provenance,
 }
 
 impl fmt::Display for HistoryError {
@@ -208,6 +233,8 @@ impl fmt::Display for HistoryError {
             Self::Head => "the history head names an unknown operation",
             Self::AgentApproval => "only a user may approve regions",
             Self::Scale => "invalid drawing scale",
+            Self::Material => "invalid material definition",
+            Self::Provenance => "a material's source must match who records it",
         })
     }
 }

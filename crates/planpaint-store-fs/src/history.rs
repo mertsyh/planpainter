@@ -13,8 +13,9 @@ use crate::{
     Error, HISTORY, MANIFEST, Result, io, read_bounded, read_manifest_dto, write_manifest,
 };
 use planpaint_domain::{
-    Actor, ChildPolicy, DrawingScale, History, OpId, Opacity, Operation, OperationKind, Point,
-    RatioSource, RegionRef, Rgb,
+    Actor, Anchor, BlendMode, ChildPolicy, DrawingScale, History, Material, MaterialSource, OpId,
+    Opacity, Operation, OperationKind, PatternSettings, Point, RatioSource, RegionRef, Rgb, Sha256,
+    SourceKind,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -111,6 +112,130 @@ struct ScaleParams {
     length_m: Option<f64>,
 }
 
+/// `define_material` parameters (FILE_FORMATS.md §5).
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MaterialParams {
+    material_id: String,
+    category: String,
+    texture_sha256: String,
+    texture_px: [u32; 2],
+    tile_size_m: [f64; 2],
+    source: SourceDto,
+    defaults: SettingsDto,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceDto {
+    kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin_url: Option<String>,
+    license: String,
+}
+
+/// Pattern settings as stored (also used by paint operations in 3.6).
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SettingsDto {
+    scale_percent: f64,
+    rotation_degrees: f64,
+    offset_m: [f64; 2],
+    anchor: AnchorDto,
+    opacity: f64,
+    blend_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tint: Option<String>,
+    seed: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AnchorDto {
+    Page,
+    Region,
+    Point([f64; 2]),
+}
+
+impl SettingsDto {
+    pub(crate) fn from_settings(s: &PatternSettings) -> Self {
+        Self {
+            scale_percent: s.scale_percent,
+            rotation_degrees: s.rotation_degrees,
+            offset_m: s.offset_m,
+            anchor: match s.anchor {
+                Anchor::Page => AnchorDto::Page,
+                Anchor::Region => AnchorDto::Region,
+                Anchor::Point(p) => AnchorDto::Point(p),
+            },
+            opacity: s.opacity.get(),
+            blend_mode: s.blend.name().into(),
+            tint: s.tint.map(Rgb::to_hex),
+            seed: s.seed,
+        }
+    }
+
+    pub(crate) fn to_settings(&self) -> Result<PatternSettings> {
+        let s = PatternSettings {
+            scale_percent: self.scale_percent,
+            rotation_degrees: self.rotation_degrees,
+            offset_m: self.offset_m,
+            anchor: match self.anchor {
+                AnchorDto::Page => Anchor::Page,
+                AnchorDto::Region => Anchor::Region,
+                AnchorDto::Point(p) => Anchor::Point(p),
+            },
+            opacity: Opacity::new(self.opacity)
+                .ok_or_else(|| bad(format!("bad opacity {}", self.opacity)))?,
+            blend: BlendMode::parse(&self.blend_mode)
+                .ok_or_else(|| bad(format!("bad blend mode {:?}", self.blend_mode)))?,
+            tint: match &self.tint {
+                None => None,
+                Some(t) => Some(Rgb::from_hex(t).ok_or_else(|| bad(format!("bad tint {t:?}")))?),
+            },
+            seed: self.seed,
+        };
+        s.validate().map_err(|e| bad(e.to_string()))?;
+        Ok(s)
+    }
+}
+
+fn material_params(m: &Material) -> MaterialParams {
+    MaterialParams {
+        material_id: m.id.clone(),
+        category: m.category.clone(),
+        texture_sha256: m.texture.to_hex(),
+        texture_px: m.texture_px,
+        tile_size_m: m.tile_size_m,
+        source: SourceDto {
+            kind: m.source.kind.name().into(),
+            origin_url: m.source.origin_url.clone(),
+            license: m.source.license.clone(),
+        },
+        defaults: SettingsDto::from_settings(&m.defaults),
+    }
+}
+
+fn parse_material(p: MaterialParams) -> Result<OperationKind> {
+    let m = Material {
+        id: p.material_id,
+        category: p.category,
+        texture: Sha256::from_hex(&p.texture_sha256)
+            .ok_or_else(|| bad("texture_sha256 is not 64 hex digits"))?,
+        texture_px: p.texture_px,
+        tile_size_m: p.tile_size_m,
+        source: MaterialSource {
+            kind: SourceKind::parse(&p.source.kind)
+                .ok_or_else(|| bad(format!("bad source kind {:?}", p.source.kind)))?,
+            origin_url: p.source.origin_url,
+            license: p.source.license,
+        },
+        defaults: p.defaults.to_settings()?,
+    };
+    m.validate().map_err(|e| bad(e.to_string()))?;
+    Ok(OperationKind::DefineMaterial(Box::new(m)))
+}
+
 fn scale_params(page: u32, scale: &DrawingScale) -> ScaleParams {
     match *scale {
         DrawingScale::Ratio {
@@ -187,6 +312,10 @@ fn to_line(op: &Operation) -> Result<String> {
             .map_err(|e| bad(e.to_string()))?,
         ),
         OperationKind::ApproveRegions { targets } => (targets, serde_json::json!({})),
+        OperationKind::DefineMaterial(m) => (
+            &Vec::new(),
+            serde_json::to_value(material_params(m)).map_err(|e| bad(e.to_string()))?,
+        ),
         OperationKind::SetScale { page, scale } => (
             &Vec::new(),
             serde_json::to_value(scale_params(*page, scale)).map_err(|e| bad(e.to_string()))?,
@@ -262,6 +391,14 @@ fn from_line(text: &str) -> Result<Operation> {
             let _: NoParams =
                 serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
             OperationKind::ApproveRegions { targets }
+        }
+        "define_material" => {
+            if !targets.is_empty() {
+                return Err(bad("define_material names no regions"));
+            }
+            let p: MaterialParams =
+                serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
+            parse_material(p)?
         }
         "set_scale" => {
             if !targets.is_empty() {

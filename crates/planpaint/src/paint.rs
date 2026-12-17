@@ -82,7 +82,7 @@ fn approved(history: &History) -> BTreeSet<RegionRef> {
         .filter(|op| match op.kind {
             OperationKind::ApproveRegions { .. } => true,
             OperationKind::PaintSolid { .. } => op.actor == Actor::User,
-            OperationKind::SetScale { .. } => false,
+            OperationKind::SetScale { .. } | OperationKind::DefineMaterial(_) => false,
         })
         .flat_map(|op| op.kind.targets().iter().copied())
         .collect()

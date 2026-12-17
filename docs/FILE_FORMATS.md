@@ -108,7 +108,17 @@ Examples are illustrative, not final schema contracts. Coordinate semantics, mas
 }
 ```
 
-`source.kind` is `bundled`, `user` or `agent` (D-028). The parameters are the pattern settings; a paint operation may override them per region. The field names are a draft until the Phase 3 schema task.
+`source.kind` is `bundled`, `user` or `agent` (D-028). The parameters are the pattern settings; a paint operation may override them per region.
+
+As stored since task 3.5, a material is the `parameters` of a `define_material` history record (no targets):
+
+```json
+{"material_id":"light-oak","category":"wood","texture_sha256":"<64 hex>","texture_px":[512,128],"tile_size_m":[1.2,0.2],"source":{"kind":"agent","origin_url":"https://example.com/oak.png","license":"unknown"},"defaults":{"scale_percent":100.0,"rotation_degrees":0.0,"offset_m":[0.0,0.0],"anchor":"page","opacity":1.0,"blend_mode":"multiply","seed":0}}
+```
+
+- The texture is `assets/<texture_sha256>.png`: the imported PNG or JPEG normalized to 8-bit RGB without metadata.
+- `anchor` is `"page"`, `"region"` or `{"point": [x, y]}` (canonical page points); `blend_mode` is `multiply` or `normal`; `tint` (`#RRGGBB`) and `origin_url` are optional.
+- Ids and categories are 1 to 64 of `a-z`, `0-9`, `-`. Tile sides are 1 mm to 1 km; scale 1 % to 10 000 %; rotation within ±360°.
 
 ## 6. Operation history example
 

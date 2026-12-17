@@ -14,14 +14,19 @@ use serde::Serialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod material;
 mod paint;
 mod scale;
 
+pub use material::{
+    BlendMode, MaterialReport, MaterialRequest, SettingsReport, define_material, materials,
+};
 pub use paint::{
     EffectivePaint, OpReport, SolidPaint, approve_regions, effective_paints, redo, undo,
 };
 pub use planpaint_domain::BarrierSource;
 pub use planpaint_domain::{Actor, ChildPolicy, DrawingScale, Opacity, RatioSource, Rgb};
+pub use planpaint_domain::{Anchor, PatternSettings};
 pub use planpaint_domain::{
     Layout, PageEvidence, Project, RenderProfile, Rotation, Stroke, TextChar, VectorPath, Word,
 };
@@ -86,7 +91,7 @@ fn store_err(e: planpaint_store_fs::Error) -> Error {
     use planpaint_store_fs::Error as E;
     let kind = match e {
         E::Io { .. } => ErrorKind::Io,
-        E::InvalidExport(_) => ErrorKind::Input,
+        E::InvalidExport(_) | E::InvalidTexture(_) => ErrorKind::Input,
         _ => ErrorKind::Project,
     };
     err(kind, e)

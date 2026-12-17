@@ -69,7 +69,7 @@ Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; 
 
 **3B — Materials and textures**
 - [x] 3.4 Drawing scale per page with its source (declared, calibrated from a dimension, manual) (D-023).
-- [ ] 3.5 Material schema v1 and texture import into content-addressed `assets/`: user files and agent-fetched files with provenance and license; input validation and size caps (D-028).
+- [x] 3.5 Material schema v1 and texture import into content-addressed `assets/`: user files and agent-fetched files with provenance and license; input validation and size caps (D-028).
 - [ ] 3.6 Texture fill with pattern settings: angle, scale %, offset, anchor, opacity, tint, blend mode (limited set), seed; physical tile size from the drawing scale; per-region override; deterministic output.
 - [ ] 3.7 Small bundled material catalog with licenses compatible with D-016 (procedurally generated textures first, so no third-party licensing is needed).
 
@@ -784,6 +784,16 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
 - **Tests:** ratio/calibration agreement, range checks and note parsing (domain); round trip and five malformed records (store); with PDFium: set, replace by calibration, undo/redo, separate pages, page and input errors. Workspace with PDFium: 230 passed. fmt, clippy and check-deps are clean.
 - **Real plan:** `ezgi-cati.pdf` has no scale note in its text layer (24 words), so it needs a calibration from a known dimension; its stair notes give a tread depth (`25x17,75 cm`).
 - **Known limitations:** one scale per page; viewports with their own scale (D-023) and detecting scale from dimension lines are later work. An agent may set a scale (it is recorded with the actor; it changes texture size, not what is painted).
+
+### 3.5 — Materials and texture import (2026-12-17)
+- **Changed:**
+  - Domain `material`: `Material` (id, category, texture SHA-256 and size, real tile size in metres, provenance), `MaterialSource` (`bundled`, `user` or `agent`; origin URL; license as stated or `unknown`) and `PatternSettings` (scale %, rotation, offset in metres, anchor page/region/point, opacity, blend mode `multiply` or `normal`, tint, seed) with validation.
+  - New operation `define_material`; the newest active definition of an id wins, so undo restores the previous one. The source kind must match the actor (`agent` for agents; `user` or `bundled` for the user). Format in FILE_FORMATS.md §5 and §6.
+  - `planpaint-store-fs` `texture`: PNG (every layout, 16-bit reduced, transparency over white) and JPEG are normalized to an 8-bit RGB PNG without metadata and stored as `assets/<sha256>.png`. Limits: 32 MiB file, 25 M pixels (checked from the header before decoding), 4 px minimum side. Loading verifies the hash.
+  - Facade: `define_material` (validates the request, then reads the file within the limit, imports and records), `materials`.
+  - New dependency: `zune-jpeg` 0.5 (pure Rust, MIT OR Apache-2.0 OR Zlib), because textures found on the internet are mostly JPEG. `cargo deny` licenses and bans are clean.
+- **Tests:** material validation (domain); PNG layouts, JPEG fixtures (generated for the test), refused inputs including a forged 10 000 x 10 000 header, content addressing and damaged-asset detection (store); round trip, provenance checks and six malformed records (history); facade define/list/redefine/undo and invalid requests writing nothing. Workspace with PDFium: 240 passed. fmt, clippy and check-deps are clean.
+- **Known limitations:** textures are not yet drawn (3.6); unreferenced assets are not collected; JPEG colour profiles (ICC, CMYK) are not interpreted beyond the decoder's conversion; the MCP server does not expose materials yet (Phase 4, with path confinement for texture files).
 
 ## Rules
 

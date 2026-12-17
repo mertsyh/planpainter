@@ -20,3 +20,4 @@ serde.workspace = true
 # hashed into the analysis identity (Codex 2C review).
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = "0.10"
+zune-jpeg = "0.5.17"

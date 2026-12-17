@@ -12,6 +12,7 @@ pub mod analysis;
 pub mod evidence;
 pub mod geometry;
 pub mod history;
+pub mod material;
 pub mod project;
 pub mod render;
 pub mod scale;
@@ -25,6 +26,10 @@ pub use evidence::{PageEvidence, Stroke, TextChar, VectorPath, Word, flatten_cub
 pub use geometry::{GeometryError, PageGeometry, RasterGrid, Rotation, UserRect, Window};
 pub use history::{
     Actor, ChildPolicy, History, HistoryError, OpId, Opacity, Operation, OperationKind, Rgb,
+};
+pub use material::{
+    Anchor, BlendMode, Material, MaterialError, MaterialSource, PatternSettings, SourceKind,
+    is_slug,
 };
 pub use project::{Project, Sha256, SourceDocument};
 pub use render::{Layout, ProfileError, RenderFacts, RenderIdentity, RenderProfile};

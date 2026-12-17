@@ -358,3 +358,71 @@ fn scales_round_trip_and_bad_ones_are_refused() {
     }
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn materials_round_trip_and_provenance_is_checked() {
+    use planpaint_domain::{
+        Anchor, BlendMode, Material, MaterialSource, PatternSettings, Sha256, SourceKind,
+    };
+    let dir = scratch("material");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    let material = |kind| Material {
+        id: "light-oak".into(),
+        category: "wood".into(),
+        texture: Sha256([0xAB; 32]),
+        texture_px: [512, 128],
+        tile_size_m: [1.2, 0.2],
+        source: MaterialSource {
+            kind,
+            origin_url: Some("https://example.com/oak.png".into()),
+            license: "unknown".into(),
+        },
+        defaults: PatternSettings {
+            scale_percent: 150.0,
+            rotation_degrees: -30.0,
+            offset_m: [0.1, 0.0],
+            anchor: Anchor::Point([10.0, 20.0]),
+            opacity: Opacity::new(0.9).unwrap(),
+            blend: BlendMode::Normal,
+            tint: Some(Rgb([0xD8, 0xC2, 0xA3])),
+            seed: 42,
+        },
+    };
+    let agent = OperationKind::DefineMaterial(Box::new(material(SourceKind::Agent)));
+    // Provenance must match the actor.
+    for (actor, kind) in [
+        (Actor::User, SourceKind::Agent),
+        (Actor::Agent, SourceKind::User),
+        (Actor::Agent, SourceKind::Bundled),
+    ] {
+        let k = OperationKind::DefineMaterial(Box::new(material(kind)));
+        assert!(append(&dir, actor, k, None).is_err(), "{actor:?} {kind:?}");
+    }
+    append(&dir, Actor::Agent, agent.clone(), None).unwrap();
+    assert_eq!(
+        load_history(&dir).unwrap().get(OpId(1)).unwrap().kind,
+        agent
+    );
+    let good = fs::read_to_string(dir.join(HISTORY)).unwrap();
+    assert!(good.contains(r#""anchor":{"point":[10.0,20.0]}"#), "{good}");
+    assert!(good.contains(r##""tint":"#D8C2A3""##), "{good}");
+    for bad in [
+        good.replace(r#""actor":"agent""#, r#""actor":"user""#),
+        good.replace(r#""blend_mode":"normal""#, r#""blend_mode":"screen""#),
+        good.replace(
+            r#""material_id":"light-oak""#,
+            r#""material_id":"Light Oak""#,
+        ),
+        good.replace(r#""scale_percent":150.0"#, r#""scale_percent":0.0"#),
+        good.replace(&"ab".repeat(32), &"zz".repeat(32)),
+        good.replace(r#""seed":42"#, r#""seed":42,"extra":1"#),
+    ] {
+        assert_ne!(bad, good);
+        fs::write(dir.join(HISTORY), &bad).unwrap();
+        assert!(
+            matches!(load_history(&dir), Err(Error::InvalidHistory(_))),
+            "{bad}"
+        );
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
