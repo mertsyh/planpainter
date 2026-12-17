@@ -89,9 +89,17 @@ Examples are illustrative, not final schema contracts. Coordinate semantics, mas
   "schema_version": 1,
   "category": "wood",
   "texture_asset": "textures/light-oak.png",
+  "tile_size_m": [1.2, 0.2],
+  "source": {
+    "kind": "agent",
+    "origin_url": "https://example.com/oak.png",
+    "license": "unknown"
+  },
   "parameters": {
-    "scale": 1.0,
+    "scale_percent": 100.0,
     "rotation_degrees": 0.0,
+    "offset_m": [0.0, 0.0],
+    "anchor": "region",
     "opacity": 0.9,
     "blend_mode": "normal",
     "tint": "#D8C2A3",
@@ -99,6 +107,8 @@ Examples are illustrative, not final schema contracts. Coordinate semantics, mas
   }
 }
 ```
+
+`source.kind` is `bundled`, `user` or `agent` (D-028). The parameters are the pattern settings; a paint operation may override them per region. The field names are a draft until the Phase 3 schema task.
 
 ## 6. Operation history example
 

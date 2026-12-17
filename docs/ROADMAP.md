@@ -59,7 +59,8 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 
 - [ ] Solid color fill.
 - [ ] Material schema and catalog (physical units, D-023).
-- [ ] Texture mapping with recorded scale/rotation/seed.
+- [ ] Texture import from the bundled catalog, user files and agent-fetched files, with provenance and license (D-028).
+- [ ] Texture mapping with pattern settings: angle, scale %, offset, anchor, opacity, tint, blend mode, seed (D-028).
 - [ ] Mask-aware clipping.
 - [ ] Boundary safety and line protection.
 - [ ] Layer composition.
