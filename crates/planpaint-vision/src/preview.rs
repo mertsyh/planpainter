@@ -20,6 +20,9 @@ pub const PREVIEW_VERSION: &str = "planpaint-vision/preview/1";
 pub const OVERVIEW_MAX_SIDE: u32 = 1600;
 /// Default longest side of a region preview, pixels.
 pub const REGION_MAX_SIDE: u32 = 512;
+/// Most region labels the overview attempts to draw, in id order. A 1600 px
+/// overview holds about 15 000 non-overlapping one-digit labels.
+pub const MAX_LABELS: usize = 20_000;
 
 /// Twelve light tints, chosen to stay distinguishable next to each other
 /// and to keep black ink readable after multiplication.
@@ -158,18 +161,28 @@ pub fn overview(
     // Labels in id order; a label that would overlap an earlier one is
     // moved down or up by its height (first free of four offsets), and
     // drawn in place if none is free.
-    let mut drawn: Vec<[u32; 4]> = Vec::new();
+    // Occupied output pixels: checking a rectangle costs its area, not the
+    // number of labels drawn so far (Codex 2E review). At most
+    // `MAX_LABELS` labels are attempted.
+    let (ow, oh) = (out.width() as usize, out.height() as usize);
+    let mut occupied = vec![false; ow * oh];
+    let mut attempts = 0usize;
     for f in &assessment.regions {
         if f.state != RegionState::Fragment && cell[f.region as usize] == f.region {
+            if attempts == MAX_LABELS {
+                break;
+            }
+            attempts += 1;
             let (x, y) = to_out(f.anchor);
             let Some(first) = label_rect(&out, x, y, f.region) else {
                 continue;
             };
             let h = f64::from(first[3] - first[1]);
             let free = |r: &[u32; 4]| {
-                drawn
-                    .iter()
-                    .all(|d| r[2] <= d[0] || d[2] <= r[0] || r[3] <= d[1] || d[3] <= r[1])
+                (r[1]..r[3]).all(|y| {
+                    let row = y as usize * ow;
+                    !occupied[row + r[0] as usize..row + r[2] as usize].contains(&true)
+                })
             };
             let rect = [0.0, h, -h, 2.0 * h, -2.0 * h]
                 .iter()
@@ -177,7 +190,10 @@ pub fn overview(
                 .find(free)
                 .unwrap_or(first);
             draw_label(&mut out, rect, f.region);
-            drawn.push(rect);
+            for y in rect[1]..rect[3] {
+                let row = y as usize * ow;
+                occupied[row + rect[0] as usize..row + rect[2] as usize].fill(true);
+            }
         }
     }
     Ok(out)

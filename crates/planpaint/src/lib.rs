@@ -18,7 +18,7 @@ pub use planpaint_domain::BarrierSource;
 pub use planpaint_domain::{
     Layout, PageEvidence, Project, RenderProfile, Rotation, Stroke, TextChar, VectorPath, Word,
 };
-pub use planpaint_raster::Gray8;
+pub use planpaint_raster::{Gray8, Rgb8};
 
 /// Default memory budget for one render window: 1 GiB.
 pub const DEFAULT_BUDGET_BYTES: u64 = 1 << 30;
@@ -190,12 +190,41 @@ pub struct AnalysisReport {
     pub parameters: String,
     /// Assessment version and profile.
     pub assessment: String,
-    /// Barriers of this analysis, [x0, y0, x1, y1] in page points.
+    /// Barriers as canonical geometry: [x0, y0, x1, y1] in page points at
+    /// full precision, sorted, without duplicates.
     pub barriers: Vec<[f64; 4]>,
     pub regions: Vec<RegionReport>,
     pub proposals: Vec<ProposalReport>,
-    /// The annotated overview PNG, written by [`Engine::analyze`].
-    pub overview: Option<PathBuf>,
+}
+
+/// A preview image (task 2.9) with the resolution it represents.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preview {
+    /// The analysis revision shown.
+    pub revision: u64,
+    pub image: Rgb8,
+    pub dpi: f64,
+}
+
+impl Preview {
+    /// PNG bytes (deterministic), for returning without touching the disk.
+    pub fn png(&self) -> Result<Vec<u8>> {
+        planpaint_store_fs::encode_png(ExportImage::Rgb(&self.image), self.dpi).map_err(store_err)
+    }
+
+    /// Writes `exports/<stem>.png`, replacing an existing export of that
+    /// name, and returns its path.
+    pub fn export(&self, dir: &Path, stem: &str) -> Result<PathBuf> {
+        planpaint_store_fs::export_png(dir, stem, ExportImage::Rgb(&self.image), self.dpi)
+            .map_err(store_err)
+    }
+}
+
+/// The result of [`Engine::analyze`]: the report and the annotated overview.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Analysis {
+    pub report: AnalysisReport,
+    pub overview: Preview,
 }
 
 /// One running engine. PDFium can be started once per process (ADR 0004), so
@@ -318,9 +347,10 @@ impl Engine {
     }
 
     /// Analyses one page (task 2.10): renders it at `dpi` (a whole number),
-    /// draws `barriers`, segments, stores the analysis (an identical earlier
-    /// analysis keeps its revision), assesses the regions and writes
-    /// `exports/analysis-<revision>-overview.png`.
+    /// draws `barriers`, segments, assesses the regions and draws the
+    /// overview, and only then stores the analysis (an identical earlier
+    /// analysis keeps its revision). Nothing is written if any step fails.
+    /// The canvas may have at most `MAX_ANALYSIS_PIXELS` pixels.
     pub fn analyze(
         &self,
         dir: &Path,
@@ -329,7 +359,7 @@ impl Engine {
         barriers: &[[f64; 4]],
         source: BarrierSource,
         budget_bytes: u64,
-    ) -> Result<AnalysisReport> {
+    ) -> Result<Analysis> {
         let dpi_f = f64::from(dpi);
         let seg_params = planpaint_vision::Profile::DEFAULT
             .params(dpi_f)
@@ -345,6 +375,30 @@ impl Engine {
         let sha = project.source.sha256;
         let (mut image, render, words) = self.with_doc(bytes, |doc| {
             let renderer = PdfiumRenderer::new(&self.worker, doc);
+            let count = renderer.page_count().map_err(pdf_err)?;
+            if page >= count {
+                return Err(Error {
+                    page_out_of_range: Some((page, count)),
+                    ..err(ErrorKind::Input, format!("page {page} out of range"))
+                });
+            }
+            let geometry = renderer.geometry(page).map_err(pdf_err)?;
+            let render = RenderIdentity::new(renderer.renderer_id(), sha, page, geometry, profile)
+                .map_err(|e| err(ErrorKind::Input, e))?;
+            // Refuse oversized canvases before rendering (Codex 2E review).
+            let grid = render.canvas();
+            let pixels = u64::from(grid.width) * u64::from(grid.height);
+            if pixels > planpaint_store_fs::MAX_ANALYSIS_PIXELS {
+                return Err(err(
+                    ErrorKind::Input,
+                    format!(
+                        "a {} x {} canvas exceeds {} pixels; use a lower dpi",
+                        grid.width,
+                        grid.height,
+                        planpaint_store_fs::MAX_ANALYSIS_PIXELS
+                    ),
+                ));
+            }
             let mut cache = FsRenderCache::new(dir);
             let image = render_page(
                 &renderer,
@@ -356,9 +410,6 @@ impl Engine {
                 || false,
             )
             .map_err(render_err)?;
-            let geometry = renderer.geometry(page).map_err(pdf_err)?;
-            let render = RenderIdentity::new(renderer.renderer_id(), sha, page, geometry, profile)
-                .map_err(|e| err(ErrorKind::Input, e))?;
             let words = self.worker.evidence(doc, page).map_err(pdf_err)?.words();
             Ok((image, render, words))
         })?;
@@ -371,6 +422,10 @@ impl Engine {
         }
         planpaint_vision::apply_barriers(&mut image, &grid, &barriers).map_err(vision_err)?;
         let seg = planpaint_vision::segment(&image, seg_params).map_err(vision_err)?;
+        // Assess and draw before publishing, so a failure leaves no revision
+        // behind (Codex 2E review).
+        let assessment = assess(&seg.labels, &seg.regions, &grid, &words)?;
+        let mut overview = make_overview(0, &image, &seg.labels, &seg.regions, &assessment, &grid)?;
         let identity = AnalysisIdentity::new(
             render,
             planpaint_vision::ALGORITHM_VERSION.into(),
@@ -379,17 +434,8 @@ impl Engine {
         );
         let revision = planpaint_store_fs::save_analysis(dir, &identity, &seg.labels, &seg.regions)
             .map_err(store_err)?;
-        let assessment = assess(&seg.labels, &seg.regions, &grid, &words)?;
-        let path = write_overview(
-            dir,
-            revision,
-            &image,
-            &seg.labels,
-            &seg.regions,
-            &assessment,
-            &grid,
-        )?;
-        let mut report = report(
+        overview.revision = revision;
+        let report = report(
             revision,
             page,
             &grid,
@@ -399,21 +445,15 @@ impl Engine {
             &seg.regions,
             &assessment,
         );
-        report.overview = Some(path);
-        Ok(report)
+        Ok(Analysis { report, overview })
     }
 
     /// Reports the regions of a stored analysis (the latest if `revision` is
     /// `None`), assessed again with the page's words.
     pub fn regions(&self, dir: &Path, revision: Option<u64>) -> Result<AnalysisReport> {
         let stored = load_stored(dir, revision)?;
-        let (_, bytes) = open_with_source(dir)?;
-        let words = self
-            .with_doc(bytes, |doc| {
-                self.worker.evidence(doc, stored.page).map_err(pdf_err)
-            })?
-            .words();
         let grid = stored_grid(&stored);
+        let words = self.stored_words(dir, &stored)?;
         let assessment = assess(&stored.labels, &stored.regions, &grid, &words)?;
         Ok(report(
             stored.revision,
@@ -427,27 +467,20 @@ impl Engine {
         ))
     }
 
-    /// Writes `exports/analysis-<revision>-overview.png` for a stored
-    /// analysis (the latest if `revision` is `None`), as [`Self::analyze`]
-    /// does. Returns the file path.
+    /// The annotated overview of a stored analysis (the latest if `revision`
+    /// is `None`), as [`Self::analyze`] draws it. Writes nothing.
     pub fn overview(
         &self,
         dir: &Path,
         revision: Option<u64>,
         budget_bytes: u64,
-    ) -> Result<PathBuf> {
+    ) -> Result<Preview> {
         let stored = load_stored(dir, revision)?;
         let grid = stored_grid(&stored);
         let image = self.stored_image(dir, &stored, &grid, budget_bytes)?;
-        let (_, bytes) = open_with_source(dir)?;
-        let words = self
-            .with_doc(bytes, |doc| {
-                self.worker.evidence(doc, stored.page).map_err(pdf_err)
-            })?
-            .words();
+        let words = self.stored_words(dir, &stored)?;
         let assessment = assess(&stored.labels, &stored.regions, &grid, &words)?;
-        write_overview(
-            dir,
+        make_overview(
             stored.revision,
             &image,
             &stored.labels,
@@ -455,6 +488,51 @@ impl Engine {
             &assessment,
             &grid,
         )
+    }
+
+    /// One region with its descendants, highlighted (task 2.9). Writes
+    /// nothing.
+    pub fn region_preview(
+        &self,
+        dir: &Path,
+        revision: Option<u64>,
+        region: u32,
+        budget_bytes: u64,
+    ) -> Result<Preview> {
+        let stored = load_stored(dir, revision)?;
+        let grid = stored_grid(&stored);
+        // Check the id before rendering.
+        if stored.regions.get(region).is_none_or(|r| r.area == 0) {
+            return Err(vision_err(VisionError::UnknownRegion(region)));
+        }
+        let image = self.stored_image(dir, &stored, &grid, budget_bytes)?;
+        let out = preview::region_preview(
+            &image,
+            &stored.labels,
+            &stored.regions,
+            region,
+            REGION_PREVIEW_MARGIN,
+            preview::REGION_MAX_SIDE,
+        )
+        .map_err(vision_err)?;
+        Ok(Preview {
+            revision: stored.revision,
+            image: out,
+            dpi: stored.dpi,
+        })
+    }
+
+    fn stored_words(
+        &self,
+        dir: &Path,
+        stored: &planpaint_store_fs::StoredAnalysis,
+    ) -> Result<Vec<Word>> {
+        let (_, bytes) = open_with_source(dir)?;
+        Ok(self
+            .with_doc(bytes, |doc| {
+                self.worker.evidence(doc, stored.page).map_err(pdf_err)
+            })?
+            .words())
     }
 
     /// The page as the stored analysis saw it: rendered at its dpi, with its
@@ -483,36 +561,6 @@ impl Engine {
         }
         planpaint_vision::apply_barriers(&mut image, grid, &stored.barriers).map_err(vision_err)?;
         Ok(image)
-    }
-
-    /// Writes `exports/analysis-<revision>-region-<id>.png`: one region with
-    /// its descendants, highlighted (task 2.9). Returns the file path.
-    pub fn region_preview(
-        &self,
-        dir: &Path,
-        revision: Option<u64>,
-        region: u32,
-        budget_bytes: u64,
-    ) -> Result<PathBuf> {
-        let stored = load_stored(dir, revision)?;
-        let grid = stored_grid(&stored);
-        let image = self.stored_image(dir, &stored, &grid, budget_bytes)?;
-        let out = preview::region_preview(
-            &image,
-            &stored.labels,
-            &stored.regions,
-            region,
-            REGION_PREVIEW_MARGIN,
-            preview::REGION_MAX_SIDE,
-        )
-        .map_err(vision_err)?;
-        planpaint_store_fs::export_png(
-            dir,
-            &format!("analysis-{}-region-{region}", stored.revision),
-            ExportImage::Rgb(&out),
-            stored.dpi,
-        )
-        .map_err(store_err)
     }
 
     /// Renders a page and writes `exports/<stem>.png`; returns the file path.
@@ -546,18 +594,29 @@ fn render_err<C: fmt::Display>(e: RenderError<planpaint_pdf_pdfium::Error, C>) -
 /// Opens a project's manifest without PDFium and without verifying its
 /// source (for listings; [`Engine::inspect`] verifies).
 pub fn open_project(dir: &Path) -> Result<Project> {
-    planpaint_store_fs::open(dir).map_err(store_err)
+    planpaint_store_fs::read_manifest(dir).map_err(store_err)
 }
 
-fn write_overview(
-    dir: &Path,
+/// Fails if the project tree holds a link (symlink, junction): for callers
+/// confined to a root, such as the MCP server (ADR 0006).
+pub fn check_project_links(dir: &Path) -> Result<()> {
+    planpaint_store_fs::check_no_links(dir).map_err(store_err)
+}
+
+/// Whether `path` itself is a link (symlink, junction); unreadable paths
+/// count as links.
+pub fn is_link(path: &Path) -> bool {
+    planpaint_store_fs::is_link(path)
+}
+
+fn make_overview(
     revision: u64,
     image: &Gray8,
     labels: &planpaint_raster::LabelMap,
     regions: &planpaint_domain::Regions,
     assessment: &Assessment,
     grid: &RasterGrid,
-) -> Result<PathBuf> {
+) -> Result<Preview> {
     let out = preview::overview(
         image,
         labels,
@@ -568,13 +627,11 @@ fn write_overview(
     )
     .map_err(vision_err)?;
     let dpi = grid.dpi * f64::from(out.width()) / f64::from(grid.width);
-    planpaint_store_fs::export_png(
-        dir,
-        &format!("analysis-{revision}-overview"),
-        ExportImage::Rgb(&out),
+    Ok(Preview {
+        revision,
+        image: out,
         dpi,
-    )
-    .map_err(store_err)
+    })
 }
 
 fn assess(
@@ -615,10 +672,6 @@ fn stored_grid(s: &planpaint_store_fs::StoredAnalysis) -> RasterGrid {
 /// Rounds to 0.01 (pt or pt²).
 fn cpt(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
-}
-
-fn line(b: &Barrier) -> [f64; 4] {
-    [b.from().x, b.from().y, b.to().x, b.to().y].map(cpt)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -673,7 +726,9 @@ fn report(
         .iter()
         .map(|p| ProposalReport {
             region: p.region,
-            barrier: [p.from.x, p.from.y, p.to.x, p.to.y].map(cpt),
+            // Full precision: a rounded barrier could rasterize differently
+            // when passed back (Codex 2E review).
+            barrier: [p.from.x, p.from.y, p.to.x, p.to.y],
             width_pt: cpt(p.width_pt),
             sides_pt2: p.sides_pt2.map(cpt),
             open: p.open,
@@ -692,10 +747,11 @@ fn report(
             confidence::CONFIDENCE_VERSION,
             ConfidenceProfile::DEFAULT.canonical()
         ),
-        barriers: barriers.iter().map(line).collect(),
+        // Canonical geometry (direction-independent, sorted, deduplicated,
+        // full precision): equal identities report equal barriers.
+        barriers: planpaint_domain::barrier_geometry(barriers),
         regions: regions_out,
         proposals,
-        overview: None,
     }
 }
 

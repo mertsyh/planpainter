@@ -27,19 +27,21 @@ For transport and protocol:
   - The server operates only inside one root, given at start. The root is canonicalised.
   - Tools name projects by a plain directory name: ASCII letters, digits, `-`, `_` and `.`, not starting with a dot, at most 100 characters. No path separators are allowed.
   - Before every use, the project directory is canonicalised and must lie directly under the root. This also rejects symlink and junction escapes.
-  - Results report project-relative paths, such as `exports/analysis-1-overview.png`, never absolute ones.
+  - Before every use, the project tree must contain no links (symlinks, junctions or other reparse points), so a nested path such as `exports/` cannot lead out of the root (Codex 2E review). The check runs when a tool opens the project; a link created while that tool runs is not caught.
+  - Results never report absolute paths.
   - No tool takes a PDF path. Projects are created outside MCP (CLI or GUI) until a later ADR scopes imports.
 - **Transport:** stdio only. Any network transport needs an authentication ADR.
 - **Protocol (option b) for the slice:**
   - Newline-delimited JSON-RPC 2.0. Methods: `initialize`, `notifications/initialized`, `ping`, `tools/list` and `tools/call`.
+  - Negotiated protocol versions: `2025-06-18` and `2024-11-05`. `2025-03-26` is not offered, because it requires JSON-RPC batches, which the slice refuses.
   - Each line may be at most 1 MiB, and longer lines are rejected.
   - Logs go to stderr.
   - The full Phase 4 server may adopt `rmcp` behind the same tool contract.
 - **Contract:**
   - Tool results carry `"contract": "planpaint.v1"`.
   - Region lists are paginated: fragments are omitted by default, and the default page is 100 regions, at most 500.
-  - Images are returned only by explicit preview tools, within the size caps of `planpaint-vision::preview`.
-- **Writes:** `analyze_page` stores a new immutable analysis revision. Barriers given through MCP are recorded with source `agent`. Nothing is overwritten or deleted, so no extra approval is required. Painting approvals remain D-024.
+  - Images are returned only by explicit preview tools, within the size caps of `planpaint-vision::preview`. They are encoded in memory and never written to `exports/`.
+- **Writes:** `analyze_page` stores a new immutable analysis revision, and only after the whole analysis (segmentation, assessment and overview) has succeeded. Barriers given through MCP are recorded with source `agent`. Nothing is overwritten or deleted, so no extra approval is required. Painting approvals remain D-024.
 
 ## Consequences
 

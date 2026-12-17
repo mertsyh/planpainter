@@ -133,6 +133,24 @@ fn analyze_approve_and_list() {
         [&serde_json::json!(["LEFT"]), &serde_json::json!(["RIGHT"])]
     );
 
+    // The same barrier reversed and given twice is the same analysis, and
+    // reports the same canonical geometry (Codex 2E review).
+    let reversed = [barrier[2], barrier[3], barrier[0], barrier[1]]
+        .iter()
+        .map(f64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let again = ok(&[
+        "analyze",
+        p,
+        "--barrier",
+        &reversed,
+        "--barrier",
+        &arg,
+        "--json",
+    ]);
+    assert_eq!(again, second);
+
     // 3. `regions` reproduces each stored analysis exactly (without the
     //    overview path) and defaults to the latest.
     let mut expect = first.clone();

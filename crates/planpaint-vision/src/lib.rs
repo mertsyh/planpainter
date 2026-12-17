@@ -27,6 +27,11 @@ pub const ALGORITHM_VERSION: &str = "planpaint-vision/segment/1";
 /// Largest dpi accepted for analysis.
 pub const MAX_DPI: u32 = 10_000;
 
+/// Most free-space components a segmentation may produce (Codex 2E review:
+/// region tables and containment grow with this count). More fails with
+/// [`VisionError::WorkBudget`].
+pub const MAX_REGIONS: u32 = 1_000_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Params {
     /// Coverage (1–255, 255 = black) at or above which a pixel is ink. Real CAD
@@ -437,10 +442,17 @@ pub fn segment(image: &Gray8, p: Params) -> Result<Segmentation, VisionError> {
             continue;
         }
         let r = find(&mut parent, i as u32);
-        let id = *root_to_id.entry(r).or_insert_with(|| {
-            next += 1;
-            next - 1
-        });
+        let id = match root_to_id.get(&r) {
+            Some(&id) => id,
+            None => {
+                if next > MAX_REGIONS {
+                    return Err(VisionError::WorkBudget);
+                }
+                root_to_id.insert(r, next);
+                next += 1;
+                next - 1
+            }
+        };
         labels[i] = id;
     }
     drop(parent);
@@ -518,7 +530,13 @@ pub fn segment(image: &Gray8, p: Params) -> Result<Segmentation, VisionError> {
     }
 
     let labels = LabelMap::new(w, h, labels).map_err(|e| VisionError::Raster(format!("{e:?}")))?;
-    let parents = containment(&labels, &regions, p.min_area);
+    let canvas = u64::from(w) * u64::from(h);
+    let parents = containment(
+        &labels,
+        &regions,
+        p.min_area,
+        MIN_CONTAINMENT_WORK.max(canvas.saturating_mul(16)),
+    )?;
     for (r, parent) in regions.iter_mut().zip(parents) {
         r.parent = parent;
     }
@@ -526,12 +544,23 @@ pub fn segment(image: &Gray8, p: Params) -> Result<Segmentation, VisionError> {
     Ok(Segmentation { labels, regions })
 }
 
+/// Containment work (Exterior pixels plus candidate checks): the larger of
+/// this and 16 × the canvas (Codex 2E review).
+pub const MIN_CONTAINMENT_WORK: u64 = 64_000_000;
+
 /// For each kept, non-border region A (tightest bounding box first), the
 /// pixels enclosed by A's outer boundary are found with [`Exterior`]; every
 /// other kept, non-border region whose bbox lies inside A's with a strictly
 /// smaller box area, and whose first pixel is enclosed, gets A as parent
-/// unless it already has a tighter one.
-fn containment(labels: &LabelMap, regions: &[Region], min_area: u32) -> Vec<Option<u32>> {
+/// unless it already has a tighter one. Candidates are found through an
+/// index of bbox corners by row; work beyond `work` fails with
+/// [`VisionError::WorkBudget`].
+fn containment(
+    labels: &LabelMap,
+    regions: &[Region],
+    min_area: u32,
+    mut work: u64,
+) -> Result<Vec<Option<u32>>, VisionError> {
     let region = |id: u32| &regions[id as usize - 1];
     let mut order: Vec<u32> = regions
         .iter()
@@ -545,6 +574,12 @@ fn containment(labels: &LabelMap, regions: &[Region], min_area: u32) -> Vec<Opti
         u64::from(x1 - x0) * u64::from(y1 - y0)
     };
     order.sort_by_key(|&id| (bbox_area(id), id));
+    // Top-left corners sorted by (y, x), for range queries per row.
+    let mut corners: Vec<(u32, u32, u32)> = order
+        .iter()
+        .map(|&id| (region(id).bbox[1], region(id).bbox[0], id))
+        .collect();
+    corners.sort_unstable();
     let w = labels.width() as usize;
     let first_px: Vec<Option<usize>> = {
         let mut v = vec![None; regions.len()];
@@ -555,28 +590,46 @@ fn containment(labels: &LabelMap, regions: &[Region], min_area: u32) -> Vec<Opti
         }
         v
     };
+    let mut charge = |n: u64| -> Result<(), VisionError> {
+        work = work.checked_sub(n).ok_or(VisionError::WorkBudget)?;
+        Ok(())
+    };
     let mut parents: Vec<Option<u32>> = vec![None; regions.len()];
     for &a in &order {
         let [bx0, by0, bx1, by1] = region(a).bbox;
+        // Children have strictly smaller boxes inside A's, so a region with
+        // a 1 x 1 box has none; skip its Exterior.
+        if bbox_area(a) <= 1 {
+            continue;
+        }
+        charge(u64::from(bx1 - bx0 + 2) * u64::from(by1 - by0 + 2))?;
         let exterior = Exterior::of(labels, a, region(a).bbox);
-        for &b in &order {
-            if b == a || parents[b as usize - 1].is_some() {
-                continue;
-            }
-            let [cx0, cy0, cx1, cy1] = region(b).bbox;
-            // A child's bbox lies inside the container's and is strictly smaller, which
-            // also rules out mutual containment.
-            if cx0 < bx0 || cy0 < by0 || cx1 > bx1 || cy1 > by1 || bbox_area(b) >= bbox_area(a) {
-                continue;
-            }
-            if let Some(i) = first_px[b as usize - 1]
-                && exterior.encloses((i % w) as u32, (i / w) as u32)
-            {
-                parents[b as usize - 1] = Some(a);
+        for y in by0..by1 {
+            charge(1)?;
+            let lo = corners.partition_point(|&(cy, cx, _)| (cy, cx) < (y, bx0));
+            for &(cy, cx, b) in &corners[lo..] {
+                if cy != y || cx >= bx1 {
+                    break;
+                }
+                charge(1)?;
+                if b == a || parents[b as usize - 1].is_some() {
+                    continue;
+                }
+                let [_, _, cx1, cy1] = region(b).bbox;
+                // A child's bbox lies inside the container's and is strictly
+                // smaller, which also rules out mutual containment.
+                if cx1 > bx1 || cy1 > by1 || bbox_area(b) >= bbox_area(a) {
+                    continue;
+                }
+                if let Some(i) = first_px[b as usize - 1]
+                    && exterior.encloses((i % w) as u32, (i / w) as u32)
+                {
+                    parents[b as usize - 1] = Some(a);
+                }
             }
         }
     }
-    parents
+    Ok(parents)
 }
 
 #[cfg(test)]
@@ -924,5 +977,77 @@ mod tests {
             apply_barriers(&mut img, &grid(11, 10), &[]),
             Err(VisionError::GridMismatch)
         );
+    }
+
+    /// White pixels at even (x, y) on black: one component per pixel.
+    fn dots(side: u32) -> Gray8 {
+        let data = (0..side * side)
+            .map(|i| {
+                if (i % side).is_multiple_of(2) && (i / side).is_multiple_of(2) {
+                    255
+                } else {
+                    0
+                }
+            })
+            .collect();
+        Gray8::new(side, side, data).unwrap()
+    }
+
+    /// Codex 2E review: about 800 000 one-pixel regions segment in linear
+    /// time (containment used to compare every pair), and more than
+    /// `MAX_REGIONS` components fail before region tables are built.
+    #[test]
+    fn many_regions_are_bounded() {
+        let p = Params {
+            ink_threshold: 128,
+            close_radius: 0,
+            min_area: 1,
+        };
+        let start = std::time::Instant::now();
+        let seg = segment(&dots(1790), p).unwrap();
+        assert_eq!(seg.regions.len(), 895 * 895);
+        assert!(seg.regions.as_slice().iter().all(|r| r.parent.is_none()));
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        assert_eq!(segment(&dots(2002), p).err(), Some(VisionError::WorkBudget));
+    }
+
+    #[test]
+    fn containment_work_is_budgeted() {
+        // A ring around a room: one parent link, which a tiny budget refuses.
+        let (w, h) = (40u32, 40u32);
+        let mut cov = vec![0u8; (w * h) as usize];
+        for y in 5..35 {
+            for x in 5..35 {
+                if (5..7).contains(&x)
+                    || (33..35).contains(&x)
+                    || (5..7).contains(&y)
+                    || (33..35).contains(&y)
+                {
+                    cov[(y * w + x) as usize] = 255;
+                }
+            }
+        }
+        for y in 15..25 {
+            for x in 15..25 {
+                if x == 15 || x == 24 || y == 15 || y == 24 {
+                    cov[(y * w + x) as usize] = 255;
+                }
+            }
+        }
+        let p = Params {
+            ink_threshold: 128,
+            close_radius: 0,
+            min_area: 1,
+        };
+        let seg = segment(&image(&cov, w, h), p).unwrap();
+        let regions = seg.regions.as_slice();
+        let linked = regions.iter().filter(|r| r.parent.is_some()).count();
+        assert_eq!(linked, 1, "{regions:?}");
+        assert_eq!(
+            containment(&seg.labels, regions, 1, 10).err(),
+            Some(VisionError::WorkBudget)
+        );
+        let full = containment(&seg.labels, regions, 1, u64::MAX).unwrap();
+        assert_eq!(full, regions.iter().map(|r| r.parent).collect::<Vec<_>>());
     }
 }

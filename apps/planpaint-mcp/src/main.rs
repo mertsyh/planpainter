@@ -8,17 +8,19 @@
 //! (ADR 0005).
 
 use planpaint::{
-    AnalysisReport, BarrierSource, DEFAULT_BUDGET_BYTES, Engine, ErrorKind, RegionState,
+    AnalysisReport, BarrierSource, DEFAULT_BUDGET_BYTES, Engine, ErrorKind, Preview, RegionState,
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// Tool contract version, in every tool result.
 const CONTRACT: &str = "planpaint.v1";
 /// Supported MCP protocol versions, newest first.
-const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+// 2025-03-26 is left out: it requires JSON-RPC batches, which this server
+// does not accept (Codex 2E review).
+const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2024-11-05"];
 /// Longest accepted request line.
 const MAX_LINE: usize = 1 << 20;
 /// Highest analysis dpi over MCP (bounds memory per call).
@@ -155,8 +157,17 @@ impl Server {
     }
 
     /// The project directory for a name: canonical and directly under the
-    /// root, so names cannot escape it (ADR 0006).
+    /// root, so names cannot escape it, and free of links (ADR 0006).
     fn dir(&self, name: &str) -> Result<PathBuf, ToolError> {
+        let dir = self.locate(name)?;
+        // The whole tree, for the one project a tool works on.
+        planpaint::check_project_links(&dir)?;
+        Ok(dir)
+    }
+
+    /// The project directory without scanning its tree: canonical, directly
+    /// under the root, and not itself a link (no aliases of other projects).
+    fn locate(&self, name: &str) -> Result<PathBuf, ToolError> {
         if !valid_name(name) {
             return Err(input(format!(
                 "invalid project name {name:?}: use a plain directory name under the root"
@@ -167,7 +178,10 @@ impl Server {
             .join(name)
             .canonicalize()
             .map_err(|_| input(format!("no project {name:?} under the root")))?;
-        if dir.parent() != Some(self.root.as_path()) || !dir.is_dir() {
+        if dir.parent() != Some(self.root.as_path())
+            || !dir.is_dir()
+            || planpaint::is_link(&self.root.join(name))
+        {
             return Err(input(format!("project {name:?} is outside the root")));
         }
         Ok(dir)
@@ -199,7 +213,14 @@ impl Server {
         let mut projects = Vec::new();
         let mut truncated = false;
         for name in names {
-            let Ok(dir) = self.dir(&name) else { continue };
+            // Listing reads manifests only, so it does not scan project trees
+            // (Codex 2E fix check); a linked manifest is skipped.
+            let Ok(dir) = self.locate(&name) else {
+                continue;
+            };
+            if planpaint::is_link(&dir.join("project.json")) {
+                continue;
+            }
             if let Ok(p) = planpaint::open_project(&dir) {
                 if projects.len() == MAX_PROJECTS {
                     truncated = true;
@@ -269,7 +290,7 @@ impl Server {
             }
         };
         let dir = self.dir(name)?;
-        let report = self.engine()?.analyze(
+        let analysis = self.engine()?.analyze(
             &dir,
             page as usize - 1,
             dpi as u32,
@@ -277,12 +298,12 @@ impl Server {
             BarrierSource::Agent,
             DEFAULT_BUDGET_BYTES,
         )?;
-        let mut v = header(name, &report);
+        // The overview is not written: MCP never replaces files in exports/
+        // (ADR 0006); get_overview returns it from memory.
+        let report = &analysis.report;
+        let mut v = header(name, report);
         let o = v.as_object_mut().expect("header is an object");
-        proposals_into(o, &report);
-        if let Some(path) = &report.overview {
-            o.insert("overview".into(), json!(relative(&dir, path)));
-        }
+        proposals_into(o, report);
         o.insert(
             "next".into(),
             json!("list_regions for the region table; get_overview for the annotated image"),
@@ -347,10 +368,10 @@ impl Server {
         let name = args.project()?;
         let revision = args.uint("revision", None, 1, u64::MAX)?;
         let dir = self.dir(name)?;
-        let path = self
+        let preview = self
             .engine()?
             .overview(&dir, revision, DEFAULT_BUDGET_BYTES)?;
-        image(&dir, &path, json!({"contract": CONTRACT, "project": name}))
+        image(&preview, json!({"contract": CONTRACT, "project": name}))
     }
 
     fn get_region_preview(&mut self, arguments: &Value) -> ToolResult {
@@ -361,34 +382,22 @@ impl Server {
             .uint("region", None, 1, u64::from(u32::MAX))?
             .ok_or_else(|| input("region (an id from list_regions) is required"))?;
         let dir = self.dir(name)?;
-        let path =
+        let preview =
             self.engine()?
                 .region_preview(&dir, revision, region as u32, DEFAULT_BUDGET_BYTES)?;
         image(
-            &dir,
-            &path,
+            &preview,
             json!({"contract": CONTRACT, "project": name, "region": region}),
         )
     }
 }
 
-/// `path` relative to the project, with `/` separators.
-fn relative(dir: &Path, path: &Path) -> String {
-    let rel = path.strip_prefix(dir).unwrap_or(path);
-    rel.components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-fn image(dir: &Path, path: &Path, mut meta: Value) -> ToolResult {
-    let bytes = std::fs::read(path).map_err(|e| ToolError {
-        kind: "io",
-        message: e.to_string(),
-    })?;
+/// A preview returned from memory: nothing is written (ADR 0006).
+fn image(preview: &Preview, mut meta: Value) -> ToolResult {
+    let bytes = preview.png()?;
     meta.as_object_mut()
         .expect("meta is an object")
-        .insert("path".into(), json!(relative(dir, path)));
+        .insert("revision".into(), json!(preview.revision));
     Ok((meta, Some(bytes)))
 }
 

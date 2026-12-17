@@ -683,6 +683,20 @@ Codex reported 5 High findings for stage 2D, none Critical (`docs/CODEX_2D_REVIE
   - Section: `list_regions` returns 100 of 431 regions with `next_offset` 100 (45 KB); 6 proposals; the overview is 131 KB.
 - Workspace with PDFium: 199 passed. fmt, clippy, check-deps and deny are clean.
 
+### 2E review fixes (2026-12-17)
+Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIEW.md`). A Codex fix check rated 6 fixed and 2 partial, and found one new High issue (item 9), which is fixed.
+1. **Filesystem escape through links:** partly fixed. Before a tool uses a project, the MCP server walks its tree and refuses any symlink, junction or reparse point (`store_fs::check_no_links`, at most 100 000 entries). Root-level aliases are refused too. Tested with an `exports/` junction out of the root. **Limitation:** the check runs at open time; a link swapped in while a tool runs is not caught. Root-confined no-follow file operations remain a backlog item, before public beta.
+2. **Segmentation memory:** partly fixed. Segmentation fails with `WorkBudget` above `MAX_REGIONS` (1 000 000) components, before region tables are built. **Limitation:** the two full-canvas `u32` buffers (about 1.6 GB at the 200 M-pixel limit) are allocated first; a lower canvas cap or a memory budget is a backlog item.
+3. **Quadratic containment and label placement:** fixed. Containment finds candidates through a row index of bbox corners, under a work budget (at least `MIN_CONTAINMENT_WORK`, 16 × the canvas). Label placement uses an occupancy bitmap and tries at most `MAX_LABELS` labels. Tested with about 800 000 one-pixel regions and a tiny budget.
+4. **Unbounded listing:** fixed. `store_fs::read_manifest` reads at most 1 MiB and does not touch the source; `open` checks the source size against the manifest (and `MAX_SOURCE_BYTES`) before reading. Tested: longer source, oversized claim, huge manifest, and manifest-only reads.
+5. **Unusable revisions:** fixed. `Engine::analyze` assesses and draws the overview before storing the revision. Not unit-tested (it needs a room above 16 M pixels).
+6. **MCP overwrote exports:** fixed. The engine returns previews as `Preview` values (`png()`, `export()`). MCP encodes them in memory and writes nothing to `exports/`; `analyze_page` no longer reports an overview path. The CLI still writes `exports/analysis-<rev>-overview.png` and `-region-<id>.png`, as documented. Tested: a user file with that name survives an MCP session.
+7. **Barrier reports:** fixed. `analyze` and `regions` both report canonical geometry (direction-independent, sorted, deduplicated) at full precision. Tested: the barrier reversed and given twice gives the same revision and the same report.
+8. **Batch-mandatory protocol version:** fixed. `2025-03-26` is no longer negotiated; tested.
+9. **New (fix check): aggregate tree scans in `list_projects`:** fixed. Listing does not scan project trees; it reads only manifests that are not links. Aliases are refused, so one tree cannot be scanned many times. Tested; removing the alias check fails the test.
+- ADR 0006 updated: link-free projects, negotiated versions, in-memory previews, storing only after a complete analysis.
+- Workspace with PDFium: 202 passed. fmt and clippy are clean.
+
 ## Rules
 
 - Do not implement future-phase features just because they seem convenient.

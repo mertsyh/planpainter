@@ -252,7 +252,7 @@ fn run(mut args: Args, pdfium: Option<PathBuf>) -> Result<(Value, String), Failu
                 barriers.push(parse_barrier(&v).map_err(usage)?);
             }
             args.finish(1).map_err(usage)?;
-            let report = start(pdfium)?.analyze(
+            let analysis = start(pdfium)?.analyze(
                 &dir,
                 page - 1,
                 dpi,
@@ -260,8 +260,21 @@ fn run(mut args: Args, pdfium: Option<PathBuf>) -> Result<(Value, String), Failu
                 BarrierSource::User,
                 budget_mib.saturating_mul(1 << 20),
             )?;
-            let text = summary(&report);
-            Ok((json!(public(report)), text))
+            let report = analysis.report;
+            let path = analysis
+                .overview
+                .export(&dir, &format!("analysis-{}-overview", report.revision))?;
+            let text = format!(
+                "{}
+  overview {}",
+                summary(&report),
+                path.display()
+            );
+            let mut v = public(report);
+            if let Some(o) = v.as_object_mut() {
+                o.insert("overview".into(), json!(path));
+            }
+            Ok((v, text))
         }
         "regions" => {
             let dir = args.dir(0, "project-dir").map_err(usage)?;
@@ -286,12 +299,14 @@ fn run(mut args: Args, pdfium: Option<PathBuf>) -> Result<(Value, String), Failu
             let engine = start(pdfium)?;
             match preview {
                 Some(id) => {
-                    let path = engine.region_preview(
+                    let preview = engine.region_preview(
                         &dir,
                         revision,
                         id,
                         budget_mib.saturating_mul(1 << 20),
                     )?;
+                    let path = preview
+                        .export(&dir, &format!("analysis-{}-region-{id}", preview.revision))?;
                     let text = format!("wrote {}", path.display());
                     Ok((json!({"path": path, "region": id}), text))
                 }
@@ -316,15 +331,12 @@ fn parse_barrier(v: &str) -> Result<[f64; 4], String> {
     <[f64; 4]>::try_from(parts).map_err(|_| format!("--barrier needs X0,Y0,X1,Y1, got {v:?}"))
 }
 
-/// JSON form: 1-based page; the overview path is omitted when absent.
+/// JSON form: 1-based page.
 fn public(report: AnalysisReport) -> Value {
     let page = report.page + 1;
     let mut v = json!(report);
     if let Some(o) = v.as_object_mut() {
         o.insert("page".into(), json!(page));
-        if o.get("overview").is_some_and(Value::is_null) {
-            o.remove("overview");
-        }
     }
     v
 }
@@ -368,13 +380,6 @@ fn summary(r: &AnalysisReport) -> String {
             p.barrier[3],
             p.width_pt,
             if p.open { ", open to the outside" } else { "" }
-        ));
-    }
-    if let Some(path) = &r.overview {
-        text.push_str(&format!(
-            "
-  overview {}",
-            path.display()
         ));
     }
     text

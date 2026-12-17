@@ -20,7 +20,7 @@
 //! deleted. Every file is size-checked before it is read and every large
 //! buffer is reserved fallibly. `project.json` is not touched.
 
-use crate::{Error, Result, digest, io, write_atomic};
+use crate::{Error, Result, digest, io, read_bounded, write_atomic};
 use planpaint_domain::space::Point;
 use planpaint_domain::{
     AnalysisFacts, AnalysisIdentity, Barrier, BarrierSource, Region, Regions, Sha256,
@@ -29,7 +29,7 @@ use planpaint_domain::{
 use planpaint_raster::{Exterior, LabelMap};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const RECORD_FORMAT: &str = "planpaint-analysis";
@@ -176,26 +176,6 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
         .iter()
         .map(|p| Some(digit(p[0])? << 4 | digit(p[1])?))
         .collect()
-}
-
-/// Reads at most `max` bytes; a larger file is rejected before reading it.
-fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>> {
-    let file = fs::File::open(path).map_err(io(path))?;
-    let len = file.metadata().map_err(io(path))?.len();
-    if len > max {
-        return Err(invalid(format!(
-            "{} is {len} bytes, more than {max}",
-            path.display()
-        )));
-    }
-    let mut out = Vec::new();
-    out.try_reserve_exact(len as usize)
-        .map_err(|_| invalid(format!("{}: out of memory", path.display())))?;
-    file.take(max + 1).read_to_end(&mut out).map_err(io(path))?;
-    if out.len() as u64 > max {
-        return Err(invalid(format!("{} grew while reading", path.display())));
-    }
-    Ok(out)
 }
 
 fn check_size(width: u32, height: u32) -> Result<u64> {

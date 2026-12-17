@@ -101,6 +101,34 @@ fn protocol_and_scope() {
     #[cfg(unix)]
     let linked = std::os::unix::fs::symlink(work.join("outside"), root.join("escape")).is_ok();
     assert!(linked, "could not create the escape link");
+    // A project directory whose exports/ is a link out of the root (Codex 2E
+    // review): refused before any tool touches it.
+    std::fs::create_dir_all(root.join("nested")).unwrap();
+    std::fs::write(root.join("nested/project.json"), b"{}").unwrap();
+    #[cfg(windows)]
+    let nested = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(root.join("nested").join("exports"))
+        .arg(work.join("outside"))
+        .output()
+        .is_ok_and(|o| o.status.success());
+    #[cfg(unix)]
+    let nested =
+        std::os::unix::fs::symlink(work.join("outside"), root.join("nested/exports")).is_ok();
+    assert!(nested, "could not create the nested link");
+    // A root-level alias of a directory inside the root (Codex 2E fix
+    // check): refused, so aliases cannot multiply tree scans.
+    std::fs::create_dir_all(root.join("plain")).unwrap();
+    #[cfg(windows)]
+    let alias = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(root.join("alias"))
+        .arg(root.join("plain"))
+        .output()
+        .is_ok_and(|o| o.status.success());
+    #[cfg(unix)]
+    let alias = std::os::unix::fs::symlink(root.join("plain"), root.join("alias")).is_ok();
+    assert!(alias, "could not create the alias");
     let r = session(
         &root,
         &[
@@ -135,6 +163,11 @@ fn protocol_and_scope() {
             call(19, "inspect_project", json!({"project": "escape"})),
             json!({"jsonrpc": "2.0", "id": 18, "method": "initialize",
                 "params": {"protocolVersion": "1999-01-01"}}),
+            call(20, "get_overview", json!({"project": "nested"})),
+            call(22, "inspect_project", json!({"project": "alias"})),
+            // 2025-03-26 requires batches, which are refused: not negotiated.
+            json!({"jsonrpc": "2.0", "id": 21, "method": "initialize",
+                "params": {"protocolVersion": "2025-03-26"}}),
         ],
     );
     let init = &r["1"]["result"];
@@ -145,6 +178,9 @@ fn protocol_and_scope() {
         r["18"]["result"]["protocolVersion"], "2025-06-18",
         "newest supported"
     );
+    assert_eq!(r["21"]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(failed(&r, 20), "project", "nested link");
+    assert_eq!(failed(&r, 22), "input", "root-level alias");
     assert_eq!(r["2"]["result"], json!({}));
     let names: Vec<&str> = r["3"]["result"]["tools"]
         .as_array()
@@ -179,7 +215,7 @@ fn protocol_and_scope() {
         .map(|v| v["error"]["code"].as_i64().unwrap())
         .collect();
     assert_eq!(codes, [-32700, -32600]);
-    assert_eq!(r.len(), 19 + 1);
+    assert_eq!(r.len(), 22 + 1);
     std::fs::remove_dir_all(&work).unwrap();
 }
 
@@ -204,6 +240,9 @@ fn analyze_list_and_preview_workflow() {
             .create_project(&root.join("plan"), &pdf, Some("Two rooms"))
             .unwrap();
     }
+    // A user export with the name the CLI would use must survive (ADR 0006).
+    let user_export = root.join("plan/exports/analysis-1-overview.png");
+    std::fs::write(&user_export, b"user file").unwrap();
 
     let r = session(
         &root,
@@ -230,7 +269,7 @@ fn analyze_list_and_preview_workflow() {
         first["counts"],
         json!({"candidate": 0, "fragment": 0, "merged": 1})
     );
-    assert_eq!(first["overview"], "exports/analysis-1-overview.png");
+    assert!(first.get("overview").is_none(), "MCP writes no overview");
     assert_eq!(first["proposals_total"], 1);
     let barrier = first["proposals"][0]["barrier"].clone();
     let listed = ok(&r, 5);
@@ -246,6 +285,7 @@ fn analyze_list_and_preview_workflow() {
             .starts_with("iVBORw0KGgo"),
         "PNG signature"
     );
+    assert_eq!(std::fs::read(&user_export).unwrap(), b"user file");
     assert_eq!(failed(&r, 7), "input", "page 2 does not exist");
 
     // Approve the proposal (an agent barrier), then page through the result.
@@ -305,7 +345,8 @@ fn analyze_list_and_preview_workflow() {
         )],
     );
     let meta = ok(&r, 1);
-    assert_eq!(meta["path"], format!("exports/analysis-2-region-{id}.png"));
+    assert_eq!(meta["revision"], 2);
+    assert!(meta.get("path").is_none(), "previews come from memory");
     assert_eq!(r["1"]["result"]["content"][1]["mimeType"], "image/png");
 
     // The barrier is stored with agent provenance.

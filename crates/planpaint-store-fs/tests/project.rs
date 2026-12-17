@@ -137,6 +137,22 @@ fn open_rejects_missing_tampered_and_invalid_projects() {
             |e| matches!(e, Error::InvalidManifest(_)),
         ),
         (
+            // Codex 2E review: a size mismatch is refused before reading.
+            "longer-source",
+            Box::new(|d| fs::write(source_path(d), [PDF, b"x"].concat()).unwrap()),
+            |e| matches!(e, Error::SourceMismatch { .. }),
+        ),
+        (
+            "oversized-claim",
+            Box::new(|d| edit_manifest(d, |v| v["source"]["bytes"] = json!(1u64 << 40))),
+            |e| matches!(e, Error::SourceMismatch { .. }),
+        ),
+        (
+            "huge-manifest",
+            Box::new(|d| fs::write(d.join(MANIFEST), vec![b' '; (1 << 20) + 1]).unwrap()),
+            |e| matches!(e, Error::InvalidManifest(_)),
+        ),
+        (
             "truncated",
             Box::new(|d| fs::write(d.join(MANIFEST), b"{\"format\":").unwrap()),
             |e| matches!(e, Error::InvalidManifest(_)),
@@ -150,6 +166,16 @@ fn open_rejects_missing_tampered_and_invalid_projects() {
         assert!(expected(&err), "{tag}: {err:?}");
         fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+#[test]
+fn read_manifest_skips_the_source() {
+    let dir = scratch("manifest-only");
+    let p = create(&dir, "x", PDF, "a.pdf").unwrap();
+    fs::write(source_path(&dir), b"changed").unwrap();
+    assert_eq!(planpaint_store_fs::read_manifest(&dir).unwrap(), p);
+    assert!(open(&dir).is_err());
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
