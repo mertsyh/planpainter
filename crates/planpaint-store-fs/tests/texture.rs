@@ -167,6 +167,42 @@ fn import_is_content_addressed_and_verified() {
     ));
     import_texture(&dir, &jpg).unwrap();
     load_texture(&dir, &a.sha256).unwrap();
+    // An asset name taken by a directory is refused, not followed.
+    let jpg2 = data("grey-8x8.jpg");
+    let grey = import_texture(&dir, &jpg2).unwrap();
+    let grey_path = dir
+        .join("assets")
+        .join(format!("{}.png", grey.sha256.to_hex()));
+    fs::remove_file(&grey_path).unwrap();
+    fs::create_dir(&grey_path).unwrap();
+    assert!(matches!(
+        import_texture(&dir, &jpg2),
+        Err(Error::InvalidTexture(_))
+    ));
+    fs::remove_dir(&grey_path).unwrap();
+    // A linked assets directory is refused (junctions need no privilege).
+    let outside = scratch("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let assets = dir.join("assets");
+    fs::rename(&assets, dir.join("assets-real")).unwrap();
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&assets)
+        .arg(&outside)
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+    assert!(matches!(
+        import_texture(&dir, &jpg2),
+        Err(Error::InvalidTexture(_))
+    ));
+    assert_eq!(
+        fs::read_dir(&outside).unwrap().count(),
+        0,
+        "nothing written outside"
+    );
+    fs::remove_dir(&assets).unwrap();
+    fs::remove_dir_all(&outside).unwrap();
     // Not a project.
     let other = scratch("nowhere");
     fs::create_dir_all(&other).unwrap();

@@ -530,5 +530,17 @@ fn material_paint_follows_scale_and_settings() {
         "{doubled} changes at 1:100"
     );
     out.export(&dir, "material").unwrap();
+
+    // A record whose texture size disagrees with the stored asset is refused.
+    let log = dir.join("history.jsonl");
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains(r#""texture_px":[16,16]"#));
+    std::fs::write(
+        &log,
+        text.replace(r#""texture_px":[16,16]"#, r#""texture_px":[4,4]"#),
+    )
+    .unwrap();
+    let e = engine.painted(&dir, 0, None, budget).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Project, "{e}");
     std::fs::remove_dir_all(&work).unwrap();
 }

@@ -213,10 +213,10 @@ impl Operation {
             // Provenance must match who recorded it; only the engine's own
             // catalog (task 3.7) records bundled materials, as the user.
             (OperationKind::DefineMaterial(m), actor) => {
+                // `bundled` is reserved (D-028 amended): nothing may claim it.
                 let ok = matches!(
                     (m.source.kind, actor),
-                    (SourceKind::Agent, Actor::Agent)
-                        | (SourceKind::User | SourceKind::Bundled, Actor::User)
+                    (SourceKind::Agent, Actor::Agent) | (SourceKind::User, Actor::User)
                 );
                 if ok {
                     Ok(())

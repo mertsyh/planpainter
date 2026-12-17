@@ -804,6 +804,11 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
 - **Tests:** mapping (unit: identity, scale %, dpi, offset, region anchor, rotation, seed); raster pattern sampling, tint, opacity and both blends; with PDFium on a striped texture at 1:50: the stripe period matches the real tile size, 200 % halves it, 90° turns the stripes, 1:100 doubles the changes, ink stays black, output is deterministic; missing scale and unknown material are input errors. Workspace with PDFium: 244 passed. fmt, clippy and check-deps are clean.
 - **Known limitations:** sampling is bilinear without mipmaps, so a fine texture drawn very small can alias; one material per paint (per-region settings mean one paint per region); undoing a material definition makes later composition fail with a clear error until it is redone or the paint is undone.
 
+### 3B review fixes (2026-12-17)
+- Codex review in `docs/CODEX_3B_REVIEW.md`: 5 High, all fixed (texture sizes verified from the stored PNG and budgeted with checked arithmetic; bounded, link-free asset re-import; capped scale hints; material paints and composition each work from one history snapshot; `bundled` provenance refused while reserved).
+- Workspace with PDFium: 244 passed. fmt, clippy and check-deps are clean.
+- **Stage 3B is complete** (3.7 dropped by the maintainer).
+
 ## Rules
 
 - Do not implement future-phase features just because they seem convenient.

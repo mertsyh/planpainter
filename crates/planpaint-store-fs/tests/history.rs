@@ -394,6 +394,8 @@ fn materials_round_trip_and_provenance_is_checked() {
         (Actor::User, SourceKind::Agent),
         (Actor::Agent, SourceKind::User),
         (Actor::Agent, SourceKind::Bundled),
+        // Reserved: nobody may claim engine-supplied provenance.
+        (Actor::User, SourceKind::Bundled),
     ] {
         let k = OperationKind::DefineMaterial(Box::new(material(kind)));
         assert!(append(&dir, actor, k, None).is_err(), "{actor:?} {kind:?}");

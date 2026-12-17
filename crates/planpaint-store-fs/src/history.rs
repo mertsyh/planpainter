@@ -495,8 +495,15 @@ fn read(dir: &Path, manifest: &Manifest) -> Result<(History, u64)> {
 /// Loads the history with its head (no lock: a reader sees the last
 /// published manifest and every complete record).
 pub fn load_history(dir: &Path) -> Result<History> {
+    Ok(load_history_at(dir)?.0)
+}
+
+/// The history with the project revision of the same manifest read, so a
+/// caller can derive state and report the revision it belongs to.
+pub fn load_history_at(dir: &Path) -> Result<(History, u64)> {
     let manifest = read_manifest_dto(dir)?;
-    Ok(read(dir, &manifest)?.0)
+    let revision = manifest.project_revision;
+    Ok((read(dir, &manifest)?.0, revision))
 }
 
 fn check_revision(manifest: &Manifest, expected: Option<u64>) -> Result<()> {

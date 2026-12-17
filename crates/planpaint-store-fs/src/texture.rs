@@ -162,11 +162,24 @@ pub fn import_texture(dir: &Path, bytes: &[u8]) -> Result<TextureAsset> {
         height: image.height(),
     };
     let path = texture_path(dir, &sha);
-    if !dir.join("assets").is_dir() {
+    let assets = dir.join("assets");
+    if !assets.is_dir() {
         return Err(Error::NotAProject(dir.to_path_buf()));
     }
-    match std::fs::read(&path) {
-        Ok(existing) if digest(&existing) == sha => return Ok(asset),
+    // Never read or write through a link (Codex 3B review).
+    if crate::is_link(&assets) {
+        return Err(bad("assets/ is a link"));
+    }
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) if crate::is_link(&path) || !m.is_file() => {
+            return Err(bad(format!("{} is not a regular file", path.display())));
+        }
+        // Same name, same size: compare the bytes (bounded by our own size).
+        Ok(m) if m.len() == png.len() as u64 => {
+            if crate::read_bounded(&path, png.len() as u64).is_ok_and(|b| b == png) {
+                return Ok(asset);
+            }
+        }
         // A damaged asset with this name is replaced.
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -174,6 +187,19 @@ pub fn import_texture(dir: &Path, bytes: &[u8]) -> Result<TextureAsset> {
     }
     write_atomic(&path, &png)?;
     Ok(asset)
+}
+
+/// Width and height of a stored texture from its PNG header, without
+/// decoding pixels.
+pub fn texture_size(dir: &Path, sha: &Sha256) -> Result<(u32, u32)> {
+    let path = texture_path(dir, sha);
+    let file = std::fs::File::open(&path).map_err(io(&path))?;
+    let reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .map_err(|e| bad(format!("{}: {e}", path.display())))?;
+    let (w, h) = (reader.info().width, reader.info().height);
+    check_dims(w, h)?;
+    Ok((w, h))
 }
 
 /// Loads a stored texture, verifying its hash.

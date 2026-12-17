@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 mod material;
 mod paint;
-mod scale;
+pub(crate) mod scale;
 
 pub use material::{
     BlendMode, MaterialReport, MaterialRequest, SettingsReport, define_material, materials,

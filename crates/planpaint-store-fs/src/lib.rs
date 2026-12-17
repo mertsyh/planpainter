@@ -31,10 +31,12 @@ pub use analysis::{
 };
 pub use cache::{FsRenderCache, cache_key};
 pub use export::{ExportImage, encode_png, export_png};
-pub use history::{LOCK, MAX_HISTORY_BYTES, ProjectLock, append, load_history, redo, undo};
+pub use history::{
+    LOCK, MAX_HISTORY_BYTES, ProjectLock, append, load_history, load_history_at, redo, undo,
+};
 pub use texture::{
     MAX_TEXTURE_FILE_BYTES, MAX_TEXTURE_PIXELS, MIN_TEXTURE_SIDE, TextureAsset, decode_texture,
-    import_texture, load_texture,
+    import_texture, load_texture, texture_size,
 };
 
 use manifest::{Manifest, SCHEMA_VERSION, SOURCE_PATH};

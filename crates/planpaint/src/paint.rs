@@ -200,6 +200,9 @@ impl Engine {
         paint: MaterialPaint,
         expected_revision: Option<u64>,
     ) -> Result<OpReport> {
+        // The revision first: the defaults read below must belong to the
+        // state the paint is appended to (Codex 3B review).
+        let revision = current_revision(dir, expected_revision)?;
         let material = active_material(dir, &paint.material)?;
         let settings = paint.settings.unwrap_or(material.defaults);
         settings.validate().map_err(|e| err(ErrorKind::Input, e))?;
@@ -210,7 +213,7 @@ impl Engine {
             paint.analysis_revision,
             &paint.regions,
             paint.children,
-            expected_revision,
+            Some(revision),
             |stored, targets, children| {
                 if crate::page_scale(dir, stored.page)?.is_none() {
                     return Err(err(
@@ -396,8 +399,9 @@ pub fn redo(dir: &Path, expected_revision: Option<u64>) -> Result<(String, u64)>
 /// effective area. Later paints cover earlier ones where they overlap.
 /// Holds every mask at once; [`Engine::painted`] streams instead.
 pub fn effective_paints(dir: &Path) -> Result<Vec<EffectivePaint>> {
+    let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
     let mut out = Vec::new();
-    replay(dir, None, |p| {
+    replay(dir, &history, None, |p| {
         out.push(p);
         Ok(())
     })?;
@@ -409,10 +413,10 @@ pub fn effective_paints(dir: &Path) -> Result<Vec<EffectivePaint>> {
 /// time, so memory stays at one label map plus one mask (Codex 3A review).
 fn replay(
     dir: &Path,
+    history: &History,
     page: Option<usize>,
     mut f: impl FnMut(EffectivePaint) -> Result<()>,
 ) -> Result<()> {
-    let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
     let pages: BTreeMap<u64, usize> = planpaint_store_fs::list_analyses(dir)
         .map_err(store_err)?
         .into_iter()
@@ -499,11 +503,13 @@ impl Engine {
         dpi: Option<u32>,
         budget_bytes: u64,
     ) -> Result<crate::Preview> {
+        // One snapshot of the history for paints, materials and the scale,
+        // reported with its revision (Codex 3B review).
+        let (history, revision) = planpaint_store_fs::load_history_at(dir).map_err(history_err)?;
         let dpi = match dpi {
             Some(d) => f64::from(d),
             None => {
                 let mut last = None;
-                let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
                 let dpis: BTreeMap<u64, (usize, f64)> = planpaint_store_fs::list_analyses(dir)
                     .map_err(store_err)?
                     .into_iter()
@@ -539,11 +545,14 @@ impl Engine {
         let mut top = vec![0u32; w as usize * h as usize];
         // Materials and the scale as they are now: redefining a material or
         // the scale updates every paint that uses it.
-        let library: BTreeMap<String, Material> = active_materials(dir)?;
-        let scale = crate::page_scale(dir, page)?;
+        let library: BTreeMap<String, Material> = active_materials(&history);
+        let scale = crate::scale::scale_in(&history, page);
         let mut fills: Vec<Fill> = Vec::new();
-        let mut texture_bytes = 0u64;
-        replay(dir, Some(page), |p| {
+        let mut total_bytes = grid_bytes;
+        // Texture sizes come from the stored PNG headers, never only from
+        // the record (Codex 3B review).
+        let mut sizes: BTreeMap<[u8; 32], (u32, u32)> = BTreeMap::new();
+        replay(dir, &history, Some(page), |p| {
             let fill = match p.fill {
                 PaintFill::Solid { color, opacity } => Fill::Solid(color.0, opacity.get()),
                 PaintFill::Material { material, settings } => {
@@ -564,13 +573,34 @@ impl Engine {
                         let k = 72.0 / p.dpi;
                         [f64::from(x0) * k, f64::from(y0) * k]
                     };
-                    let affine = pattern_affine(m, &settings, mpp, dpi, region_origin);
-                    if !fills.iter().any(
-                        |f| matches!(f, Fill::Pattern { texture, .. } if *texture == m.texture),
-                    ) {
-                        texture_bytes +=
-                            u64::from(m.texture_px[0]) * u64::from(m.texture_px[1]) * 3;
+                    if let std::collections::btree_map::Entry::Vacant(slot) =
+                        sizes.entry(m.texture.0)
+                    {
+                        let (tw, th) =
+                            planpaint_store_fs::texture_size(dir, &m.texture).map_err(store_err)?;
+                        if [tw, th] != m.texture_px {
+                            return Err(err(
+                                ErrorKind::Project,
+                                format!(
+                                    "material {:?}: texture is {tw} x {th}, recorded as {} x {}",
+                                    m.id, m.texture_px[0], m.texture_px[1]
+                                ),
+                            ));
+                        }
+                        total_bytes = total_bytes
+                            .checked_add(u64::from(tw) * u64::from(th) * 3)
+                            .ok_or_else(|| err(ErrorKind::Input, "composition too large"))?;
+                        if total_bytes > budget_bytes {
+                            return Err(err(
+                                ErrorKind::Input,
+                                format!(
+                                    "composing needs {total_bytes} bytes, more than the budget"
+                                ),
+                            ));
+                        }
+                        slot.insert((tw, th));
                     }
+                    let affine = pattern_affine(m, &settings, mpp, dpi, region_origin);
                     Fill::Pattern {
                         texture: m.texture,
                         affine,
@@ -589,21 +619,15 @@ impl Engine {
             planpaint_raster::compose::mark_fill(&mut top, w, h, &p.mask, p.dpi / dpi, index);
             Ok(())
         })?;
-        if grid_bytes + texture_bytes > budget_bytes {
-            return Err(err(
-                ErrorKind::Input,
-                format!(
-                    "composing needs {} bytes, more than the budget",
-                    grid_bytes + texture_bytes
-                ),
-            ));
-        }
         let mut textures: BTreeMap<[u8; 32], planpaint_raster::Rgb8> = BTreeMap::new();
         for f in &fills {
             if let Fill::Pattern { texture, .. } = f
                 && !textures.contains_key(&texture.0)
             {
                 let t = planpaint_store_fs::load_texture(dir, texture).map_err(store_err)?;
+                if Some(&(t.width(), t.height())) != sizes.get(&texture.0) {
+                    return Err(err(ErrorKind::Project, "a texture changed while composing"));
+                }
                 textures.insert(texture.0, t);
             }
         }
@@ -629,9 +653,7 @@ impl Engine {
         let image = planpaint_raster::compose::compose_paints(&base, &top, &paints)
             .map_err(|e| err(ErrorKind::Engine, e))?;
         Ok(crate::Preview {
-            revision: planpaint_store_fs::read_manifest(dir)
-                .map_err(store_err)?
-                .revision,
+            revision,
             image,
             dpi,
         })
@@ -651,15 +673,14 @@ enum Fill {
 }
 
 /// The active materials by id.
-fn active_materials(dir: &Path) -> Result<BTreeMap<String, Material>> {
-    let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
+fn active_materials(history: &History) -> BTreeMap<String, Material> {
     let mut out = BTreeMap::new();
     for op in history.active() {
         if let OperationKind::DefineMaterial(m) = &op.kind {
             out.insert(m.id.clone(), (**m).clone());
         }
     }
-    Ok(out)
+    out
 }
 
 /// SplitMix64: a fixed, well-mixed function of the seed.

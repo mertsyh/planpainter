@@ -17,6 +17,8 @@ pub const MIN_SCALE_PERCENT: f64 = 1.0;
 pub const MAX_SCALE_PERCENT: f64 = 10_000.0;
 /// Largest offset component, in metres.
 pub const MAX_OFFSET_M: f64 = 100_000.0;
+/// Most texture pixels (the store's import limit).
+pub const MAX_TEXTURE_PIXELS: u64 = 25_000_000;
 /// Longest origin URL and license text.
 pub const MAX_URL_LEN: usize = 2048;
 pub const MAX_LICENSE_LEN: usize = 200;
@@ -244,8 +246,12 @@ impl Material {
         {
             return Err(MaterialError::TileSize);
         }
-        if self.texture_px.contains(&0) {
-            return Err(MaterialError::Settings("texture size must be positive"));
+        if self.texture_px.contains(&0)
+            || u64::from(self.texture_px[0]) * u64::from(self.texture_px[1]) > MAX_TEXTURE_PIXELS
+        {
+            return Err(MaterialError::Settings(
+                "texture size must be positive and at most 25 M pixels",
+            ));
         }
         self.source.validate()?;
         self.defaults.validate()

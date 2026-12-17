@@ -6,6 +6,11 @@ use planpaint_domain::{Actor, DrawingScale, OperationKind, Point, RatioSource, s
 use serde::Serialize;
 use std::path::Path;
 
+/// Most scale hints reported for a page.
+pub const MAX_SCALE_HINTS: usize = 100;
+/// Longest word text reported with a hint, in characters.
+pub const MAX_HINT_TEXT: usize = 64;
+
 /// The active scale of a page.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ScaleReport {
@@ -66,7 +71,12 @@ pub fn ratio(denominator: f64, source: RatioSource) -> Result<DrawingScale> {
 /// The active scale of `page`, if one is set.
 pub fn page_scale(dir: &Path, page: usize) -> Result<Option<ScaleReport>> {
     let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
-    Ok(history
+    Ok(scale_in(&history, page))
+}
+
+/// The active scale of `page` in a loaded history.
+pub(crate) fn scale_in(history: &planpaint_domain::History, page: usize) -> Option<ScaleReport> {
+    history
         .active()
         .into_iter()
         .rev()
@@ -75,7 +85,7 @@ pub fn page_scale(dir: &Path, page: usize) -> Result<Option<ScaleReport>> {
                 Some(report(op.id.to_string(), page, scale))
             }
             _ => None,
-        }))
+        })
 }
 
 impl Engine {
@@ -110,21 +120,22 @@ impl Engine {
         Ok(report(op.to_string(), page, &scale))
     }
 
-    /// Scale notes such as `1/50` in the page text, in text order.
+    /// Scale notes such as `1/50` in the page text, in text order: at most
+    /// [`MAX_SCALE_HINTS`], one per word, with the word cut to
+    /// [`MAX_HINT_TEXT`] characters (Codex 3B review).
     pub fn scale_hints(&self, dir: &Path, page: usize) -> Result<Vec<ScaleHint>> {
         let words = self.evidence(dir, page)?.words();
         Ok(words
             .into_iter()
-            .flat_map(|w| {
-                scale_notes(&w.text)
-                    .into_iter()
-                    .map(move |d| ScaleHint {
-                        text: w.text.clone(),
-                        denominator: d,
-                        bbox_pt: w.bbox,
-                    })
-                    .collect::<Vec<_>>()
+            .filter_map(|w| {
+                let d = *scale_notes(&w.text).first()?;
+                Some(ScaleHint {
+                    text: w.text.chars().take(MAX_HINT_TEXT).collect(),
+                    denominator: d,
+                    bbox_pt: w.bbox,
+                })
             })
+            .take(MAX_SCALE_HINTS)
             .collect())
     }
 }
