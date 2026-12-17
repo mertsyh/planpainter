@@ -200,6 +200,7 @@ fn protocol_and_scope() {
             "paint_solid",
             "paint_material",
             "paint_batch",
+            "protect",
             "undo",
             "redo",
             "get_history",

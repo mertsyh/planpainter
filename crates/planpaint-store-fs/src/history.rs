@@ -96,6 +96,12 @@ struct NoParams {}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProtectParams {
+    children: ChildrenDto,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PaintMaterialParams {
     material: String,
     children: ChildrenDto,
@@ -336,6 +342,19 @@ fn to_line(op: &Operation) -> Result<String> {
             .map_err(|e| bad(e.to_string()))?,
         ),
         OperationKind::ApproveRegions { targets } => (targets, serde_json::json!({})),
+        OperationKind::Protect {
+            targets, children, ..
+        } => (
+            targets,
+            serde_json::to_value(ProtectParams {
+                children: match children {
+                    ChildPolicy::Include => ChildrenDto::Include,
+                    ChildPolicy::Exclude => ChildrenDto::Exclude,
+                    ChildPolicy::Select(ids) => ChildrenDto::Select(ids.clone()),
+                },
+            })
+            .map_err(|e| bad(e.to_string()))?,
+        ),
         OperationKind::PaintMaterial {
             targets,
             children,
@@ -423,6 +442,15 @@ fn from_line(text: &str) -> Result<Operation> {
                     .ok_or_else(|| bad(format!("bad colour {:?}", p.color)))?,
                 opacity: Opacity::new(p.opacity)
                     .ok_or_else(|| bad(format!("bad opacity {}", p.opacity)))?,
+            }
+        }
+        kind @ ("protect" | "unprotect") => {
+            let p: ProtectParams =
+                serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
+            OperationKind::Protect {
+                targets,
+                children: children_of(p.children),
+                on: kind == "protect",
             }
         }
         "approve_regions" => {

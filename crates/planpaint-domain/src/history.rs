@@ -118,6 +118,14 @@ pub enum OperationKind {
     /// Defines (or redefines) a material (task 3.5, D-028); the newest
     /// active definition of an id wins. Names no regions.
     DefineMaterial(Box<Material>),
+    /// Protects regions from paint (`on`), or lifts that protection (task
+    /// 4.4, PROJECT_SPEC §5.6). Replayed in order; the final state applies
+    /// to every paint, earlier or later. Only a user may lift protection.
+    Protect {
+        targets: Vec<RegionRef>,
+        children: ChildPolicy,
+        on: bool,
+    },
 }
 
 impl OperationKind {
@@ -129,6 +137,8 @@ impl OperationKind {
             Self::SetScale { .. } => "set_scale",
             Self::PaintMaterial { .. } => "paint_material",
             Self::DefineMaterial(_) => "define_material",
+            Self::Protect { on: true, .. } => "protect",
+            Self::Protect { on: false, .. } => "unprotect",
         }
     }
 
@@ -171,6 +181,10 @@ impl OperationKind {
         | Self::PaintMaterial {
             children: ChildPolicy::Select(ids),
             ..
+        }
+        | Self::Protect {
+            children: ChildPolicy::Select(ids),
+            ..
         } = self
             && (ids.len() > MAX_TARGETS || ids.windows(2).any(|w| w[0] >= w[1]))
         {
@@ -184,6 +198,7 @@ impl OperationKind {
         match self {
             Self::PaintSolid { targets, .. }
             | Self::PaintMaterial { targets, .. }
+            | Self::Protect { targets, .. }
             | Self::ApproveRegions { targets } => targets,
             Self::SetScale { .. } | Self::DefineMaterial(_) => &[],
         }
@@ -209,6 +224,9 @@ impl Operation {
         match (&self.kind, self.actor) {
             (OperationKind::ApproveRegions { .. }, Actor::Agent) => {
                 Err(HistoryError::AgentApproval)
+            }
+            (OperationKind::Protect { on: false, .. }, Actor::Agent) => {
+                Err(HistoryError::AgentUnprotect)
             }
             // Provenance must match who recorded it; only the engine's own
             // catalog (task 3.7) records bundled materials, as the user.
@@ -238,6 +256,8 @@ pub enum HistoryError {
     /// The head names an operation that does not exist.
     Head,
     /// An approval recorded by an agent (D-024: only a user approves).
+    /// An agent lifting protection (task 4.4: only a user does).
+    AgentUnprotect,
     AgentApproval,
     /// A drawing scale outside its valid range.
     Scale,
@@ -254,6 +274,7 @@ impl fmt::Display for HistoryError {
             Self::Structure => "operation ids must be dense and parents must precede children",
             Self::Head => "the history head names an unknown operation",
             Self::AgentApproval => "only a user may approve regions",
+            Self::AgentUnprotect => "only a user may lift protection",
             Self::Scale => "invalid drawing scale",
             Self::Material => "invalid material definition",
             Self::Provenance => "a material's source must match who records it",

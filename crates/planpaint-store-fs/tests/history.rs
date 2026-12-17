@@ -479,3 +479,27 @@ fn batches_are_all_or_nothing() {
     assert_eq!(undo(&dir, None).unwrap().0, Some(OpId(3)));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn protection_round_trips_and_agents_cannot_lift_it() {
+    let dir = scratch("protect");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    let protect = |on| OperationKind::Protect {
+        targets: vec![RegionRef {
+            analysis_revision: 1,
+            region: 3,
+        }],
+        children: ChildPolicy::Select(vec![4]),
+        on,
+    };
+    append(&dir, Actor::Agent, protect(true), None).unwrap();
+    assert!(append(&dir, Actor::Agent, protect(false), None).is_err());
+    append(&dir, Actor::User, protect(false), None).unwrap();
+    let h = load_history(&dir).unwrap();
+    assert_eq!(h.get(OpId(1)).unwrap().kind, protect(true));
+    assert_eq!(h.get(OpId(2)).unwrap().kind, protect(false));
+    let text = fs::read_to_string(dir.join(HISTORY)).unwrap();
+    assert!(text.contains(r#""type":"protect""#), "{text}");
+    assert!(text.contains(r#""type":"unprotect""#), "{text}");
+    fs::remove_dir_all(&dir).unwrap();
+}

@@ -165,16 +165,7 @@ pub(crate) fn paint(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fail
     if regions.is_empty() {
         return Err(usage("name at least one --region".into()));
     }
-    let children = match args.take("children").as_deref() {
-        None | Some("include") => ChildPolicy::Include,
-        Some("exclude") => ChildPolicy::Exclude,
-        Some(ids) => {
-            let mut ids: Vec<u32> = list(ids, "children", None)?;
-            ids.sort_unstable();
-            ids.dedup();
-            ChildPolicy::Select(ids)
-        }
-    };
+    let children = children(args.take("children").as_deref())?;
     let analysis_revision: Option<u64> = args.optional("analysis")?;
     let color = args.take("color");
     let material = args.take("material");
@@ -256,6 +247,58 @@ pub(crate) fn paint(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fail
         r.pixels, r.area_pt2, r.op, r.project_revision
     );
     Ok((json!(r), text))
+}
+
+pub(crate) fn protect(mut args: Args, on: bool) -> Outcome {
+    let dir = args.dir(0, "project-dir").map_err(usage)?;
+    let mut regions = Vec::new();
+    while let Some(v) = args.take("region") {
+        regions.extend(list::<u32>(&v, "region", None)?);
+    }
+    if regions.is_empty() {
+        return Err(usage("name at least one --region".into()));
+    }
+    let children = children(args.take("children").as_deref())?;
+    let analysis_revision: Option<u64> = args.optional("analysis")?;
+    let expected = args.expected_revision()?;
+    args.finish(1).map_err(usage)?;
+    let r = planpaint::protect(
+        &dir,
+        Actor::User,
+        planpaint::Protection {
+            analysis_revision,
+            regions,
+            children,
+            on,
+        },
+        expected,
+    )?;
+    let text = format!(
+        "{} {} px ({:.1} pt2) as {}, project revision {}",
+        if on {
+            "protected"
+        } else {
+            "lifted protection of"
+        },
+        r.pixels,
+        r.area_pt2,
+        r.op,
+        r.project_revision
+    );
+    Ok((json!(r), text))
+}
+
+fn children(v: Option<&str>) -> Result<ChildPolicy, Failure> {
+    Ok(match v {
+        None | Some("include") => ChildPolicy::Include,
+        Some("exclude") => ChildPolicy::Exclude,
+        Some(ids) => {
+            let mut ids: Vec<u32> = list(ids, "children", None)?;
+            ids.sort_unstable();
+            ids.dedup();
+            ChildPolicy::Select(ids)
+        }
+    })
 }
 
 pub(crate) fn undo_redo(mut args: Args, redo: bool) -> Outcome {

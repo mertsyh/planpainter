@@ -63,6 +63,8 @@ fn summary(kind: &OperationKind) -> String {
             scale.source_name()
         ),
         OperationKind::DefineMaterial(m) => format!("material {:?} ({})", m.id, m.category),
+        OperationKind::Protect { on: true, .. } => "protected from paint".into(),
+        OperationKind::Protect { on: false, .. } => "protection lifted".into(),
     }
 }
 

@@ -251,6 +251,15 @@ fn paint_history_undo_redo_export() {
     let written = std::fs::read(out["path"].as_str().unwrap()).unwrap();
     assert!(written.starts_with(&source));
 
+    // Protection hides the solid paint; lifting it brings it back.
+    let pr = ok(&["protect", p, "--region", &r1, "--json"]);
+    assert!(pr["pixels"].as_u64().unwrap() > 0);
+    let shown = ok(&["export", p, "--out", "protected", "--json"]);
+    assert_eq!(shown["legend"][0]["visible_pixels"], 0);
+    ok(&["unprotect", p, "--region", &r1, "--json"]);
+    let shown = ok(&["export", p, "--out", "unprotected", "--json"]);
+    assert!(shown["legend"][0]["visible_pixels"].as_u64().unwrap() > 0);
+
     // Human-readable output.
     let text = cli(&["history", p]);
     let text = String::from_utf8(text.stdout).unwrap();

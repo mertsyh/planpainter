@@ -89,7 +89,7 @@ Goal: an MCP client completes a sample colouring workflow without touching pixel
 - [x] 4.1 MCP painting tools on the ADR 0006 contract: `paint_solid`, `paint_material`, `undo`, `redo`, `get_history`, `list_materials`, `get_scale`/`set_scale`, `get_painted_preview` (in memory, with legend and quality report), `export` (PNG/TIFF/PDF into `exports/` with a validated stem). Agent actor throughout; D-024 refusals returned as structured errors; `expected_revision` on every write.
 - [x] 4.2 Batch paints: several paints in one call, checked together and recorded as consecutive operations at one expected revision, all or nothing.
 - [x] 4.3 Material import for agents within the root (no path arguments; ADR 0006): the agent fetches textures with its own tools into the project's `inbox/` folder (maintainer decision 2026-12-17); the engine imports from there only.
-- [ ] 4.4 `protect` operation (PROJECT_SPEC §5.6): user-marked areas no paint may cover. New operation type, so a file-format addition; design note first.
+- [x] 4.4 `protect` operation (PROJECT_SPEC §5.6): user-marked areas no paint may cover. New operation type, so a file-format addition; design note first.
 
 **4B — Contract and tests**
 - [ ] 4.5 CLI and MCP contract documentation (`docs/CLI.md`, `docs/MCP.md`): commands, tools, JSON shapes, error kinds, exit codes; compact responses reviewed.
@@ -904,6 +904,15 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
 - **Changed:** `apps/planpaint-mcp/src/inbox.rs`: `list_inbox` (plain `.png`/`.jpg`/`.jpeg` regular files, links skipped, sizes) and `define_material` (file by plain name, id, category, `tile_size_m`, `origin_url`, `license`, `expected_revision`; recorded with source `agent`). Server instructions explain the inbox.
 - **Tests:** `apps/planpaint-mcp/tests/inbox.rs`: missing inbox lists empty; traversal names, missing files, non-images and a malformed tile size are input errors; import records agent provenance and license; the inbox file stays; a junction inbox is refused. Workspace with PDFium: 271 passed.
 - **Known limitations:** the engine cannot check a stated license; pattern defaults of an agent material are the engine defaults (overrides go with each paint).
+
+### 4.4 — Protect by region (2026-12-17)
+- **Decision (maintainer):** protection is marked by region ids of an analysis, like paints.
+- **Changed:**
+  - Domain: `OperationKind::Protect { targets, children, on }`, stored as `protect` / `unprotect` with `{"children": …}` (FILE_FORMATS §6; an additive type). An agent may record `protect` but not `unprotect` (`AgentUnprotect`).
+  - Facade: `protect(dir, actor, Protection, expected_revision)`; replay generalised (`replay_ops`) and `replay_protection`; `prepare` marks the final protection state into a one-bit-per-pixel set (`planpaint_raster::compose::mark_bits`) and clears the paint grid there, so PNG/TIFF, the PDF overlay, legends and the quality report all respect it. Protection never counts as approval.
+  - CLI `protect` / `unprotect`; MCP `protect` (no `unprotect` tool).
+- **Tests:** store round trip and agent refusal; facade (`crates/planpaint/tests/protect.rs`): an earlier paint is hidden, a later batch paint of the same region stays hidden while another region paints, PDF has one fill and aligns, agent unprotect refused, user unprotect restores, undo re-protects, history types; CLI protect/unprotect; MCP protect by the agent on a region it may not paint. Workspace with PDFium: 273 passed. fmt, clippy, check-deps and `cargo deny` are clean.
+- **Known limitations:** a paint entirely inside protection is recorded and reported with its unclipped pixel count (the preview and legend show 0 visible pixels); `effective_paints` lists paints without clipping.
 
 ## Rules
 

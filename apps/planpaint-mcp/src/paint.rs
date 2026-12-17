@@ -298,6 +298,32 @@ impl Server {
         ))
     }
 
+    /// Protects regions from paint (task 4.4). Agents may protect any
+    /// region; lifting protection is the user's.
+    pub(crate) fn protect(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(
+            arguments,
+            &[
+                "project",
+                "regions",
+                "children",
+                "analysis_revision",
+                "expected_revision",
+            ],
+        )?;
+        let name = args.project()?;
+        let request = planpaint::Protection {
+            analysis_revision: args.uint("analysis_revision", None, 1, u64::MAX)?,
+            regions: args.ids("regions")?,
+            children: args.children()?,
+            on: true,
+        };
+        let expected = args.expected()?;
+        let dir = self.dir(name)?;
+        let r = planpaint::protect(&dir, Actor::Agent, request, expected)?;
+        Ok((op(name, &r), None))
+    }
+
     pub(crate) fn undo_redo(&mut self, arguments: &Value, redo: bool) -> ToolResult {
         let args = Args::new(arguments, &["project", "expected_revision"])?;
         let name = args.project()?;
@@ -564,6 +590,13 @@ pub(crate) fn tools(project: &Value) -> Vec<Value> {
                         "properties": {"type": {"enum": ["solid", "material"]}}, "required": ["type", "regions"]}},
                 "expected_revision": expected}),
             &["paints"],
+        ),
+        obj(
+            "protect",
+            "Protect regions from every paint, earlier or later (stairs, wet areas, details the user wants untouched). Only the user can lift protection.",
+            json!({"regions": regions, "children": children, "analysis_revision": analysis,
+                "expected_revision": expected}),
+            &["regions"],
         ),
         obj(
             "undo",

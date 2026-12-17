@@ -45,6 +45,10 @@ commands:
       Paint regions of an analysis (default: the latest). Enclosed regions
       (furniture) are painted too unless --children says otherwise.
       --rotation, --scale-percent and --blend override a material's defaults.
+  protect <project-dir> --region ID[,ID...] [--children ...] [--analysis REV]
+  unprotect <project-dir> --region ID[,ID...] [--children ...] [--analysis REV]
+      Protect regions from every paint, earlier or later (stairs, wet
+      areas, details), or lift that protection.
   undo <project-dir> / redo <project-dir>
       Undo the newest active operation, or redo the newest undone one.
   history <project-dir>
@@ -64,7 +68,7 @@ options:
   --pdfium P    absolute path to pdfium.dll (default: PLANPAINT_PDFIUM_DLL)
   --budget-mib M          memory budget (default 1024)
   --expect-revision R     refuse a write unless the project is at revision R
-                          (scale, material, paint, undo, redo)";
+                          (scale, material, paint, protect, undo, redo)";
 
 /// Parsed command line. Options are `--key value` except the flag `--json`.
 struct Args {
@@ -349,6 +353,8 @@ fn run(mut args: Args, pdfium: Option<PathBuf>) -> Result<(Value, String), Failu
         "scale" => paint::scale(args, || start(pdfium)),
         "material" => paint::material(args),
         "paint" => paint::paint(args, || start(pdfium)),
+        "protect" => paint::protect(args, true),
+        "unprotect" => paint::protect(args, false),
         "undo" => paint::undo_redo(args, false),
         "redo" => paint::undo_redo(args, true),
         "history" => paint::history(args),

@@ -69,6 +69,30 @@ pub fn mark_fill(
     }
 }
 
+/// Sets (`on`) or clears the bits of `bits` (a `width × height` bitset,
+/// pixel `i` at bit `i % 64` of word `i / 64`) wherever `mask`, drawn as in
+/// [`mark_fill`], covers a pixel centre.
+pub fn mark_bits(bits: &mut [u64], width: u32, height: u32, mask: &CropMask, scale: f64, on: bool) {
+    let n = width as usize * height as usize;
+    if !(scale.is_finite() && scale > 0.0) || bits.len() != n.div_ceil(64) {
+        return;
+    }
+    let [x0, y0, x1, y1] = mask.bbox();
+    for y in output_range(y0, y1, scale, height) {
+        let sy = source(y, scale);
+        for x in output_range(x0, x1, scale, width) {
+            if mask.contains(source(x, scale), sy) {
+                let i = y as usize * width as usize + x as usize;
+                if on {
+                    bits[i / 64] |= 1 << (i % 64);
+                } else {
+                    bits[i / 64] &= !(1 << (i % 64));
+                }
+            }
+        }
+    }
+}
+
 /// Composes over the grey page from a precomputed `top` grid (see
 /// [`mark_fill`]); `colors[i - 1]` is the colour and opacity of index `i`.
 pub fn compose_top(base: &Gray8, top: &[u32], colors: &[([u8; 3], f64)]) -> Result<Rgb8> {

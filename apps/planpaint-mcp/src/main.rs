@@ -203,6 +203,7 @@ impl Server {
             "paint_solid" => self.paint_solid(arguments),
             "paint_material" => self.paint_material(arguments),
             "paint_batch" => self.paint_batch(arguments),
+            "protect" => self.protect(arguments),
             "list_inbox" => self.list_inbox(arguments),
             "define_material" => self.define_material(arguments),
             "undo" => self.undo_redo(arguments, false),

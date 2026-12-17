@@ -78,8 +78,8 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 
 - [ ] CLI command contract and help documentation.
 - [ ] Full MCP server adapter.
-- [ ] Tools for open/inspect/detect/list/preview/paint/protect/undo/status/export.
-- [ ] Batch operations.
+- [x] Tools for open/inspect/detect/list/preview/paint/protect/undo/status/export (tasks 2.12, 4.1, 4.4).
+- [x] Batch operations (task 4.2).
 - [ ] Compact structured responses.
 - [ ] Tool input validation, project-root scoping, and path safety.
 - [ ] End-to-end agent workflow tests using mocked tool calls.

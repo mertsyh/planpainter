@@ -112,9 +112,14 @@ fn tools_are_listed_with_strict_schemas() {
     ] {
         assert!(names.contains(&t), "{t} missing from {names:?}");
     }
+    assert!(names.contains(&"protect"));
     assert!(
         !names.contains(&"approve_regions"),
         "approval is the user's"
+    );
+    assert!(
+        !names.contains(&"unprotect"),
+        "lifting protection is the user's"
     );
     for t in r[&1]["tools"].as_array().unwrap() {
         assert_eq!(
@@ -289,6 +294,12 @@ fn agent_paints_previews_exports_and_undoes() {
             ),
             call(18, "get_history", json!({"project": "plan"})),
             call(
+                20,
+                "protect",
+                json!({"project": "plan", "regions": [unapproved]}),
+            ),
+            call(21, "get_history", json!({"project": "plan"})),
+            call(
                 19,
                 "paint_batch",
                 json!({"project": "plan", "paints": [
@@ -371,5 +382,10 @@ fn agent_paints_previews_exports_and_undoes() {
     assert_eq!(ops[5]["type"], "paint_material");
     assert_eq!(ops[5]["parent"], ops[4]["op"]);
     assert_eq!(failed(&r, 19), "input", "no expected_revision per item");
+    assert!(
+        ok(&r, 20)["pixels"].as_u64().unwrap() > 0,
+        "agents may protect any region"
+    );
+    assert_eq!(ok(&r, 21)["operations"][6]["type"], "protect");
     std::fs::remove_dir_all(&work).unwrap();
 }

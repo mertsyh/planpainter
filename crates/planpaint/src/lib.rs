@@ -28,8 +28,8 @@ pub use material::{
 };
 pub use paint::{
     Composition, EffectivePaint, Layers, LegendEntry, MAX_BATCH, MaterialPaint, OpReport,
-    PaintFill, PaintLayer, PaintRequest, SolidPaint, approve_regions, effective_paints,
-    material_defaults, redo, undo,
+    PaintFill, PaintLayer, PaintRequest, Protection, SolidPaint, approve_regions, effective_paints,
+    material_defaults, protect, redo, undo,
 };
 pub use pdf::{PageCheck, PdfExport};
 pub use planpaint_domain::BarrierSource;

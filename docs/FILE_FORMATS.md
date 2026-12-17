@@ -129,11 +129,12 @@ As stored since task 3.5, a material is the `parameters` of a `define_material` 
 ```
 
 - `id` is the 1-based line number (`op-` and at least six digits); `parent` precedes it. Only succeeded operations are written.
-- `type` is a registered type; an unknown type, field or line version is refused, never guessed at. Types so far: `paint_solid` (`children` is `"include"`, `"exclude"` or `{"select": [ids]}`) `approve_regions` (the user approves regions for agent paints, D-024; `parameters` is `{}`) `paint_material` (`parameters` is `{"material": "light-oak", "children": "include", "settings": {…}}` with the pattern settings as in §5 `defaults`), and `set_scale` (no targets; `parameters` is `{"page": 0, "source": "declared", "denominator": 50.0}` with source `declared`, `detected` or `manual`, or `{"page": 0, "source": "calibrated", "from": [x, y], "to": [x, y], "length_m": 3.0}` in canonical page points). The targets of one operation belong to one analysis.
+- `type` is a registered type; an unknown type, field or line version is refused, never guessed at. Types so far: `paint_solid` (`children` is `"include"`, `"exclude"` or `{"select": [ids]}`) `approve_regions` (the user approves regions for agent paints, D-024; `parameters` is `{}`) `paint_material` (`parameters` is `{"material": "light-oak", "children": "include", "settings": {…}}` with the pattern settings as in §5 `defaults`), and `set_scale` (no targets; `parameters` is `{"page": 0, "source": "declared", "denominator": 50.0}` with source `declared`, `detected` or `manual`, or `{"page": 0, "source": "calibrated", "from": [x, y], "to": [x, y], "length_m": 3.0}` in canonical page points), `define_material` (§5), and `protect` / `unprotect` (task 4.4; `parameters` is `{"children": …}`; protected pixels are never painted, by earlier or later paints; only a user records `unprotect`). The targets of one operation belong to one analysis.
 - `time_unix_ms` is informational and excluded from replay comparisons.
 - Undo moves the head to the parent; redo moves it to the newest child of the head. Editing after an undo starts a new branch; no record is removed.
 - Writers hold `project.lock` (created exclusively, removed when done) and may pass `expected_revision`; a mismatch is a conflict. A lock left by a crashed process must be removed by hand.
 - An unterminated last line (a crash mid-append) is ignored and cut before the next append.
+- A batch (task 4.2) is several consecutive operations, each the parent of the next, written in one append and published with one revision.
 
 ## 7. Migrations
 

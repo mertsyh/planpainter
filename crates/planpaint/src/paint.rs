@@ -112,7 +112,9 @@ fn approved(history: &History) -> BTreeSet<RegionRef> {
             OperationKind::PaintSolid { .. } | OperationKind::PaintMaterial { .. } => {
                 op.actor == Actor::User
             }
-            OperationKind::SetScale { .. } | OperationKind::DefineMaterial(_) => false,
+            OperationKind::SetScale { .. }
+            | OperationKind::DefineMaterial(_)
+            | OperationKind::Protect { .. } => false,
         })
         .flat_map(|op| op.kind.targets().iter().copied())
         .collect()
@@ -415,6 +417,72 @@ fn active_material(dir: &Path, id: &str) -> Result<Material> {
         .ok_or_else(|| err(ErrorKind::Input, format!("material {id:?} is not defined")))
 }
 
+/// A protect or unprotect request (task 4.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Protection {
+    /// Analysis whose region ids are named; the latest if `None`.
+    pub analysis_revision: Option<u64>,
+    /// Region ids (any order, duplicates removed).
+    pub regions: Vec<u32>,
+    pub children: ChildPolicy,
+    /// `true` protects, `false` lifts protection (users only).
+    pub on: bool,
+}
+
+/// Protects regions from paint, or lifts protection (task 4.4). Protected
+/// pixels are never painted, by earlier or later paints, until a user lifts
+/// the protection. An agent may protect any region (it only restricts
+/// painting), but may not lift protection.
+pub fn protect(
+    dir: &Path,
+    actor: Actor,
+    request: Protection,
+    expected_revision: Option<u64>,
+) -> Result<OpReport> {
+    if actor == Actor::Agent && !request.on {
+        return Err(err(
+            ErrorKind::Approval,
+            "only the user may lift protection",
+        ));
+    }
+    let revision = current_revision(dir, expected_revision)?;
+    let stored = load_stored(dir, request.analysis_revision)?;
+    let ids = sorted(&request.regions);
+    let mask = planpaint_vision::paint::paint_mask(
+        &stored.labels,
+        &stored.regions,
+        &ids,
+        &request.children,
+    )
+    .map_err(vision_err)?;
+    let targets = ids
+        .iter()
+        .map(|&region| RegionRef {
+            analysis_revision: stored.revision,
+            region,
+        })
+        .collect();
+    let (op, project_revision) = planpaint_store_fs::append(
+        dir,
+        actor,
+        OperationKind::Protect {
+            targets,
+            children: request.children,
+            on: request.on,
+        },
+        Some(revision),
+    )
+    .map_err(history_err)?;
+    let pixels = mask.area();
+    Ok(OpReport {
+        op: op.to_string(),
+        project_revision,
+        analysis_revision: stored.revision,
+        pixels,
+        area_pt2: pt2(pixels, stored.dpi),
+    })
+}
+
 /// The default pattern settings of active material `id`, for interfaces
 /// that override some of them (task 3.11).
 pub fn material_defaults(dir: &Path, id: &str) -> Result<PatternSettings> {
@@ -503,6 +571,54 @@ pub(crate) fn replay(
     page: Option<usize>,
     mut f: impl FnMut(EffectivePaint) -> Result<()>,
 ) -> Result<()> {
+    replay_ops(dir, history, page, |op, stored, mask| {
+        let fill = match &op.kind {
+            OperationKind::PaintSolid { color, opacity, .. } => PaintFill::Solid {
+                color: *color,
+                opacity: *opacity,
+            },
+            OperationKind::PaintMaterial {
+                material, settings, ..
+            } => PaintFill::Material {
+                material: material.clone(),
+                settings: *settings,
+            },
+            _ => return Ok(()),
+        };
+        f(EffectivePaint {
+            op: op.id.to_string(),
+            actor: op.actor,
+            analysis_revision: stored.revision,
+            page: stored.page,
+            dpi: stored.dpi,
+            fill,
+            mask,
+        })
+    })
+}
+
+/// Calls `f(on, mask, dpi)` for each active protect or unprotect operation
+/// (on `page`, if given), oldest first (task 4.4).
+pub(crate) fn replay_protection(
+    dir: &Path,
+    history: &History,
+    page: Option<usize>,
+    mut f: impl FnMut(bool, CropMask, f64) -> Result<()>,
+) -> Result<()> {
+    replay_ops(dir, history, page, |op, stored, mask| match op.kind {
+        OperationKind::Protect { on, .. } => f(on, mask, stored.dpi),
+        _ => Ok(()),
+    })
+}
+
+/// Resolves the area of every active operation that names regions with a
+/// child policy (paints and protection), oldest first.
+fn replay_ops(
+    dir: &Path,
+    history: &History,
+    page: Option<usize>,
+    mut f: impl FnMut(&planpaint_domain::Operation, &StoredAnalysis, CropMask) -> Result<()>,
+) -> Result<()> {
     let pages: BTreeMap<u64, usize> = planpaint_store_fs::list_analyses(dir)
         .map_err(store_err)?
         .into_iter()
@@ -510,33 +626,16 @@ pub(crate) fn replay(
         .collect();
     let mut cached: Option<StoredAnalysis> = None;
     for op in history.active() {
-        let (targets, children, fill) = match &op.kind {
+        let (targets, children) = match &op.kind {
             OperationKind::PaintSolid {
-                targets,
-                children,
-                color,
-                opacity,
-            } => (
-                targets,
-                children,
-                PaintFill::Solid {
-                    color: *color,
-                    opacity: *opacity,
-                },
-            ),
-            OperationKind::PaintMaterial {
-                targets,
-                children,
-                material,
-                settings,
-            } => (
-                targets,
-                children,
-                PaintFill::Material {
-                    material: material.clone(),
-                    settings: *settings,
-                },
-            ),
+                targets, children, ..
+            }
+            | OperationKind::PaintMaterial {
+                targets, children, ..
+            }
+            | OperationKind::Protect {
+                targets, children, ..
+            } => (targets, children),
             _ => continue,
         };
         let rev = targets[0].analysis_revision;
@@ -564,15 +663,7 @@ pub(crate) fn replay(
         let mask =
             planpaint_vision::paint::paint_mask(&stored.labels, &stored.regions, &ids, children)
                 .map_err(|e| err(ErrorKind::Project, format!("{}: {e}", op.id)))?;
-        f(EffectivePaint {
-            op: op.id.to_string(),
-            actor: op.actor,
-            analysis_revision: rev,
-            page: stored.page,
-            dpi: stored.dpi,
-            fill,
-            mask,
-        })?;
+        f(op, stored, mask)?;
     }
     Ok(())
 }
@@ -911,6 +1002,23 @@ impl Engine {
             planpaint_raster::compose::mark_fill(&mut top, w, h, &p.mask, p.dpi / dpi, index);
             Ok(())
         })?;
+        // Protected areas take precedence over every paint (task 4.4): the
+        // final protection state, one bit a pixel, clears the grid there.
+        let mut protected: Vec<u64> = Vec::new();
+        replay_protection(dir, history, Some(page), |on, mask, mask_dpi| {
+            if protected.is_empty() {
+                protected = vec![0; top.len().div_ceil(64)];
+            }
+            planpaint_raster::compose::mark_bits(&mut protected, w, h, &mask, mask_dpi / dpi, on);
+            Ok(())
+        })?;
+        if !protected.is_empty() {
+            for (i, t) in top.iter_mut().enumerate() {
+                if protected[i / 64] >> (i % 64) & 1 == 1 {
+                    *t = 0;
+                }
+            }
+        }
         let mut textures: BTreeMap<[u8; 32], planpaint_raster::Rgb8> = BTreeMap::new();
         for f in &fills {
             if let Fill::Pattern { texture, .. } = f
