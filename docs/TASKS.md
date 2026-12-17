@@ -88,7 +88,7 @@ Goal: an MCP client completes a sample colouring workflow without touching pixel
 **4A — Agent painting**
 - [x] 4.1 MCP painting tools on the ADR 0006 contract: `paint_solid`, `paint_material`, `undo`, `redo`, `get_history`, `list_materials`, `get_scale`/`set_scale`, `get_painted_preview` (in memory, with legend and quality report), `export` (PNG/TIFF/PDF into `exports/` with a validated stem). Agent actor throughout; D-024 refusals returned as structured errors; `expected_revision` on every write.
 - [x] 4.2 Batch paints: several paints in one call, checked together and recorded as consecutive operations at one expected revision, all or nothing.
-- [ ] 4.3 Material import for agents within the root (no path arguments; ADR 0006). Needs a maintainer decision on where agent-supplied textures come from (a project inbox folder, or fetched by URL: network, so an ADR first).
+- [x] 4.3 Material import for agents within the root (no path arguments; ADR 0006): the agent fetches textures with its own tools into the project's `inbox/` folder (maintainer decision 2026-12-17); the engine imports from there only.
 - [ ] 4.4 `protect` operation (PROJECT_SPEC §5.6): user-marked areas no paint may cover. New operation type, so a file-format addition; design note first.
 
 **4B — Contract and tests**
@@ -898,6 +898,12 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
   - MCP `paint_batch`: items are `paint_solid`/`paint_material` arguments plus `type`, without their own `expected_revision`; result has one revision and the ops.
 - **Tests:** store (chain, one revision, nothing written for a refused item, a stale revision or an empty batch; undo per item); MCP (refused second item records nothing and is named, mixed solid/material batch at `expected_revision`, history order, per-item revision refused). Workspace with PDFium: 270 passed. fmt, clippy, check-deps and `cargo deny` are clean.
 - **Known limitations:** undo goes one paint at a time, not one batch; no CLI batch command.
+
+### 4.3 — Agent texture import from the inbox (2026-12-17)
+- **Decision (maintainer):** the agent finds textures on its own, independent of the engine, and saves them into the project's `inbox/` folder; files already there (put by the user) are used as they are. No network in the engine (D-028), so no ADR for downloads; ADR 0006 amended.
+- **Changed:** `apps/planpaint-mcp/src/inbox.rs`: `list_inbox` (plain `.png`/`.jpg`/`.jpeg` regular files, links skipped, sizes) and `define_material` (file by plain name, id, category, `tile_size_m`, `origin_url`, `license`, `expected_revision`; recorded with source `agent`). Server instructions explain the inbox.
+- **Tests:** `apps/planpaint-mcp/tests/inbox.rs`: missing inbox lists empty; traversal names, missing files, non-images and a malformed tile size are input errors; import records agent provenance and license; the inbox file stays; a junction inbox is refused. Workspace with PDFium: 271 passed.
+- **Known limitations:** the engine cannot check a stated license; pattern defaults of an agent material are the engine defaults (overrides go with each paint).
 
 ## Rules
 

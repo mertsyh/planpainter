@@ -15,6 +15,7 @@ use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod inbox;
 mod paint;
 
 /// Tool contract version, in every tool result.
@@ -202,6 +203,8 @@ impl Server {
             "paint_solid" => self.paint_solid(arguments),
             "paint_material" => self.paint_material(arguments),
             "paint_batch" => self.paint_batch(arguments),
+            "list_inbox" => self.list_inbox(arguments),
+            "define_material" => self.define_material(arguments),
             "undo" => self.undo_redo(arguments, false),
             "redo" => self.undo_redo(arguments, true),
             "get_history" => self.get_history(arguments),
@@ -450,6 +453,7 @@ fn tools() -> Value {
     let mut all = analysis_tools(&project, &revision);
     if let Some(list) = all.as_array_mut() {
         list.extend(paint::tools(&project));
+        list.extend(inbox::tools(&project));
     }
     all
 }
@@ -541,7 +545,7 @@ fn handle(server: &mut Server, line: &[u8]) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "planpaint", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "PlanPaint finds rooms in architectural plan PDFs and paints them. list_projects, then analyze_page, then list_regions and get_overview; paint_solid or paint_material (materials need set_scale); check get_painted_preview's quality report; export. Agents may paint candidate regions and regions the user approved; merged and fragment regions need the user's approval. Pass expected_revision on writes. Coordinates are page points (origin top-left of the crop box, y down). Approve a gap proposal by passing its barrier back to analyze_page."
+                "instructions": "PlanPaint finds rooms in architectural plan PDFs and paints them. list_projects, then analyze_page, then list_regions and get_overview; paint_solid, paint_material or paint_batch (materials need set_scale; to add one, save a texture into the project's inbox/ with your own tools, then define_material); check get_painted_preview's quality report; export. Agents may paint candidate regions and regions the user approved; merged and fragment regions need the user's approval. Pass expected_revision on writes. Coordinates are page points (origin top-left of the crop box, y down). Approve a gap proposal by passing its barrier back to analyze_page."
             })
         }
         "ping" => json!({}),

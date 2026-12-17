@@ -43,6 +43,10 @@ For transport and protocol:
   - Images are returned only by explicit preview tools, within the size caps of `planpaint-vision::preview`. They are encoded in memory and never written to `exports/`.
 - **Writes:** `analyze_page` stores a new immutable analysis revision, and only after the whole analysis (segmentation, assessment and overview) has succeeded. Barriers given through MCP are recorded with source `agent`. Nothing is overwritten or deleted, so no extra approval is required. Painting approvals remain D-024.
 
+## Amendment: texture inbox (task 4.3, 2026-12-17)
+
+Approved by the maintainer: an agent finds textures with its own tools and saves them into `<project>/inbox/`; the user may put files there too. `list_inbox` lists plain `.png`/`.jpg`/`.jpeg` names there, and `define_material` imports one by plain file name (same character rules as project names), never by path. The inbox and the file must not be links, and the project tree link check covers the inbox. The engine still never downloads (D-028), and imported files are copied into `assets/`; the inbox file is left in place.
+
 ## Consequences
 
 - Path traversal through tool arguments is impossible by construction. A test covers names with separators, dot-prefixed names and a directory outside the root.

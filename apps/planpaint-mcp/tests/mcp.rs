@@ -207,7 +207,9 @@ fn protocol_and_scope() {
             "get_scale",
             "set_scale",
             "get_painted_preview",
-            "export"
+            "export",
+            "list_inbox",
+            "define_material"
         ]
     );
     assert_eq!(r["4"]["error"]["code"], -32601);
