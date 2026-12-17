@@ -76,7 +76,7 @@ Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; 
 **3C — Export and quality**
 - [x] 3.8 Layer composition (solid, material, annotations) and PNG/TIFF export.
 - [x] 3.9 PDF overlay export (ADR 0002): vector Multiply fills by incremental update, raster overlay with soft mask for textures and for areas without a faithful outline; reopen and alignment validation.
-- [ ] 3.10 Quality validation reports: boundary safety and line preservation, measured per pixel class (QUALITY_METRICS).
+- [x] 3.10 Quality validation reports: boundary safety and line preservation, measured per pixel class (QUALITY_METRICS).
 
 **3D — Interface**
 - [ ] 3.11 CLI `paint`, `undo`, `redo`, `history` and `export` commands (`--json`). MCP paint tools follow in Phase 4.
@@ -838,6 +838,15 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
 ### 3C review fixes, part 1 (2026-12-17)
 - Codex review of 3.8–3.9 in `docs/CODEX_3C_REVIEW.md`: 1 Critical, 6 High, all fixed (linked `exports/` refused; tracing and texture images budgeted; per-paint presence check `paints_missing`; twelve-decimal page transform; labels only on their own paint; full composition buffers budgeted). Also: Windows device names refused as export stems, checked arithmetic in the writer.
 - Workspace with PDFium: 262 passed. fmt, clippy, check-deps and `cargo deny` are clean.
+
+### 3.10 — Quality validation reports (2026-12-17)
+- **Changed:**
+  - Facade `Engine::quality(dir, page, dpi, budget) -> QualityReport` (`planpaint/quality/1`), truth-free, on the reference composition against the page render: `changed_outside_paint` (boundary safety, must be 0); dark pixels (any channel < 200) that got lighter (`dark_lightened`, must be 0) and their darkness ratio (line preservation); dark pixels under paint split into rims (touching unpainted pixels: anti-aliased line edges) and enclosed (lines, hatching or text the analysis took for floor, a warning per paint); visible pixels per paint and a warning for paints covered everywhere; `safe` verdict. Together with the per-class check of `export_pdf` (3.9) it covers PNG/TIFF and PDF.
+  - Truth-based regression `crates/planpaint/tests/quality.rs`: four fixtures (`apartment`, `-combined`, `-grey-hairlines`, `-coloured-pens`), every top-level non-fragment region painted, scored with `metrics::export` per pixel class; goldens in `tests/visual-regression/goldens/v1/quality-*-150.json` (re-bless with `PLANPAINT_BLESS=1`).
+- **Measured (150 dpi, all four fixtures):** non-room core changed 0 of 2.1 M, non-room edge changed 0 of 66 500 (no spill into walls or outside), wall darkness ratio 1.0, engine report safe with 0 lightened dark pixels. Room success 0.83: the misses are BATH's hatching fragments (not offered for painting, the known 0.7 detection failure, ~330 k pixels) and furniture and text lines inside rooms (~33 k, never painted by design). Doorways: ~4 050 of 5 823 doorway pixels painted, because rooms are joined through door openings (known merge behaviour). Real plan (`ezgi-cati.pdf`): safe, 0 pixels changed outside paint, 0 dark pixels lightened.
+- **Metric note:** `metrics::export`'s `ink_preserved` expects ink inside rooms to be multiplied as a vector overlay does; the engine never paints ink, so grey ink is "lighter than expected" there (rate 0.28) while keeping its original darkness. It is recorded, not asserted; line preservation is asserted as `dark_lightened == 0`.
+- **Tests:** unit test of the classes with negative controls (changed outside pixel, lightened line); fixture goldens; real-plan report. Workspace with PDFium: 264 passed. fmt, clippy, check-deps and `cargo deny` are clean.
+- **Known limitations:** without truth the report cannot see paint in the wrong room (a merged region painted as one) or rooms left unpainted; those need labelled plans (2.11). No CLI command yet (3.11).
 
 ## Rules
 

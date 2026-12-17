@@ -68,6 +68,8 @@ Both methods demonstrate why tolerance-only percentages conceal meaningful diffe
 
 Require successful reopening, identical page count and geometry, expected text extraction, and exact source-byte prefix preservation for incremental overlays. Retain dirty-state without isolation and magenta raster without soft mask as negative controls.
 
+**Raster composition note *[3.10]*:** the engine never paints ink pixels, so in its PNG/TIFF output grey ink inside rooms keeps its original value instead of `round(original × paint_factor)`. The `ink` class then fails by design; line preservation of the engine is checked as "no dark pixel gets lighter" (`Engine::quality`, `crates/planpaint/tests/quality.rs`).
+
 ### 1.4 Lessons from spike 0.7 *[0.7]*
 
 - **Over-segmentation is the dominant failure, not leakage.**

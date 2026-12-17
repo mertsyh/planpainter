@@ -289,6 +289,10 @@ fn real_plan_exports_aligned() {
             None,
         )
         .unwrap();
+    // Task 3.10: the truth-free quality report on a real plot.
+    let q = engine.quality(&dir, 0, None, BUDGET).unwrap();
+    eprintln!("{}", serde_json::to_string_pretty(&q).unwrap());
+    assert!(q.safe, "{:?}", q.warnings);
     let r = engine.export_pdf(&dir, None, "real", BUDGET).unwrap();
     show(&r);
     assert!(r.aligned);

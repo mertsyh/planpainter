@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 mod material;
 mod paint;
 mod pdf;
+mod quality;
 pub(crate) mod scale;
 
 pub use material::{
@@ -36,6 +37,7 @@ pub use planpaint_domain::{
 };
 pub use planpaint_raster::CropMask;
 pub use planpaint_raster::{Gray8, Rgb8};
+pub use quality::{PaintQuality, QualityReport};
 pub use scale::{ScaleHint, ScaleReport, calibration, page_scale, ratio};
 
 /// Default memory budget for one render window: 1 GiB.

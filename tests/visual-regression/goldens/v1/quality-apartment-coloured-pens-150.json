@@ -1,0 +1,108 @@
+{
+  "engine": {
+    "dark_enclosed_painted": 0,
+    "dark_pixels": 56542,
+    "dark_rim_painted": 0,
+    "painted_pixels": 1795540
+  },
+  "export": {
+    "core_mean_absolute_error": 15.115853193314695,
+    "doorway": {
+      "absolute_channel_error": 1147356,
+      "failures": 4030,
+      "inexact": 4030,
+      "max_error": 135,
+      "total": 5823
+    },
+    "dpi": 150,
+    "ink": {
+      "absolute_channel_error": 3598601,
+      "failures": 33050,
+      "inexact": 35475,
+      "max_error": 105,
+      "total": 37954
+    },
+    "ink_preserved": 10700,
+    "ink_preserved_rate": 0.2819202192127312,
+    "non_room_core": {
+      "absolute_channel_error": 0,
+      "failures": 0,
+      "inexact": 0,
+      "max_error": 0,
+      "total": 2106570
+    },
+    "non_room_edge": {
+      "absolute_channel_error": 0,
+      "failures": 0,
+      "inexact": 0,
+      "max_error": 0,
+      "total": 66500
+    },
+    "openings": [
+      {
+        "absolute_channel_error": 280188,
+        "failures": 984,
+        "inexact": 984,
+        "max_error": 135,
+        "total": 996
+      },
+      {
+        "absolute_channel_error": 280254,
+        "failures": 984,
+        "inexact": 984,
+        "max_error": 135,
+        "total": 996
+      },
+      {
+        "absolute_channel_error": 303810,
+        "failures": 1066,
+        "inexact": 1066,
+        "max_error": 135,
+        "total": 1092
+      },
+      {
+        "absolute_channel_error": 283104,
+        "failures": 996,
+        "inexact": 996,
+        "max_error": 135,
+        "total": 996
+      },
+      {
+        "absolute_channel_error": 0,
+        "failures": 0,
+        "inexact": 0,
+        "max_error": 0,
+        "total": 1743
+      }
+    ],
+    "original_darkness": 55317,
+    "output_darkness": 55317,
+    "radius_px": 2,
+    "room_core": {
+      "absolute_channel_error": 97277000,
+      "failures": 363322,
+      "inexact": 365747,
+      "max_error": 135,
+      "total": 2145143
+    },
+    "room_edge": {
+      "absolute_channel_error": 2580440,
+      "failures": 11291,
+      "inexact": 11291,
+      "max_error": 135,
+      "total": 25884
+    },
+    "room_success_rate": 0.827448944669965,
+    "wall_core": {
+      "absolute_channel_error": 0,
+      "failures": 0,
+      "inexact": 0,
+      "max_error": 0,
+      "total": 129836
+    },
+    "wall_darkness_ratio": 1.0
+  },
+  "profile": "apartment-coloured-pens/truth-v1/150dpi/pdfium-8179/default-profile/solid-[200, 160, 120]",
+  "regions_painted": 5,
+  "version": 1
+}

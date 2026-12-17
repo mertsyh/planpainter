@@ -62,11 +62,11 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 - [x] Texture import from user files and agent-fetched files, with provenance and license (D-028).
 - [x] Texture mapping with pattern settings: angle, scale %, offset, anchor, opacity, tint, blend mode, seed (D-028).
 - [x] Mask-aware clipping (exact outlines of the effective paint area, task 3.9).
-- [ ] Boundary safety and line protection.
+- [x] Boundary safety and line protection (measured, task 3.10; user protection operations come with the Phase 4 `protect` tool).
 - [x] Layer composition (visibility of drawing, solid, material and annotation layers).
 - [x] Approval policy enforcement (D-024).
 - [x] Operation history and undo/redo.
-- [ ] Quality validation reports.
+- [x] Quality validation reports.
 - [x] PNG/TIFF export as appropriate.
 - [x] PDF overlay export with reopen and alignment validation (D-018, D-025).
 
