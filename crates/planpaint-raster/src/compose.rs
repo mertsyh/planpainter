@@ -70,18 +70,43 @@ pub fn mark_fill(
 }
 
 /// Sets (`on`) or clears the bits of `bits` (a `width × height` bitset,
-/// pixel `i` at bit `i % 64` of word `i / 64`) wherever `mask`, drawn as in
-/// [`mark_fill`], covers a pixel centre.
+/// pixel `i` at bit `i % 64` of word `i / 64`) for `mask` drawn at `scale`
+/// mask pixels per output pixel, conservatively for protection (Codex 4A
+/// review): a bit is set where the mask touches any part of the output
+/// pixel, and cleared only where the mask covers all of it, so a thin
+/// protected strip survives downsampling and a partial unprotect keeps it.
 pub fn mark_bits(bits: &mut [u64], width: u32, height: u32, mask: &CropMask, scale: f64, on: bool) {
     let n = width as usize * height as usize;
     if !(scale.is_finite() && scale > 0.0) || bits.len() != n.div_ceil(64) {
         return;
     }
     let [x0, y0, x1, y1] = mask.bbox();
-    for y in output_range(y0, y1, scale, height) {
-        let sy = source(y, scale);
-        for x in output_range(x0, x1, scale, width) {
-            if mask.contains(source(x, scale), sy) {
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    // Output pixels overlapping the mask box, and each one's footprint in
+    // mask pixels: [floor(v·scale), ceil((v+1)·scale)), at least one.
+    let range = |a0: u32, a1: u32, limit: u32| {
+        let lo = (f64::from(a0) / scale).floor().max(0.0) as u32;
+        let hi = (f64::from(a1) / scale).ceil().max(0.0) as u32;
+        lo.min(limit)..hi.min(limit)
+    };
+    let footprint = |v: u32| {
+        let a = (f64::from(v) * scale).floor() as u32;
+        let b = ((f64::from(v + 1) * scale).ceil() as u32).max(a + 1);
+        a..b
+    };
+    for y in range(y0, y1, height) {
+        let fy = footprint(y);
+        for x in range(x0, x1, width) {
+            let fx = footprint(x);
+            let mut cells = fy.clone().flat_map(|sy| fx.clone().map(move |sx| (sx, sy)));
+            let hit = if on {
+                cells.any(|(sx, sy)| mask.contains(sx, sy))
+            } else {
+                cells.all(|(sx, sy)| mask.contains(sx, sy))
+            };
+            if hit {
                 let i = y as usize * width as usize + x as usize;
                 if on {
                     bits[i / 64] |= 1 << (i % 64);
@@ -410,5 +435,24 @@ mod pattern_tests {
         let red = Rgb8::new(3, 1, vec![[255, 0, 0], [255; 3], [255; 3]]).unwrap();
         let out = compose_paints_rgb(&red, &[1, 0, 2], &paints).unwrap();
         assert_eq!(out.data(), [[10, 0, 0], [255; 3], [0; 3]]);
+    }
+
+    #[test]
+    fn protection_bits_are_conservative() {
+        use crate::Mask;
+        // A one-pixel strip at x = 5 of a 12 x 4 mask, drawn at a third of
+        // the resolution: no output centre falls on it, but it is kept.
+        let strip = CropMask::new(5, 0, Mask::new(1, 4, vec![1; 4]).unwrap()).unwrap();
+        let mut bits = vec![0u64; 1];
+        mark_bits(&mut bits, 4, 2, &strip, 3.0, true);
+        let set: Vec<u32> = (0..8).filter(|i| bits[0] >> i & 1 == 1).collect();
+        assert_eq!(set, [1, 5], "column 1 (mask x 3..6) on both rows");
+        // Lifting with the same strip keeps it: it covers only part of the
+        // output pixel. A full cover clears it.
+        mark_bits(&mut bits, 4, 2, &strip, 3.0, false);
+        assert_eq!(bits[0], 0b10_0010);
+        let full = CropMask::new(0, 0, Mask::new(12, 6, vec![1; 72]).unwrap()).unwrap();
+        mark_bits(&mut bits, 4, 2, &full, 3.0, false);
+        assert_eq!(bits[0], 0);
     }
 }

@@ -144,13 +144,14 @@ pub(crate) fn history_err(e: planpaint_store_fs::Error) -> Error {
         planpaint_store_fs::Error::NothingToUndo | planpaint_store_fs::Error::NothingToRedo => {
             err(ErrorKind::Input, e)
         }
+        planpaint_store_fs::Error::NotTheAgents(_) => err(ErrorKind::Approval, e),
         other => store_err(other),
     }
 }
 
 /// Checks the expected revision before any work, and returns the revision
 /// the write must still find (so a check made outside the lock stays valid).
-fn current_revision(dir: &Path, expected: Option<u64>) -> Result<u64> {
+pub(crate) fn current_revision(dir: &Path, expected: Option<u64>) -> Result<u64> {
     let actual = planpaint_store_fs::read_manifest(dir)
         .map_err(store_err)?
         .revision;
@@ -242,6 +243,23 @@ impl Engine {
         // to (Codex 3B review), and the append refuses any other.
         let revision = current_revision(dir, expected_revision)?;
         let single = paints.len() == 1;
+        // "The latest analysis" is resolved once, so a concurrent analysis
+        // cannot bind two items to different analyses (Codex 4A review).
+        let latest = planpaint_store_fs::list_analyses(dir)
+            .map_err(store_err)?
+            .iter()
+            .map(|s| s.revision)
+            .max();
+        let mut paints = paints;
+        for p in &mut paints {
+            let slot = match p {
+                PaintRequest::Solid(s) => &mut s.analysis_revision,
+                PaintRequest::Material(m) => &mut m.analysis_revision,
+            };
+            if slot.is_none() {
+                *slot = latest;
+            }
+        }
         let mut planned = Vec::with_capacity(paints.len());
         for (i, p) in paints.into_iter().enumerate() {
             let checked = match p {
@@ -539,13 +557,32 @@ pub fn approve_regions(
 /// Undoes the active operation. Returns the new head (`None` when nothing
 /// is active) and the project revision.
 pub fn undo(dir: &Path, expected_revision: Option<u64>) -> Result<(Option<String>, u64)> {
-    let (head, rev) = planpaint_store_fs::undo(dir, expected_revision).map_err(history_err)?;
+    undo_as(dir, Actor::User, expected_revision)
+}
+
+/// [`undo`] for `actor`: an agent may undo only its own operations, so it
+/// cannot lift a user's protection or withdraw a user's paint or approval
+/// (Codex 4A review).
+pub fn undo_as(
+    dir: &Path,
+    actor: Actor,
+    expected_revision: Option<u64>,
+) -> Result<(Option<String>, u64)> {
+    let (head, rev) =
+        planpaint_store_fs::undo_as(dir, actor, expected_revision).map_err(history_err)?;
     Ok((head.map(|h| h.to_string()), rev))
 }
 
 /// Redoes the newest undone operation. Returns the new head and revision.
 pub fn redo(dir: &Path, expected_revision: Option<u64>) -> Result<(String, u64)> {
-    let (head, rev) = planpaint_store_fs::redo(dir, expected_revision).map_err(history_err)?;
+    redo_as(dir, Actor::User, expected_revision)
+}
+
+/// [`redo`] for `actor`: an agent may redo only its own operations, so it
+/// cannot restore an undone user approval, paint or unprotect.
+pub fn redo_as(dir: &Path, actor: Actor, expected_revision: Option<u64>) -> Result<(String, u64)> {
+    let (head, rev) =
+        planpaint_store_fs::redo_as(dir, actor, expected_revision).map_err(history_err)?;
     Ok((head.to_string(), rev))
 }
 

@@ -37,7 +37,7 @@ pub use export::{
 };
 pub use history::{
     LOCK, MAX_HISTORY_BYTES, ProjectLock, append, append_many, load_history, load_history_at, redo,
-    undo,
+    redo_as, undo, undo_as,
 };
 pub use texture::{
     MAX_TEXTURE_FILE_BYTES, MAX_TEXTURE_PIXELS, MIN_TEXTURE_SIDE, TextureAsset, decode_texture,
@@ -91,6 +91,9 @@ pub enum Error {
     },
     NothingToUndo,
     NothingToRedo,
+    /// An agent tried to undo or redo an operation the user recorded
+    /// (Codex 4A review: that could lift protection or restore approvals).
+    NotTheAgents(String),
     /// A texture file is unsupported, too large, malformed or damaged.
     InvalidTexture(String),
 }
@@ -123,6 +126,10 @@ impl fmt::Display for Error {
                 "the project is at revision {actual}, not the expected {expected}; read it again"
             ),
             Self::NothingToUndo => f.write_str("nothing to undo"),
+            Self::NotTheAgents(op) => write!(
+                f,
+                "{op} was recorded by the user; an agent may undo or redo only its own operations"
+            ),
             Self::NothingToRedo => f.write_str("nothing to redo"),
             Self::InvalidCacheImage => {
                 write!(f, "cached image dimensions disagree with render identity")

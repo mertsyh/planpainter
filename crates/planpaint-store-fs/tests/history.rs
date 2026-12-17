@@ -4,7 +4,7 @@
 use planpaint_domain::{Actor, ChildPolicy, OpId, Opacity, OperationKind, RegionRef, Rgb};
 use planpaint_store_fs::{
     Error, HISTORY, LOCK, MANIFEST, ProjectLock, append, append_many, create, load_history,
-    read_manifest, redo, undo,
+    read_manifest, redo, redo_as, undo, undo_as,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -501,5 +501,32 @@ fn protection_round_trips_and_agents_cannot_lift_it() {
     let text = fs::read_to_string(dir.join(HISTORY)).unwrap();
     assert!(text.contains(r#""type":"protect""#), "{text}");
     assert!(text.contains(r#""type":"unprotect""#), "{text}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn agents_undo_and_redo_only_their_own_operations() {
+    let dir = scratch("agent-undo");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    append(&dir, Actor::User, paint(1, [1, 1, 1]), None).unwrap();
+    append(&dir, Actor::Agent, paint(2, [2, 2, 2]), None).unwrap();
+    // The agent's own paint: fine both ways.
+    assert_eq!(undo_as(&dir, Actor::Agent, None).unwrap().0, Some(OpId(1)));
+    assert_eq!(redo_as(&dir, Actor::Agent, None).unwrap().0, OpId(2));
+    undo_as(&dir, Actor::Agent, None).unwrap();
+    // Next would undo the user's paint: refused, nothing changes.
+    let rev = read_manifest(&dir).unwrap().revision;
+    assert!(matches!(
+        undo_as(&dir, Actor::Agent, None),
+        Err(Error::NotTheAgents(_))
+    ));
+    assert_eq!(read_manifest(&dir).unwrap().revision, rev);
+    // The user undoes it; the agent may not redo it.
+    undo(&dir, None).unwrap();
+    assert!(matches!(
+        redo_as(&dir, Actor::Agent, None),
+        Err(Error::NotTheAgents(_))
+    ));
+    assert_eq!(redo(&dir, None).unwrap().0, OpId(1));
     fs::remove_dir_all(&dir).unwrap();
 }

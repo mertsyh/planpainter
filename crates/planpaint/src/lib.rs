@@ -29,7 +29,7 @@ pub use material::{
 pub use paint::{
     Composition, EffectivePaint, Layers, LegendEntry, MAX_BATCH, MaterialPaint, OpReport,
     PaintFill, PaintLayer, PaintRequest, Protection, SolidPaint, approve_regions, effective_paints,
-    material_defaults, protect, redo, undo,
+    material_defaults, protect, redo, redo_as, undo, undo_as,
 };
 pub use pdf::{PageCheck, PdfExport};
 pub use planpaint_domain::BarrierSource;

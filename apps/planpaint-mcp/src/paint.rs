@@ -329,11 +329,12 @@ impl Server {
         let name = args.project()?;
         let expected = args.expected()?;
         let dir = self.dir(name)?;
+        // Agents move only across their own operations (Codex 4A review).
         let (head, revision) = if redo {
-            let (h, r) = planpaint::redo(&dir, expected)?;
+            let (h, r) = planpaint::redo_as(&dir, Actor::Agent, expected)?;
             (Some(h), r)
         } else {
-            planpaint::undo(&dir, expected)?
+            planpaint::undo_as(&dir, Actor::Agent, expected)?
         };
         Ok((
             json!({"contract": CONTRACT, "project": name, "head": head, "revision": revision}),
@@ -498,42 +499,82 @@ impl Server {
         }
         let dir = self.dir(name)?;
         let relative = format!("exports/{stem}.{ext}");
-        if dir.join("exports").join(format!("{stem}.{ext}")).exists() {
-            return Err(ToolError {
-                kind: "conflict",
-                message: format!("{relative} exists; choose another stem"),
-            });
+        // Reserve the name atomically, so two servers exporting the same
+        // stem cannot replace each other's file (Codex 4A review); the
+        // export then replaces only this empty reservation.
+        let exports = dir.join("exports");
+        let io_err = |e: std::io::Error| ToolError {
+            kind: "io",
+            message: format!("{relative}: {e}"),
+        };
+        if !exports.exists() {
+            std::fs::create_dir(&exports).map_err(io_err)?;
         }
+        if planpaint::is_link(&exports) {
+            return Err(input("exports/ is a link"));
+        }
+        let target = exports.join(format!("{stem}.{ext}"));
+        match std::fs::File::create_new(&target) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(ToolError {
+                    kind: "conflict",
+                    message: format!("{relative} exists; choose another stem"),
+                });
+            }
+            Err(e) => return Err(io_err(e)),
+        }
+        let result = self.write_export(&dir, ext, stem, page, dpi, layers, &relative);
+        if result.is_err() && std::fs::metadata(&target).is_ok_and(|m| m.len() == 0) {
+            let _ = std::fs::remove_file(&target);
+        }
+        let mut v = result?;
+        insert(&mut v, name);
+        Ok((v, None))
+    }
+}
+
+impl Server {
+    #[allow(clippy::too_many_arguments)]
+    fn write_export(
+        &mut self,
+        dir: &std::path::Path,
+        ext: &str,
+        stem: &str,
+        page: usize,
+        dpi: Option<u32>,
+        layers: Option<Layers>,
+        relative: &str,
+    ) -> Result<Value, ToolError> {
         let engine = self.engine()?;
-        let mut v = if ext == "pdf" {
-            let r = engine.export_pdf(&dir, dpi, stem, DEFAULT_BUDGET_BYTES)?;
+        if ext == "pdf" {
+            let r = engine.export_pdf(dir, dpi, stem, DEFAULT_BUDGET_BYTES)?;
             let mut v = json!(r);
             if let Some(o) = v.as_object_mut() {
                 // Project-relative paths only (ADR 0006).
                 o.insert("path".into(), json!(relative));
             }
-            v
+            return Ok(v);
+        }
+        let c = engine.compose_layers(
+            dir,
+            page,
+            dpi,
+            layers.unwrap_or_default(),
+            DEFAULT_BUDGET_BYTES,
+        )?;
+        let f = if ext == "png" {
+            ExportFormat::Png
         } else {
-            let c = engine.compose_layers(
-                &dir,
-                page,
-                dpi,
-                layers.unwrap_or_default(),
-                DEFAULT_BUDGET_BYTES,
-            )?;
-            let f = if ext == "png" {
-                ExportFormat::Png
-            } else {
-                ExportFormat::Tiff
-            };
-            c.preview.export_as(&dir, stem, f)?;
-            json!({"path": relative, "page": page + 1, "revision": c.preview.revision,
-                "dpi": c.preview.dpi, "width": c.preview.image.width(),
-                "height": c.preview.image.height(), "layers": c.layers,
-                "legend": c.legend, "quality": c.quality})
+            ExportFormat::Tiff
         };
-        insert(&mut v, name);
-        Ok((v, None))
+        c.preview.export_as(dir, stem, f)?;
+        Ok(
+            json!({"path": relative, "page": page + 1, "revision": c.preview.revision,
+            "dpi": c.preview.dpi, "width": c.preview.image.width(),
+            "height": c.preview.image.height(), "layers": c.layers,
+            "legend": c.legend, "quality": c.quality}),
+        )
     }
 }
 
@@ -600,13 +641,13 @@ pub(crate) fn tools(project: &Value) -> Vec<Value> {
         ),
         obj(
             "undo",
-            "Undo the newest active operation.",
+            "Undo the newest active operation, if an agent recorded it (the user's operations are the user's to undo).",
             json!({"expected_revision": expected}),
             &[],
         ),
         obj(
             "redo",
-            "Redo the newest undone operation.",
+            "Redo the newest undone operation, if an agent recorded it.",
             json!({"expected_revision": expected}),
             &[],
         ),

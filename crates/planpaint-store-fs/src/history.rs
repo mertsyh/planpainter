@@ -630,29 +630,64 @@ pub fn append_many(
         .map_err(io(&path))?;
     file.set_len(complete).map_err(io(&path))?;
     file.seek(SeekFrom::End(0)).map_err(io(&path))?;
-    file.write_all(lines.as_bytes()).map_err(io(&path))?;
-    file.sync_all().map_err(io(&path))?;
-    drop(file);
-    let revision = publish(dir, manifest, parent)?;
-    Ok((ids, revision))
+    // If the write or the publish fails, cut the lines again so no part of
+    // a failed batch stays reachable by redo (Codex 4A review). A crash in
+    // between still leaves them as inactive records (task 3.1 limitation).
+    let written = file
+        .write_all(lines.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(io(&path));
+    let published = written.and_then(|()| publish(dir, manifest, parent));
+    match published {
+        Ok(revision) => Ok((ids, revision)),
+        Err(e) => {
+            let _ = file.set_len(complete).and_then(|()| file.sync_all());
+            Err(e)
+        }
+    }
 }
 
 /// Moves the head to its parent. Returns the new head and project revision.
 pub fn undo(dir: &Path, expected_revision: Option<u64>) -> Result<(Option<OpId>, u64)> {
+    undo_as(dir, Actor::User, expected_revision)
+}
+
+/// [`undo`] for `actor`: an agent may undo only an operation an agent
+/// recorded, checked under the lock (Codex 4A review).
+pub fn undo_as(
+    dir: &Path,
+    actor: Actor,
+    expected_revision: Option<u64>,
+) -> Result<(Option<OpId>, u64)> {
     let _lock = ProjectLock::acquire(dir)?;
     let manifest = read_manifest_dto(dir)?;
     check_revision(&manifest, expected_revision)?;
     let (history, _) = read(dir, &manifest)?;
-    let head = history.undo_target().ok_or(Error::NothingToUndo)?;
-    Ok((head, publish(dir, manifest, head)?))
+    let target = history.undo_target().ok_or(Error::NothingToUndo)?;
+    let undone = history.head().and_then(|h| history.get(h));
+    if actor == Actor::Agent
+        && let Some(op) = undone.filter(|op| op.actor != Actor::Agent)
+    {
+        return Err(Error::NotTheAgents(op.id.to_string()));
+    }
+    Ok((target, publish(dir, manifest, target)?))
 }
 
 /// Moves the head to its newest child. Returns the new head and revision.
 pub fn redo(dir: &Path, expected_revision: Option<u64>) -> Result<(OpId, u64)> {
+    redo_as(dir, Actor::User, expected_revision)
+}
+
+/// [`redo`] for `actor`: an agent may redo only an operation an agent
+/// recorded.
+pub fn redo_as(dir: &Path, actor: Actor, expected_revision: Option<u64>) -> Result<(OpId, u64)> {
     let _lock = ProjectLock::acquire(dir)?;
     let manifest = read_manifest_dto(dir)?;
     check_revision(&manifest, expected_revision)?;
     let (history, _) = read(dir, &manifest)?;
     let head = history.redo_target().ok_or(Error::NothingToRedo)?;
+    if actor == Actor::Agent && history.get(head).is_some_and(|op| op.actor != Actor::Agent) {
+        return Err(Error::NotTheAgents(head.to_string()));
+    }
     Ok((head, publish(dir, manifest, Some(head))?))
 }

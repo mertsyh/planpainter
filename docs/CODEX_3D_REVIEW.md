@@ -43,5 +43,5 @@ Read-only static review only. No Git commands, tests or file modifications were 
 ## Resolution (2026-12-17)
 
 - **H1, H2, H3 fixed:** the quality report is measured inside `compose_layers` on the exported image itself, with its layers and labels, from the same history snapshot and the buffers already held (no second composition). `Composition::quality`; `Engine::quality` is the default-layer composition's report. With the drawing hidden the report says `drawing: false` and warns that lines were not checked.
-- **H4 fixed:** per-paint `line_contrast` (floor minus lines, on and bordering the paint, after over before). Below 0.35 a warning, below 0.1 not safe. On the real plan light solids keep 41–59 % (grey CAD lines), the dark test texture 0 % and is flagged. Warnings no longer assume Multiply. Report version `planpaint/quality/2`.
+- **H4 fixed:** per-paint `line_contrast` (floor minus lines, on and bordering the paint, after over before). Below 0.35 a warning, below 0.1 not safe (raised to 0.2 in task 4.6: a `#303030` floor kept 11 %). On the real plan light solids keep 41–59 % (grey CAD lines), the dark test texture 0 % and is flagged. Warnings no longer assume Multiply. Report version `planpaint/quality/2`.
 - **H5 fixed:** `--format pdf` with any `--page` (including `--page 1`) is a usage error; regression test added.

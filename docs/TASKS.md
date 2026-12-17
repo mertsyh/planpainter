@@ -93,7 +93,7 @@ Goal: an MCP client completes a sample colouring workflow without touching pixel
 
 **4B — Contract and tests**
 - [x] 4.5 CLI and MCP contract documentation (`docs/CLI.md`, `docs/MCP.md`): commands, tools, JSON shapes, error kinds, exit codes; compact responses reviewed.
-- [ ] 4.6 End-to-end agent workflow test: a scripted JSON-RPC session (open, analyze, list, preview, paint, refused unapproved paint, undo, quality, export) against fixtures.
+- [x] 4.6 End-to-end agent workflow test: a scripted JSON-RPC session (open, analyze, list, preview, paint, refused unapproved paint, undo, quality, export) against fixtures.
 
 ## Vision follow-ups (after Phase 4)
 
@@ -917,6 +917,15 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
 ### 4.5 — CLI and MCP documentation (2026-12-17)
 - **Changed:** `docs/CLI.md` (setup on Windows, conventions, exit codes and error kinds, workflow, every command with its JSON fields, quality report, PDF export, policies) and `docs/MCP.md` (setup for Claude Code and Claude Desktop, scope and safety, every tool with arguments and results, error kinds with what an agent should do, a sample session). Linked from the README. Responses were reviewed for compactness: region lists are paged, images are capped, previews never write files; no change needed.
 - **Tests:** documentation only; tool and argument lists checked against `tools/list` and `planpaint --help`.
+
+### Stage 4A review fixes (2026-12-17)
+- Codex review of 4.1–4.4 (`docs/CODEX_4A_REVIEW.md`): 8 High. Fixed: agents undo/redo only their own operations; a failed batch write is cut again; MCP exports reserve their name atomically; a batch resolves the latest analysis once; stale `define_material` is refused before writing the texture; protection is marked conservatively across resolutions. Partial: crash between batch write and publish (3.1 limitation). Backlog before public beta: hard links; analysis decoding in the memory budget.
+
+### 4.6 — Agent workflow test (2026-12-17)
+- **Changed:** `apps/planpaint-mcp/tests/workflow.rs`: a scripted agent drives one live server session (request, wait for the reply, choose the next step from it) through the docs/MCP.md sample: list and inspect, analyze, overview, region list and preview, `set_scale` detected, inbox texture with provenance, `protect`, an all-or-nothing `paint_batch` refused for an unapproved region, then a solid, a rotated material and a paint of the protected room in one batch; painted preview with legend and `quality.safe`; a too-dark paint that the report marks unsafe, undone; PDF export aligned with the source as prefix, numbered PNG sheet, refused overwrite; the source file untouched.
+- **Found and fixed:** a `#303030` floor under black lines kept 11 % of the line contrast and was still "safe"; `CONTRAST_MIN` raised from 0.1 to 0.2 (real-plan light colours keep 41–59 %).
+- **Tests:** workspace with PDFium: 276 passed; fmt, clippy, check-deps and `cargo deny` are clean.
+- **Phase 4 exit criterion met:** an MCP client completes a sample colouring workflow without direct pixel manipulation.
 
 ## Rules
 

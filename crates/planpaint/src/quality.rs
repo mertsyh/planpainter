@@ -35,8 +35,9 @@ pub const LIGHTEN_TOLERANCE: u8 = 6;
 /// though they stay well visible (measured on the private real plan), so
 /// the thresholds are low.
 pub const CONTRAST_WARN: f64 = 0.35;
-/// Below this share the lines are hidden: not safe.
-pub const CONTRAST_MIN: f64 = 0.1;
+/// Below this share the lines are hidden: not safe. A `#303030` floor under
+/// black lines keeps about 11 % (task 4.6), visually lost.
+pub const CONTRAST_MIN: f64 = 0.2;
 pub const QUALITY_VERSION: &str = "planpaint/quality/2";
 
 /// One visible paint.

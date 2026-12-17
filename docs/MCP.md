@@ -26,7 +26,7 @@ Transport is stdio, newline-delimited JSON-RPC 2.0 (protocol versions `2025-06-1
 
 - The server works only inside `--root`. Tools name projects by plain directory names directly under it; links inside a project are refused. Results never contain absolute paths.
 - No tool takes a path. Textures come from the project's `inbox/` folder by plain file name: the agent finds a texture with its own tools and saves it there (the user may put files there too). The engine never downloads (D-028).
-- Writes are recorded as the agent. An agent may paint candidate regions and regions the user approved (by approving or painting them); `merged` and `fragment` regions need the user's approval (D-024), which no tool grants. An agent may protect regions but not lift protection.
+- Writes are recorded as the agent. An agent may paint candidate regions and regions the user approved (by approving or painting them); `merged` and `fragment` regions need the user's approval (D-024), which no tool grants. An agent may protect regions but not lift protection, and `undo`/`redo` move only across operations an agent recorded.
 - `export` never replaces a file.
 
 ## Tools

@@ -144,6 +144,9 @@ pub fn define_material(
         defaults: request.defaults,
     };
     material.validate().map_err(|e| err(ErrorKind::Input, e))?;
+    // A stale request is refused before the texture is written (Codex 4A
+    // review); the append checks the revision again under the lock.
+    crate::paint::current_revision(dir, expected_revision)?;
     let bytes = read_texture_file(texture)?;
     let asset = planpaint_store_fs::import_texture(dir, &bytes).map_err(store_err)?;
     material.texture = asset.sha256;

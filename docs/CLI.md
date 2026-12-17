@@ -67,7 +67,7 @@ planpaint paint D:\p\roof --region 17 --material oak --rotation 45 --scale-perce
 
 ### Quality report (`export` png/tiff, `planpaint/quality/2`)
 
-`safe` is true when no pixel outside the paint areas changed (`changed_outside_paint`), no dark pixel got lighter (`dark_lightened`) and no paint keeps less than 10 % of its line contrast. Per paint, `line_contrast` is the share of floor-to-line contrast kept; below 0.35 a warning suggests a lighter colour or lower opacity. Warnings also name dark pixels inside a paint (lines the analysis took for floor) and paints that show nowhere (covered or protected).
+`safe` is true when no pixel outside the paint areas changed (`changed_outside_paint`), no dark pixel got lighter (`dark_lightened`) and no paint keeps less than 20 % of its line contrast. Per paint, `line_contrast` is the share of floor-to-line contrast kept; below 0.35 a warning suggests a lighter colour or lower opacity. Warnings also name dark pixels inside a paint (lines the analysis took for floor) and paints that show nowhere (covered or protected).
 
 ### PDF export
 

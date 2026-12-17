@@ -82,7 +82,7 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 - [x] Batch operations (task 4.2).
 - [x] Compact structured responses.
 - [x] Tool input validation, project-root scoping, and path safety (ADR 0006).
-- [ ] End-to-end agent workflow tests using mocked tool calls.
+- [x] End-to-end agent workflow tests using mocked tool calls (task 4.6).
 
 **Exit criteria:** an MCP-compatible client can complete a sample coloring workflow without direct pixel manipulation.
 
