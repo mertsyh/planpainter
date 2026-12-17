@@ -57,15 +57,15 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 
 **Goal:** apply colors and materials while protecting drawing details.
 
-- [ ] Solid color fill.
+- [x] Solid color fill.
 - [ ] Material schema and catalog (physical units, D-023).
 - [ ] Texture import from the bundled catalog, user files and agent-fetched files, with provenance and license (D-028).
 - [ ] Texture mapping with pattern settings: angle, scale %, offset, anchor, opacity, tint, blend mode, seed (D-028).
 - [ ] Mask-aware clipping.
 - [ ] Boundary safety and line protection.
 - [ ] Layer composition.
-- [ ] Approval policy enforcement (D-024).
-- [ ] Operation history and undo/redo.
+- [x] Approval policy enforcement (D-024).
+- [x] Operation history and undo/redo.
 - [ ] Quality validation reports.
 - [ ] PNG/TIFF export as appropriate.
 - [ ] PDF overlay export with reopen and alignment validation (D-018, D-025).
@@ -108,7 +108,7 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 - [ ] Region selection and mask overlay.
 - [ ] Layer and material panels.
 - [ ] Manual mask correction.
-- [ ] Operation history and undo/redo.
+- [x] Operation history and undo/redo.
 - [ ] Job progress and cancellation.
 - [ ] Preview/export controls.
 
