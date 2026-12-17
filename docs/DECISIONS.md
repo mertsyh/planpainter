@@ -114,6 +114,8 @@ Policy settled with the maintainer (2026-12-17; task 3.2):
 - Approval is per target. Regions enclosed by a target follow its child policy without their own approval: they lie inside the target, so they cannot spread a paint past it (Codex 3A review, finding 1).
 - The policy is enforced when an operation is recorded. The `actor` field in `history.jsonl` is a record, not authentication; replay does not re-check it (Codex 3A review, finding 3). Agent approvals are refused on write and on load.
 
+**Amendment (maintainer, 2026-12-18, after the agent run on `ezgi-cati.pdf`):** the agent decides. An agent may paint any region (candidate, fragment, merged, closed by its own barrier) without approval; region states are hints from the segmenter. Protection stays the user's hard limit, agents still cannot lift it or undo the user's operations, and approvals remain recordable by users but no longer gate paints. Agents never add text, labels, legends or extra sheets: exports carry no labels and the MCP instructions forbid presentation copies made with other tools. Reason: the run left stairs and furniture unpainted under the approval gate and produced its own captioned presentation sheet, while the same agent paints plans consistently in an image editor when it decides itself.
+
 ### D-025 — Roadmap adjustments
 **Status:** ACCEPTED (A-12; ROADMAP updated)  
 PDF overlay export is scheduled in Phase 3. A thin MCP slice (open/inspect/list regions) is added at the end of Phase 2. See TR-10a, TR-10c.

@@ -95,6 +95,16 @@ Goal: an MCP client completes a sample colouring workflow without touching pixel
 - [x] 4.5 CLI and MCP contract documentation (`docs/CLI.md`, `docs/MCP.md`): commands, tools, JSON shapes, error kinds, exit codes; compact responses reviewed.
 - [x] 4.6 End-to-end agent workflow test: a scripted JSON-RPC session (open, analyze, list, preview, paint, refused unapproved paint, undo, quality, export) against fixtures.
 
+**4C — Agent run feedback (maintainer, 2026-12-18)**
+- [x] 4.7 The agent decides (D-024 amendment): agents paint any region; `list_regions` lists fragments by default; new `get_detail_view` close-up with every region's id (children and fragments included, large regions cut by the box labelled too); `analyze_page` takes `min_area_pt2` so stair treads and chairs become regions; MCP instructions rewritten.
+- [x] 4.8 No text on deliverables: `export` refuses the `annotations` layer, the painted preview shows the export by default, the instructions forbid titles, legends, scale bars and presentation copies.
+- [x] 4.9 Contract fixes from the run: `undo`/`redo` take `count` (a whole batch in one call); `define_material` and `set_scale` report the project `revision`.
+- [x] 4.10 Reference plans: five hand-approved painted plans in `testpdfs/*_Boyali*.pdf` (no unpainted sources). House style written to `docs/PAINTING_STYLE.md` (greyscale, value hierarchy, furniture painted, nothing added) and summarised in the MCP instructions. A per-region comparison needs unpainted sources; `ezgi_cati_1-50_A1_Boyali.pdf` is the roof plan, not the terrace in `ezgi-cati.pdf`.
+- [x] 4.11 Neutral linework: previews and PNG/TIFF were already grey; the PDF export now first covers each painted page with white in the `/Saturation` blend mode, so coloured CAD pens become the grey of their luminosity (the check compares against the same grey reference). Lines are grey, not forced to black; `ink: "original"` keeps the CAD colours.
+- [x] 4.13 Smooth paint edges: paint grows up to `dpi/75` pixels into the ink around it (never onto paper, after protection), so the pixel steps of slanted and curved edges hide under the lines instead of leaving white notches next to the PDF's thinner vector lines; line contrast measures the floor on paper only. Quality goldens re-blessed (ink preserved 0.28 -> 0.54, room success 0.831 -> 0.838, no spill).
+- [ ] 4.12 Cut walls: a way to fill hatched wall poché near black (hatch cells are below the region size; needs a wall-fill target or a hatch-aware merge).
+- [ ] Later: soft drop shadows under furniture and walls; pattern offset; contrast metric on narrow strips.
+
 ## Vision follow-ups (after Phase 4)
 
 Agreed with the maintainer on 2026-12-17: the room-splitting errors found in 2.11 are fixed after Phase 4, measured against the maintainer's labelled truth for `ezgi-cati.pdf` and the fixture goldens.

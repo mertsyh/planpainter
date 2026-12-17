@@ -197,6 +197,7 @@ fn protocol_and_scope() {
             "list_regions",
             "get_overview",
             "get_region_preview",
+            "get_detail_view",
             "paint_solid",
             "paint_material",
             "paint_batch",

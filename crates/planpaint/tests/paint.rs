@@ -1,5 +1,5 @@
-//! Task 3.2: solid paints, the effective paint area and the approval policy
-//! (D-024) through the facade, on the `basic-two-rooms` fixture at 150 dpi.
+//! Task 3.2: solid paints, the effective paint area and the paint policy
+//! (D-024, amended 2026-12-18: agents paint any region) through the facade, on the `basic-two-rooms` fixture at 150 dpi.
 //! Needs PDFium; prints SKIP and passes without it.
 
 use planpaint::{
@@ -52,7 +52,7 @@ fn revision(dir: &Path) -> u64 {
 }
 
 #[test]
-fn approval_policy_and_replay() {
+fn agent_paints_any_region_and_replay() {
     let Some((engine, work, dir)) = setup("policy") else {
         return;
     };
@@ -82,31 +82,24 @@ fn approval_policy_and_replay() {
         .id;
     let r0 = revision(&dir);
 
-    // An agent may not paint the merged region...
+    // Unknown regions are input errors for everyone...
     let e = engine
-        .paint_solid(&dir, Actor::Agent, solid(None, &[merged]), None)
-        .unwrap_err();
-    assert_eq!(e.kind, ErrorKind::Approval, "{e}");
-    assert!(e.message.contains("merged"), "{e}");
-    assert_eq!(revision(&dir), r0, "nothing recorded");
-    // ...unknown regions are input errors for everyone...
-    let e = engine
-        .paint_solid(&dir, Actor::User, solid(None, &[9999]), None)
+        .paint_solid(&dir, Actor::Agent, solid(None, &[9999]), None)
         .unwrap_err();
     assert_eq!(e.kind, ErrorKind::Input, "{e}");
     // ...a stale revision is a conflict...
     let e = engine
-        .paint_solid(&dir, Actor::User, solid(None, &[merged]), Some(r0 + 5))
+        .paint_solid(&dir, Actor::Agent, solid(None, &[merged]), Some(r0 + 5))
         .unwrap_err();
     assert_eq!(e.kind, ErrorKind::Conflict, "{e}");
+    assert_eq!(revision(&dir), r0, "nothing recorded");
 
-    // ...after the user's approval it may.
-    let approval = approve_regions(&dir, None, &[merged], Some(r0)).unwrap();
-    assert_eq!(approval.op, "op-000001");
+    // ...and an agent paints the merged region without approval (D-024
+    // amendment): the agent decides what each region is.
     let p = engine
         .paint_solid(&dir, Actor::Agent, solid(None, &[merged]), None)
         .unwrap();
-    assert_eq!(p.op, "op-000002");
+    assert_eq!(p.op, "op-000001");
     assert!(p.pixels > 0);
     assert!(
         (p.area_pt2 - p.pixels as f64 * (72.0 / f64::from(DPI)).powi(2)).abs() < 0.01,
@@ -123,15 +116,10 @@ fn approval_policy_and_replay() {
         planpaint::PaintFill::Solid { color, .. } if color.to_hex() == "#D8C2A3"
     ));
 
-    // Undoing the paint and the approval blocks the agent again.
+    // A user's approval is still recorded, and a user paint works as before.
     undo(&dir, None).unwrap();
     assert!(effective_paints(&dir).unwrap().is_empty());
-    undo(&dir, None).unwrap();
-    let e = engine
-        .paint_solid(&dir, Actor::Agent, solid(None, &[merged]), None)
-        .unwrap_err();
-    assert_eq!(e.kind, ErrorKind::Approval);
-    // A user paint needs no approval and approves the region.
+    approve_regions(&dir, None, &[merged], None).unwrap();
     let u = engine
         .paint_solid(&dir, Actor::User, solid(None, &[merged]), None)
         .unwrap();
@@ -216,7 +204,7 @@ fn child_policy_changes_the_area() {
 }
 
 #[test]
-fn agent_barriers_need_approval() {
+fn agent_paints_rooms_its_barrier_closed() {
     let Some((engine, work, dir)) = setup("agent") else {
         return;
     };
@@ -232,8 +220,8 @@ fn agent_barriers_need_approval() {
         .unwrap()
         .report;
     let barrier = first.proposals[0].barrier;
-    // The agent approves its own proposal by passing it back: the rooms it
-    // closes are candidates, but the agent may not paint them unasked.
+    // The agent accepts its own proposal by passing it back and may paint
+    // the rooms it closes (D-024 amendment).
     let a = engine
         .analyze(
             &dir,
@@ -252,12 +240,6 @@ fn agent_barriers_need_approval() {
         .map(|r| r.id)
         .collect();
     assert_eq!(rooms.len(), 2);
-    let e = engine
-        .paint_solid(&dir, Actor::Agent, solid(Some(a.revision), &rooms), None)
-        .unwrap_err();
-    assert_eq!(e.kind, ErrorKind::Approval, "{e}");
-    assert!(e.message.contains("agent barrier"), "{e}");
-    approve_regions(&dir, Some(a.revision), &rooms, None).unwrap();
     engine
         .paint_solid(&dir, Actor::Agent, solid(Some(a.revision), &rooms), None)
         .unwrap();
@@ -304,8 +286,13 @@ fn painted_page_keeps_ink_and_colours_the_area() {
                 .0
                 .map(|k| planpaint_raster::compose::multiply(g, k, 1.0));
             assert_eq!(c, want, "({x}, {y})");
-        } else {
-            assert_eq!(c, [g; 3], "unpainted pixels keep their grey ({x}, {y})");
+        } else if c != [g; 3] {
+            // Paint grows into the ink next to it, never onto paper.
+            assert!(g < 250, "paper outside the area stays unpainted ({x}, {y})");
+            let want = color
+                .0
+                .map(|k| planpaint_raster::compose::multiply(g, k, 1.0));
+            assert_eq!(c, want, "ink next to the area takes the paint ({x}, {y})");
         }
         if g == 0 {
             assert_eq!(c, [0; 3], "ink stays black");
@@ -624,10 +611,9 @@ fn layers_legend_and_tiff() {
         (1, PaintLayer::Solid, 0)
     );
     assert_eq!(all.legend[0].color.as_deref(), Some("#c87828"));
-    assert_eq!(
-        (all.legend[1].layer, all.legend[1].visible_pixels),
-        (PaintLayer::Material, m.pixels)
-    );
+    // Visible pixels include the ink the paint grows into.
+    assert_eq!(all.legend[1].layer, PaintLayer::Material);
+    assert!(all.legend[1].visible_pixels >= m.pixels);
     assert_eq!(all.legend[1].material.as_deref(), Some("stripes"));
     assert!(all.legend.iter().all(|e| e.label_box.is_none()));
 
@@ -637,7 +623,7 @@ fn layers_legend_and_tiff() {
         ..Layers::default()
     });
     assert_eq!(solid_only.legend.len(), 1);
-    assert_eq!(solid_only.legend[0].visible_pixels, s.pixels);
+    assert!(solid_only.legend[0].visible_pixels >= s.pixels);
     let w = base.width();
     for (i, (&g, &c)) in base
         .data()
@@ -646,14 +632,15 @@ fn layers_legend_and_tiff() {
         .enumerate()
     {
         let (x, y) = (i as u32 % w, i as u32 / w);
-        let want = if mask.contains(x, y) {
-            color
-                .0
-                .map(|k| planpaint_raster::compose::multiply(g, k, 1.0))
+        let painted = color
+            .0
+            .map(|k| planpaint_raster::compose::multiply(g, k, 1.0));
+        if mask.contains(x, y) {
+            assert_eq!(c, painted, "({x}, {y})");
         } else {
-            [g; 3]
-        };
-        assert_eq!(c, want, "({x}, {y})");
+            // Ink next to the area may take the paint; paper never does.
+            assert!(c == [g; 3] || (g < 250 && c == painted), "({x}, {y})");
+        }
     }
 
     // No paint layers: the page itself.

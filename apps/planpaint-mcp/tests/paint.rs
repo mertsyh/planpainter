@@ -241,7 +241,7 @@ fn agent_paints_previews_exports_and_undoes() {
             call(
                 2,
                 "paint_solid",
-                json!({"project": "plan", "regions": [unapproved],
+                json!({"project": "plan", "regions": [999_999],
                 "color": "#E0B080"}),
             ),
             call(
@@ -283,7 +283,7 @@ fn agent_paints_previews_exports_and_undoes() {
                 "paint_batch",
                 json!({"project": "plan", "paints": [
                 {"type": "solid", "regions": [a], "color": "#C0D0E0"},
-                {"type": "solid", "regions": [unapproved], "color": "#C0D0E0"}]}),
+                {"type": "solid", "regions": [999_999], "color": "#C0D0E0"}]}),
             ),
             call(
                 17,
@@ -300,6 +300,11 @@ fn agent_paints_previews_exports_and_undoes() {
             ),
             call(21, "get_history", json!({"project": "plan"})),
             call(
+                22,
+                "paint_solid",
+                json!({"project": "plan", "regions": [unapproved], "color": "#E0B080"}),
+            ),
+            call(
                 19,
                 "paint_batch",
                 json!({"project": "plan", "paints": [
@@ -310,7 +315,7 @@ fn agent_paints_previews_exports_and_undoes() {
     let p = ok(&r, 1);
     assert!(p["pixels"].as_u64().unwrap() > 10_000);
     assert_eq!(p["revision"], rev + 1);
-    assert_eq!(failed(&r, 2), "approval");
+    assert_eq!(failed(&r, 2), "input", "unknown region");
     assert_eq!(failed(&r, 3), "input", "no scale yet");
     assert_eq!(failed(&r, 4), "conflict", "stale expected_revision");
     assert_eq!(ok(&r, 6)["scale"]["source"], "detected");
@@ -329,7 +334,10 @@ fn agent_paints_previews_exports_and_undoes() {
             <= 1600
     );
     assert_eq!(v["legend"].as_array().unwrap().len(), 2);
-    assert_eq!(v["layers"]["annotations"], true);
+    assert_eq!(
+        v["layers"]["annotations"], false,
+        "the preview shows the export"
+    );
     assert_eq!(v["quality"]["safe"], true, "{}", v["quality"]);
 
     let png = ok(&r, 10);
@@ -363,7 +371,7 @@ fn agent_paints_previews_exports_and_undoes() {
     assert_eq!(ok(&r, 15)["head"], m);
 
     // Batches: one refused item records nothing; otherwise one revision.
-    assert_eq!(failed(&r, 16), "approval");
+    assert_eq!(failed(&r, 16), "input");
     let msg = r[&16]["structuredContent"]["error"]["message"]
         .as_str()
         .unwrap();
@@ -387,5 +395,7 @@ fn agent_paints_previews_exports_and_undoes() {
         "agents may protect any region"
     );
     assert_eq!(ok(&r, 21)["operations"][6]["type"], "protect");
+    // Agents paint fragment and merged regions too (D-024 amendment).
+    ok(&r, 22);
     std::fs::remove_dir_all(&work).unwrap();
 }

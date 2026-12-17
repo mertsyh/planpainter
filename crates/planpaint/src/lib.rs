@@ -74,7 +74,8 @@ pub enum ErrorKind {
     /// The project changed since the caller read it, or another writer
     /// holds its lock.
     Conflict,
-    /// An agent paint names regions that need the user's approval (D-024).
+    /// The agent attempted something only the user may do (D-024): lift
+    /// protection, or undo or redo the user's operations.
     Approval,
 }
 
@@ -414,10 +415,42 @@ impl Engine {
         source: BarrierSource,
         budget_bytes: u64,
     ) -> Result<Analysis> {
+        self.analyze_with(dir, page, dpi, barriers, source, None, budget_bytes)
+    }
+
+    /// [`Self::analyze`] with a smaller (or larger) minimum region area in
+    /// pt², so small shapes such as stair treads and chairs become regions
+    /// an agent can paint. `None` keeps the default profile.
+    #[allow(clippy::too_many_arguments)]
+    pub fn analyze_with(
+        &self,
+        dir: &Path,
+        page: usize,
+        dpi: u32,
+        barriers: &[[f64; 4]],
+        source: BarrierSource,
+        min_area_pt2: Option<u32>,
+        budget_bytes: u64,
+    ) -> Result<Analysis> {
         let dpi_f = f64::from(dpi);
-        let seg_params = planpaint_vision::Profile::DEFAULT
-            .params(dpi_f)
-            .map_err(vision_err)?;
+        let seg_profile = match min_area_pt2 {
+            None => planpaint_vision::Profile::DEFAULT,
+            Some(a) if (MIN_AREA_PT2_RANGE).contains(&a) => planpaint_vision::Profile {
+                min_area_pt2: a,
+                ..planpaint_vision::Profile::DEFAULT
+            },
+            Some(_) => {
+                return Err(err(
+                    ErrorKind::Input,
+                    format!(
+                        "min_area_pt2 must be {} to {}",
+                        MIN_AREA_PT2_RANGE.start(),
+                        MIN_AREA_PT2_RANGE.end()
+                    ),
+                ));
+            }
+        };
+        let seg_params = seg_profile.params(dpi_f).map_err(vision_err)?;
         let profile =
             RenderProfile::new(dpi_f, Layout::Whole).map_err(|e| err(ErrorKind::Input, e))?;
         let barriers = barriers
@@ -483,7 +516,7 @@ impl Engine {
         let identity = AnalysisIdentity::new(
             render,
             planpaint_vision::ALGORITHM_VERSION.into(),
-            planpaint_vision::Profile::DEFAULT.canonical(),
+            seg_profile.canonical(),
             barriers,
         );
         let revision = planpaint_store_fs::save_analysis(dir, &identity, &seg.labels, &seg.regions)
@@ -574,6 +607,62 @@ impl Engine {
             image: out,
             dpi: stored.dpi,
         })
+    }
+
+    /// A close-up of `bbox_pt` (`[x0, y0, x1, y1]`, page points) of a stored
+    /// analysis: every region inside it, children and fragments included,
+    /// tinted with its id (see [`preview::detail`]). Returns the preview and
+    /// the box actually shown, in page points. Writes nothing.
+    pub fn detail_view(
+        &self,
+        dir: &Path,
+        revision: Option<u64>,
+        bbox_pt: [f64; 4],
+        budget_bytes: u64,
+    ) -> Result<(Preview, [f64; 4])> {
+        let [a, b, c, d] = bbox_pt;
+        if !bbox_pt.iter().all(|v| v.is_finite()) || c <= a || d <= b {
+            return Err(err(
+                ErrorKind::Input,
+                "bbox must be [x0, y0, x1, y1] in page points with x1 > x0 and y1 > y0",
+            ));
+        }
+        let stored = load_stored(dir, revision)?;
+        let grid = stored_grid(&stored);
+        let k = grid.dpi / 72.0;
+        let px = |v: f64, max: u32| (v * k).max(0.0).min(f64::from(max));
+        let rect = [
+            px(a, grid.width).floor() as u32,
+            px(b, grid.height).floor() as u32,
+            px(c, grid.width).ceil() as u32,
+            px(d, grid.height).ceil() as u32,
+        ];
+        if rect[2] <= rect[0] || rect[3] <= rect[1] {
+            return Err(err(ErrorKind::Input, "bbox lies outside the page"));
+        }
+        let image = self.stored_image(dir, &stored, &grid, budget_bytes)?;
+        let words = self.stored_words(dir, &stored)?;
+        let assessment = assess(&stored.labels, &stored.regions, &grid, &words)?;
+        let out = preview::detail(
+            &image,
+            &stored.labels,
+            &stored.regions,
+            &assessment,
+            &grid,
+            rect,
+            preview::OVERVIEW_MAX_SIDE,
+        )
+        .map_err(vision_err)?;
+        let dpi = grid.dpi * f64::from(out.width()) / f64::from(rect[2] - rect[0]);
+        let shown = rect.map(|v| cpt(f64::from(v) / k));
+        Ok((
+            Preview {
+                revision: stored.revision,
+                image: out,
+                dpi,
+            },
+            shown,
+        ))
     }
 
     fn stored_words(
@@ -724,6 +813,9 @@ fn stored_grid(s: &planpaint_store_fs::StoredAnalysis) -> RasterGrid {
 }
 
 /// Rounds to 0.01 (pt or pt²).
+/// Accepted minimum region areas for [`Engine::analyze_with`], pt².
+pub const MIN_AREA_PT2_RANGE: std::ops::RangeInclusive<u32> = 4..=10_000;
+
 fn cpt(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }

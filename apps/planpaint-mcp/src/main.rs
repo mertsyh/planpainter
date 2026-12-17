@@ -200,6 +200,7 @@ impl Server {
             "list_regions" => self.list_regions(arguments),
             "get_overview" => self.get_overview(arguments),
             "get_region_preview" => self.get_region_preview(arguments),
+            "get_detail_view" => self.get_detail_view(arguments),
             "paint_solid" => self.paint_solid(arguments),
             "paint_material" => self.paint_material(arguments),
             "paint_batch" => self.paint_batch(arguments),
@@ -278,12 +279,24 @@ impl Server {
     }
 
     fn analyze_page(&mut self, arguments: &Value) -> ToolResult {
-        let args = Args::new(arguments, &["project", "page", "dpi", "barriers"])?;
+        let args = Args::new(
+            arguments,
+            &["project", "page", "dpi", "barriers", "min_area_pt2"],
+        )?;
         let name = args.project()?;
         let page = args
             .uint("page", Some(1), 1, u64::from(u32::MAX))?
             .unwrap_or(1);
         let dpi = args.uint("dpi", Some(150), 1, MAX_DPI)?.unwrap_or(150);
+        let range = planpaint::MIN_AREA_PT2_RANGE;
+        let min_area = args
+            .uint(
+                "min_area_pt2",
+                None,
+                u64::from(*range.start()),
+                u64::from(*range.end()),
+            )?
+            .map(|a| a as u32);
         let barriers = match args.0.get("barriers") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(list)) if list.len() <= MAX_BARRIERS => list
@@ -309,12 +322,13 @@ impl Server {
             }
         };
         let dir = self.dir(name)?;
-        let analysis = self.engine()?.analyze(
+        let analysis = self.engine()?.analyze_with(
             &dir,
             page as usize - 1,
             dpi as u32,
             &barriers,
             BarrierSource::Agent,
+            min_area,
             DEFAULT_BUDGET_BYTES,
         )?;
         // The overview is not written: MCP never replaces files in exports/
@@ -342,7 +356,11 @@ impl Server {
             .uint("limit", Some(DEFAULT_LIMIT), 1, MAX_LIMIT)?
             .unwrap_or(DEFAULT_LIMIT);
         let states: Vec<RegionState> = match args.0.get("states") {
-            None | Some(Value::Null) => vec![RegionState::Candidate, RegionState::Merged],
+            None | Some(Value::Null) => vec![
+                RegionState::Candidate,
+                RegionState::Fragment,
+                RegionState::Merged,
+            ],
             Some(Value::Array(list)) => list
                 .iter()
                 .map(|s| match s.as_str() {
@@ -407,6 +425,35 @@ impl Server {
         image(
             &preview,
             json!({"contract": CONTRACT, "project": name, "region": region}),
+        )
+    }
+}
+
+impl Server {
+    fn get_detail_view(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(arguments, &["project", "revision", "bbox"])?;
+        let name = args.project()?;
+        let revision = args.uint("revision", None, 1, u64::MAX)?;
+        let err = || input("bbox must be [x0, y0, x1, y1] in page points");
+        let list = args
+            .0
+            .get("bbox")
+            .and_then(Value::as_array)
+            .ok_or_else(err)?;
+        let bbox: Vec<f64> = list
+            .iter()
+            .map(Value::as_f64)
+            .collect::<Option<_>>()
+            .ok_or_else(err)?;
+        let bbox: [f64; 4] = bbox.try_into().map_err(|_| err())?;
+        let dir = self.dir(name)?;
+        let (preview, shown) =
+            self.engine()?
+                .detail_view(&dir, revision, bbox, DEFAULT_BUDGET_BYTES)?;
+        let px_per_pt = preview.dpi / 72.0;
+        image(
+            &preview,
+            json!({"contract": CONTRACT, "project": name, "bbox": shown, "px_per_pt": px_per_pt}),
         )
     }
 }
@@ -479,6 +526,8 @@ fn analysis_tools(project: &Value, revision: &Value) -> Value {
                 "project": project,
                 "page": {"type": "integer", "minimum": 1, "default": 1},
                 "dpi": {"type": "integer", "minimum": 1, "maximum": MAX_DPI, "default": 150},
+                "min_area_pt2": {"type": "integer", "minimum": 4, "maximum": 10000, "default": 100,
+                    "description": "Smallest enclosed shape kept as a region, in square points. Lower it (for example 20) when stair treads, chairs or fixtures are missing from get_detail_view; smaller shapes are left unpainted."},
                 "barriers": {"type": "array", "maxItems": MAX_BARRIERS,
                     "description": "Lines [x0, y0, x1, y1] in page points that close openings.",
                     "items": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}}
@@ -486,12 +535,12 @@ fn analysis_tools(project: &Value, revision: &Value) -> Value {
         },
         {
             "name": "list_regions",
-            "description": "Page through the regions of an analysis: id, state, parent, area, bbox and anchor in page points, words, proposals. Fragments are omitted unless asked for.",
+            "description": "Page through the regions of an analysis: id, state, parent (children are furniture, fixtures, stair treads and other shapes drawn inside a region), area, bbox and anchor in page points, words, proposals. States are hints from the segmenter; you decide what each region is.",
             "inputSchema": {"type": "object", "properties": {
                 "project": project,
                 "revision": revision,
                 "states": {"type": "array", "items": {"enum": ["candidate", "fragment", "merged"]},
-                    "default": ["candidate", "merged"]},
+                    "default": ["candidate", "fragment", "merged"]},
                 "offset": {"type": "integer", "minimum": 0, "default": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": DEFAULT_LIMIT}
             }, "required": ["project"], "additionalProperties": false}
@@ -509,9 +558,21 @@ fn analysis_tools(project: &Value, revision: &Value) -> Value {
                 "project": project, "revision": revision,
                 "region": {"type": "integer", "minimum": 1}
             }, "required": ["project", "region"], "additionalProperties": false}
+        },
+        {
+            "name": "get_detail_view",
+            "description": "A close-up of part of the page: every region inside bbox, including children (chairs, tables, fixtures) and fragments (stair treads, door-swing slivers), gets its own tint and id. Use it to see what each small region is before deciding how to paint it. Small boxes are enlarged up to 4x; at most 1600 px.",
+            "inputSchema": {"type": "object", "properties": {
+                "project": project, "revision": revision,
+                "bbox": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
+                    "description": "[x0, y0, x1, y1] in page points (origin top-left, y down)."}
+            }, "required": ["project", "bbox"], "additionalProperties": false}
         }
     ])
 }
+
+/// How an agent should work with PlanPaint (D-024 amendment, 2026-12-18).
+const INSTRUCTIONS: &str = "PlanPaint finds the enclosed shapes of architectural plan PDFs and paints them. You are the designer: look at the plan, decide what every region is (room, terrace, stair, landing, door swing, furniture, fixture, planter, shaft) and paint the whole plan consistently, as you would in an image editor. Region states (candidate, fragment, merged) are only hints from the segmenter; you may paint any region. Workflow: list_projects; analyze_page; get_overview for the whole page, then get_detail_view on each part to read the ids of small regions (stair treads, chairs, tables, counters, fixtures); if small shapes stay white and unnumbered there, analyze_page again with a lower min_area_pt2 (for example 20); list_regions for areas and parents. Paint floors and stairs together with their fragments so a space reads as one surface; a stair is painted as a whole, tread by tread. Furniture and fixtures are children of the floor they stand on: paint them deliberately (exclude them with children to keep them white, or give them their own colour). paint_batch paints many targets in one revision; undo with count reverses a whole batch. Materials need set_scale; to add one, save a texture into the project's inbox/ with your own tools, then define_material. Check get_painted_preview's quality report, then export. Style (docs/PAINTING_STYLE.md): the user's instructions, approved references and the project's last approved palette come first; otherwise use Style 3, a coloured presentation with photo textures at real scale (greyscale only when the user chooses it). Style 3 targets (sRGB): terraces, corridors and halls light marble in an 80 x 80 cm checker of 232,232,229 and 211,211,208; closed rooms marble 222,222,219 (60 cm); WC marble 214,214,212 in 30 cm tiles; kitchens 208,208,205 in 30 cm tiles; service rooms concrete 176-182; tables light oak 150,133,108; bar bodies and counters warm oak 186,166,134; shelves and dark benches dark wood 84,74,60; stone counter tops 240,240,238; chairs dark navy 52,56,64; interior walls 52,54,54; columns and concrete walls 48,48,48 with the hatch visible; exterior walls and parapets 69,69,69; lift cars 96,99,101 and shafts 150,152,153; glazing light blue 200,216,226 at 85 % opacity; sanitary fixtures stay white. Every stair (treads, landings, side strips) is one flat light grey 226,227,226. A door swing takes the floor of the room it opens into. Keep the texture colour (do not convert textures to grey), use CC0 sources such as ambientCG and record origin_url and license. Dark fills hide lines under them by design; check that the lines of floors stay readable. Deliverables are PlanPaint's own exports only. Never add text, titles, labels, legends, scale bars, logos or extra sheets to a drawing, and never make your own copy or presentation of the plan with other tools: the drawing stays exactly as drawn, only painted. Pass expected_revision on writes. Coordinates are page points (origin top-left of the crop box, y down). Accept a gap proposal by passing its barrier back to analyze_page. Protected regions are the user's and are never painted.";
 
 fn rpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}})
@@ -546,7 +607,7 @@ fn handle(server: &mut Server, line: &[u8]) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "planpaint", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "PlanPaint finds rooms in architectural plan PDFs and paints them. list_projects, then analyze_page, then list_regions and get_overview; paint_solid, paint_material or paint_batch (materials need set_scale; to add one, save a texture into the project's inbox/ with your own tools, then define_material); check get_painted_preview's quality report; export. Agents may paint candidate regions and regions the user approved; merged and fragment regions need the user's approval. Pass expected_revision on writes. Coordinates are page points (origin top-left of the crop box, y down). Approve a gap proposal by passing its barrier back to analyze_page."
+                "instructions": INSTRUCTIONS
             })
         }
         "ping" => json!({}),

@@ -324,20 +324,50 @@ impl Server {
         Ok((op(name, &r), None))
     }
 
+    /// Undoes or redoes `count` operations (default 1; a batch's length
+    /// reverses the whole batch). Stops at the first refusal and reports
+    /// how far it got.
     pub(crate) fn undo_redo(&mut self, arguments: &Value, redo: bool) -> ToolResult {
-        let args = Args::new(arguments, &["project", "expected_revision"])?;
+        let args = Args::new(arguments, &["project", "count", "expected_revision"])?;
         let name = args.project()?;
-        let expected = args.expected()?;
+        let count = args
+            .uint("count", Some(1), 1, MAX_BATCH as u64)?
+            .unwrap_or(1);
+        let mut expected = args.expected()?;
         let dir = self.dir(name)?;
-        // Agents move only across their own operations (Codex 4A review).
-        let (head, revision) = if redo {
-            let (h, r) = planpaint::redo_as(&dir, Actor::Agent, expected)?;
-            (Some(h), r)
-        } else {
-            planpaint::undo_as(&dir, Actor::Agent, expected)?
-        };
+        let (mut head, mut revision, mut done) = (None, None, 0u64);
+        while done < count {
+            // Agents move only across their own operations (Codex 4A review).
+            let step = if redo {
+                planpaint::redo_as(&dir, Actor::Agent, expected).map(|(h, r)| (Some(h), r))
+            } else {
+                planpaint::undo_as(&dir, Actor::Agent, expected)
+            };
+            match step {
+                Ok((h, r)) => {
+                    head = h;
+                    revision = Some(r);
+                    expected = Some(r);
+                    done += 1;
+                }
+                Err(e) if done == 0 => return Err(e.into()),
+                Err(e) => {
+                    let e = ToolError::from(e);
+                    return Err(ToolError {
+                        kind: e.kind,
+                        message: format!(
+                            "{} {done} of {count} operations, then: {} (project revision {})",
+                            if redo { "redid" } else { "undid" },
+                            e.message,
+                            revision.unwrap_or_default()
+                        ),
+                    });
+                }
+            }
+        }
         Ok((
-            json!({"contract": CONTRACT, "project": name, "head": head, "revision": revision}),
+            json!({"contract": CONTRACT, "project": name, "head": head,
+                "revision": revision, "count": done}),
             None,
         ))
     }
@@ -437,10 +467,7 @@ impl Server {
         let args = Args::new(arguments, &["project", "page", "layers"])?;
         let name = args.project()?;
         let page = args.page()?;
-        let layers = args.layers()?.unwrap_or(Layers {
-            annotations: true,
-            ..Layers::default()
-        });
+        let layers = args.layers()?.unwrap_or_default();
         let dir = self.dir(name)?;
         let engine = self.engine()?;
         let info = engine.inspect(&dir)?;
@@ -488,10 +515,33 @@ impl Server {
         let page_given = args.0.get("page").is_some_and(|v| !v.is_null());
         let page = args.page()?;
         let layers = args.layers()?;
+        if layers.is_some_and(|l| l.annotations) {
+            return Err(input(
+                "exports never carry labels or text: the drawing stays as drawn, only painted",
+            ));
+        }
         let ext = match format {
             "png" | "tiff" | "pdf" => format,
             _ => return Err(input("format must be png, tiff or pdf")),
         };
+        let neutral_ink = match args.0.get("ink").and_then(Value::as_str) {
+            None => true,
+            Some(_) if ext != "pdf" => {
+                return Err(input(
+                    "ink applies to pdf; png and tiff are always grey linework",
+                ));
+            }
+            Some("neutral") => true,
+            Some("original") => false,
+            Some(_) => return Err(input("ink must be neutral or original")),
+        };
+        if args
+            .0
+            .get("ink")
+            .is_some_and(|v| !v.is_null() && !v.is_string())
+        {
+            return Err(input("ink must be neutral or original"));
+        }
         if ext == "pdf" && (page_given || layers.is_some()) {
             return Err(input(
                 "pdf exports every painted page with its drawing; page and layers apply to png and tiff",
@@ -524,7 +574,7 @@ impl Server {
             }
             Err(e) => return Err(io_err(e)),
         }
-        let result = self.write_export(&dir, ext, stem, page, dpi, layers, &relative);
+        let result = self.write_export(&dir, ext, stem, page, dpi, layers, neutral_ink, &relative);
         if result.is_err() && std::fs::metadata(&target).is_ok_and(|m| m.len() == 0) {
             let _ = std::fs::remove_file(&target);
         }
@@ -544,11 +594,12 @@ impl Server {
         page: usize,
         dpi: Option<u32>,
         layers: Option<Layers>,
+        neutral_ink: bool,
         relative: &str,
     ) -> Result<Value, ToolError> {
         let engine = self.engine()?;
         if ext == "pdf" {
-            let r = engine.export_pdf(dir, dpi, stem, DEFAULT_BUDGET_BYTES)?;
+            let r = engine.export_pdf_with(dir, dpi, stem, neutral_ink, DEFAULT_BUDGET_BYTES)?;
             let mut v = json!(r);
             if let Some(o) = v.as_object_mut() {
                 // Project-relative paths only (ADR 0006).
@@ -590,8 +641,8 @@ fn insert(v: &mut Value, project: &str) {
 pub(crate) fn tools(project: &Value) -> Vec<Value> {
     let expected = json!({"type": "integer", "minimum": 0, "description": "Refuse the write unless the project is at this revision (from get_history or the last write)."});
     let regions = json!({"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": MAX_REGIONS,
-        "description": "Region ids from list_regions. Agents may paint candidate regions and regions the user approved."});
-    let children = json!({"description": "Enclosed regions (furniture): \"include\" (default), \"exclude\" or an array of ids to include.",
+        "description": "Region ids from list_regions or get_detail_view, of any state. Protected regions are never painted."});
+    let children = json!({"description": "Regions drawn inside the targets (furniture, fixtures, stair treads): \"include\" (default), \"exclude\" or an array of ids to include.",
         "anyOf": [{"enum": ["include", "exclude"]}, {"type": "array", "items": {"type": "integer", "minimum": 1}}]});
     let analysis = json!({"type": "integer", "minimum": 1, "description": "Analysis revision the ids belong to; default: the latest."});
     let layers = json!({"type": "array", "items": {"enum": ["drawing", "solid", "material", "annotations"]}});
@@ -607,7 +658,7 @@ pub(crate) fn tools(project: &Value) -> Vec<Value> {
     vec![
         obj(
             "paint_solid",
-            "Paint regions with a colour (sRGB Multiply: lines stay visible). Recorded as the agent; regions must be candidates or approved by the user.",
+            "Paint regions with a colour (sRGB Multiply: lines stay visible). Recorded as the agent.",
             json!({"regions": regions, "color": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
                 "opacity": {"type": "number", "minimum": 0, "maximum": 1, "default": 1},
                 "children": children, "analysis_revision": analysis, "expected_revision": expected}),
@@ -625,7 +676,7 @@ pub(crate) fn tools(project: &Value) -> Vec<Value> {
         ),
         obj(
             "paint_batch",
-            "Several paints at once, all or nothing: every item is checked (regions, approval, material, scale) and then all are recorded together as consecutive operations at one project revision; if any item is refused nothing is recorded and the error names it. Each paint stays undoable on its own.",
+            "Several paints at once, all or nothing: every item is checked (regions, material, scale) and then all are recorded together as consecutive operations at one project revision; if any item is refused nothing is recorded and the error names it. undo with count = the number of paints reverses the whole batch.",
             json!({"paints": {"type": "array", "minItems": 1, "maxItems": MAX_BATCH,
                     "items": {"type": "object", "description": "A paint_solid or paint_material argument object without project and expected_revision, plus type.",
                         "properties": {"type": {"enum": ["solid", "material"]}}, "required": ["type", "regions"]}},
@@ -641,14 +692,16 @@ pub(crate) fn tools(project: &Value) -> Vec<Value> {
         ),
         obj(
             "undo",
-            "Undo the newest active operation, if an agent recorded it (the user's operations are the user's to undo).",
-            json!({"expected_revision": expected}),
+            "Undo the newest count active operations (default 1), if an agent recorded them (the user's operations are the user's to undo).",
+            json!({"count": {"type": "integer", "minimum": 1, "maximum": MAX_BATCH, "default": 1},
+                "expected_revision": expected}),
             &[],
         ),
         obj(
             "redo",
-            "Redo the newest undone operation, if an agent recorded it.",
-            json!({"expected_revision": expected}),
+            "Redo the newest count undone operations (default 1), if an agent recorded them.",
+            json!({"count": {"type": "integer", "minimum": 1, "maximum": MAX_BATCH, "default": 1},
+                "expected_revision": expected}),
             &[],
         ),
         obj(
@@ -684,17 +737,18 @@ pub(crate) fn tools(project: &Value) -> Vec<Value> {
         ),
         obj(
             "get_painted_preview",
-            "The painted page (at most 1600 px; numbered labels by default) with its legend and quality report: changed pixels outside paint, lightened lines and line contrast per paint must be checked before exporting.",
+            "The painted page as it will be exported (at most 1600 px) with the list of paints and the quality report: changed pixels outside paint, lightened lines and line contrast per paint must be checked before exporting. Add the annotations layer to see which paint is which; it is for checking only.",
             json!({"page": page, "layers": layers}),
             &[],
         ),
         obj(
             "export",
-            "Write exports/<stem>.png|tiff (one page, chosen layers, with legend and quality) or exports/<stem>.pdf (the source PDF with every page's paint as an overlay, reopened and checked). Never replaces an existing file.",
+            "Write exports/<stem>.png|tiff (one page; layers drawing, solid, material) or exports/<stem>.pdf (the source PDF with every page's paint as an overlay, reopened and checked; give no page or layers). In the pdf the drawing's coloured CAD pens are turned grey (ink neutral, default); ink original keeps them when their colours carry meaning. Exports never carry text or labels. Never replaces an existing file.",
             json!({"format": {"enum": ["png", "tiff", "pdf"], "default": "png"},
                 "stem": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$"},
                 "page": page, "dpi": {"type": "integer", "minimum": 1, "maximum": MAX_EXPORT_DPI},
-                "layers": layers}),
+                "layers": layers,
+                "ink": {"enum": ["neutral", "original"], "default": "neutral"}}),
             &["stem"],
         ),
     ]

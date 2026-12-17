@@ -73,6 +73,9 @@ impl SettingsReport {
 pub struct MaterialReport {
     /// The operation that defined it.
     pub op: String,
+    /// Project revision after the definition; only on the write's report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
     pub id: String,
     pub category: String,
     pub texture_sha256: String,
@@ -88,6 +91,7 @@ pub struct MaterialReport {
 fn report(op: String, m: &Material) -> MaterialReport {
     MaterialReport {
         op,
+        revision: None,
         id: m.id.clone(),
         category: m.category.clone(),
         texture_sha256: m.texture.to_hex(),
@@ -151,14 +155,17 @@ pub fn define_material(
     let asset = planpaint_store_fs::import_texture(dir, &bytes).map_err(store_err)?;
     material.texture = asset.sha256;
     material.texture_px = [asset.width, asset.height];
-    let (op, _) = planpaint_store_fs::append(
+    let (op, revision) = planpaint_store_fs::append(
         dir,
         actor,
         OperationKind::DefineMaterial(Box::new(material.clone())),
         expected_revision,
     )
     .map_err(history_err)?;
-    Ok(report(op.to_string(), &material))
+    Ok(MaterialReport {
+        revision: Some(revision),
+        ..report(op.to_string(), &material)
+    })
 }
 
 /// The active materials, newest definition per id, sorted by id.

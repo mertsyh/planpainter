@@ -11,6 +11,9 @@
 //!   and constant alpha;
 //! - texture images clipped by the same kind of outline.
 //!
+//! With `neutral_ink` the paint stream first covers the page with white in
+//! the `/Saturation` blend mode, which makes the original content grey.
+//!
 //! Outlines are closed rings in canonical page points filled or clipped
 //! with the even-odd rule. The caller decides what is painted; this crate
 //! only writes it. Encrypted sources are refused; a signed source is
@@ -71,8 +74,18 @@ pub struct PageOverlay {
     pub page: usize,
     /// Canonical page space → PDF user space, `[a, b, c, d, e, f]`.
     pub page_to_user: [f64; 6],
+    /// Turn the original content grey before painting: a white page-wide
+    /// fill with `/BM /Saturation` keeps each pixel's luminosity and drops
+    /// its hue, so coloured CAD pens become greys (task 4.11) and paper
+    /// stays white.
+    pub neutral_ink: bool,
     pub items: Vec<Item>,
 }
+
+/// The rectangle the neutral-ink fill covers, in canonical page points:
+/// far larger than any page, so the whole page is covered whatever its
+/// boxes are.
+const NEUTRAL_RECT: [f64; 4] = [-100_000.0, -100_000.0, 200_000.0, 200_000.0];
 
 /// The written PDF.
 #[derive(Clone, Debug, PartialEq)]
@@ -316,6 +329,27 @@ pub fn write_overlays(source: &[u8], overlays: &[PageOverlay]) -> Result<Written
                 .collect::<Vec<_>>()
                 .join(" ")
         );
+        if o.neutral_ink {
+            let name = free_name(&mut inc, page_id, b"ExtGState", "PlanPaintGS", &mut taken)?;
+            let id = inc.new_document.add_object(dictionary! {
+                "Type" => "ExtGState",
+                "BM" => "Saturation",
+                "ca" => 1.0f32,
+                "CA" => 1.0f32,
+            });
+            inc.add_graphics_state(page_id, name.as_bytes(), id)
+                .map_err(write_err)?;
+            let [x0, y0, x1, y1] = NEUTRAL_RECT;
+            let _ = writeln!(
+                body,
+                "q /{name} gs 1 1 1 rg {} {} {} {} re f
+Q",
+                num(x0),
+                num(y0),
+                num(x1 - x0),
+                num(y1 - y0)
+            );
+        }
         for item in &o.items {
             let (blend, opacity) = match item {
                 Item::Fill { blend, opacity, .. } | Item::Image { blend, opacity, .. } => {

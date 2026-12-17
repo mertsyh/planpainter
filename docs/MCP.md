@@ -26,7 +26,8 @@ Transport is stdio, newline-delimited JSON-RPC 2.0 (protocol versions `2025-06-1
 
 - The server works only inside `--root`. Tools name projects by plain directory names directly under it; links inside a project are refused. Results never contain absolute paths.
 - No tool takes a path. Textures come from the project's `inbox/` folder by plain file name: the agent finds a texture with its own tools and saves it there (the user may put files there too). The engine never downloads (D-028).
-- Writes are recorded as the agent. An agent may paint candidate regions and regions the user approved (by approving or painting them); `merged` and `fragment` regions need the user's approval (D-024), which no tool grants. An agent may protect regions but not lift protection, and `undo`/`redo` move only across operations an agent recorded.
+- Writes are recorded as the agent. The agent decides what each region is and may paint any region, whatever its state (D-024, amended 2026-12-18); region states are hints. Protected regions are never painted. An agent may protect regions but not lift protection, and `undo`/`redo` move only across operations an agent recorded.
+- Deliverables are PlanPaint's exports only: agents never add text, titles, labels, legends, scale bars or extra sheets, and exports never carry labels (`export` refuses the `annotations` layer).
 - `export` never replaces a file.
 
 ## Tools
@@ -35,21 +36,22 @@ Transport is stdio, newline-delimited JSON-RPC 2.0 (protocol versions `2025-06-1
 |---|---|---|
 | `list_projects` | — | `projects[]` (`project`, `name`, `revision`), `truncated` |
 | `inspect_project` | `project*` | pages (1-based) with size in points, rotation, UserUnit |
-| `analyze_page` | `project*`, `page`, `dpi` (≤ 600), `barriers` (lines `[x0,y0,x1,y1]`) | analysis header, counts, `proposals` (approve one by passing its barrier back) |
-| `list_regions` | `project*`, `revision`, `states`, `offset`, `limit` (≤ 500) | paged regions: `id`, `state`, `parent`, `area_pt2`, `bbox_pt`, `anchor_pt`, `words` |
+| `analyze_page` | `project*`, `page`, `dpi` (≤ 600), `barriers` (lines `[x0,y0,x1,y1]`), `min_area_pt2` (4–10 000, default 100; lower it so stair treads and chairs become regions) | analysis header, counts, `proposals` (approve one by passing its barrier back) |
+| `list_regions` | `project*`, `revision`, `states` (default all), `offset`, `limit` (≤ 500) | paged regions: `id`, `state`, `parent`, `area_pt2`, `bbox_pt`, `anchor_pt`, `words` |
 | `get_overview` | `project*`, `revision` | annotated image (≤ 1600 px) |
 | `get_region_preview` | `project*`, `region*`, `revision` | one region highlighted (≤ 512 px) |
+| `get_detail_view` | `project*`, `bbox*` (`[x0,y0,x1,y1]` page points), `revision` | close-up (≤ 1600 px, up to 4× enlarged): every region in the box, children and fragments included, tinted with its id; `bbox` shown, `px_per_pt` |
 | `paint_solid` | `project*`, `regions*`, `color*` (`#RRGGBB`), `opacity`, `children`, `analysis_revision`, `expected_revision` | `op`, `revision`, `analysis_revision`, `pixels`, `area_pt2` |
 | `paint_material` | `project*`, `regions*`, `material*`, `opacity`, `rotation_degrees`, `scale_percent`, `blend` (`multiply`/`normal`), `children`, `analysis_revision`, `expected_revision` | as `paint_solid` |
 | `paint_batch` | `project*`, `paints*` (1–100 items: `paint_solid`/`paint_material` arguments plus `type` `solid`/`material`, without `project`/`expected_revision`), `expected_revision` | `revision`, `paints[]`; all or nothing, errors name the item |
 | `protect` | `project*`, `regions*`, `children`, `analysis_revision`, `expected_revision` | as `paint_solid` |
-| `undo` / `redo` | `project*`, `expected_revision` | `head`, `revision` |
+| `undo` / `redo` | `project*`, `count` (1–100, default 1; a batch's length reverses the whole batch), `expected_revision` | `head`, `revision`, `count` |
 | `get_history` | `project*` | `revision`, `head`, `can_undo`, `redo`, `operations[]` |
 | `list_materials` | `project*` | `materials[]` with tile size, provenance and default pattern settings |
 | `get_scale` | `project*`, `page` | `scale` or null |
 | `set_scale` | `project*`, `page`, `ratio` with `source` (`detected`/`manual`) or `calibration` `{from, to, length_m}`, `expected_revision` | the scale |
-| `get_painted_preview` | `project*`, `page`, `layers` | painted image (≤ 1600 px, numbered by default), `legend`, `quality` |
-| `export` | `project*`, `stem*`, `format` (`png`/`tiff`/`pdf`), `page`, `dpi` (≤ 600), `layers` | `path` (`exports/…`), legend and quality, or the PDF check |
+| `get_painted_preview` | `project*`, `page`, `layers` | painted image as exported (≤ 1600 px; add `annotations` to number the paints, for checking only), `legend`, `quality` |
+| `export` | `project*`, `stem*`, `format` (`png`/`tiff`/`pdf`), `page` and `layers` (png/tiff only; no `annotations`), `dpi` (≤ 600), `ink` (pdf only: `neutral` turns coloured CAD pens grey, default; `original` keeps them) | `path` (`exports/…`), legend and quality, or the PDF check |
 | `list_inbox` | `project*` | `files[]` (`file`, `bytes`) in `inbox/` |
 | `define_material` | `project*`, `file*`, `id*`, `tile_size_m*` (`[w, h]` metres), `category`, `origin_url`, `license`, `expected_revision` | the material, source `agent` |
 
@@ -62,7 +64,7 @@ A failed tool call has `isError: true` and `structuredContent.error = {kind, mes
 | Kind | Meaning | What the agent should do |
 |---|---|---|
 | `input` | bad arguments, unknown project, page or region, missing scale or material | fix the call |
-| `approval` | the regions need the user's approval, or lifting protection | ask the user |
+| `approval` | lifting protection, or undoing the user's operations | ask the user |
 | `conflict` | `expected_revision` is stale, or an export file exists | re-read `get_history`, or choose another stem |
 | `project` | the project is damaged or contains links | report to the user |
 | `pdf`, `engine`, `io` | rendering or system failure | report to the user |
@@ -72,9 +74,9 @@ Protocol errors (unknown tool or method, parse errors, batches) are JSON-RPC err
 ## A sample session
 
 1. `list_projects` → `inspect_project`.
-2. `analyze_page` → `get_overview` and `list_regions`; check unclear regions with `get_region_preview`.
+2. `analyze_page` → `get_overview`, then `get_detail_view` part by part to identify every region (rooms, stairs and their treads, door swings, furniture, fixtures); `list_regions` for areas and parents. If small shapes stay white and unnumbered, analyze again with a lower `min_area_pt2`.
 3. Read the scale from the page text, or ask the user; `set_scale` with `source: "detected"` or `"manual"`.
 4. Optional: save a texture into `inbox/`, `list_inbox`, `define_material` with its origin URL and license.
-5. `protect` areas the user wants untouched; `paint_batch` the rooms with `expected_revision`.
+5. `protect` areas the user wants untouched; `paint_batch` every surface with `expected_revision`, fragments of a space together; decide for each piece of furniture (`children`).
 6. `get_painted_preview`: check `quality.safe`, `warnings` and `line_contrast`; `undo` and repaint lighter if lines lose contrast.
-7. `export` (`pdf` for the plan with vector paint, `png` with `layers` including `annotations` for a numbered sheet).
+7. `export` (`pdf` for the plan with vector paint, or `png`/`tiff`). Deliver these files only.

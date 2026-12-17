@@ -16,6 +16,9 @@ pub const MAX_HINT_TEXT: usize = 64;
 pub struct ScaleReport {
     /// The operation that set it.
     pub op: String,
+    /// Project revision after the write; only on the write's report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
     pub page: usize,
     /// `declared`, `detected`, `manual` or `calibrated`.
     pub source: &'static str,
@@ -40,6 +43,7 @@ pub struct ScaleHint {
 fn report(op: String, page: usize, scale: &DrawingScale) -> ScaleReport {
     ScaleReport {
         op,
+        revision: None,
         page,
         source: scale.source_name(),
         denominator: scale.denominator(),
@@ -107,7 +111,7 @@ impl Engine {
             });
         }
         let page32 = u32::try_from(page).map_err(|_| err(ErrorKind::Input, "page too large"))?;
-        let (op, _) = planpaint_store_fs::append(
+        let (op, revision) = planpaint_store_fs::append(
             dir,
             actor,
             OperationKind::SetScale {
@@ -117,7 +121,10 @@ impl Engine {
             expected_revision,
         )
         .map_err(history_err)?;
-        Ok(report(op.to_string(), page, &scale))
+        Ok(ScaleReport {
+            revision: Some(revision),
+            ..report(op.to_string(), page, &scale)
+        })
     }
 
     /// Scale notes such as `1/50` in the page text, in text order: at most

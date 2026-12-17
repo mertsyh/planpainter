@@ -45,6 +45,7 @@ fn overlay(items: Vec<Item>) -> PageOverlay {
     PageOverlay {
         page: 0,
         page_to_user: [1.0, 0.0, 0.0, -1.0, 0.0, 100.0],
+        neutral_ink: false,
         items,
     }
 }
@@ -144,6 +145,41 @@ fn fills_are_appended_after_isolated_original_content() {
         again,
         write_overlays(&src, &[overlay(vec![fill(1.0, Blend::Multiply)])]).unwrap()
     );
+}
+
+#[test]
+fn neutral_ink_greys_the_original_before_paint() {
+    let src = source(Dictionary::new(), Dictionary::new());
+    let mut o = overlay(vec![fill(1.0, Blend::Multiply)]);
+    o.neutral_ink = true;
+    let w = write_overlays(&src, &[o]).unwrap();
+    assert!(w.bytes.starts_with(&src));
+    let (doc, streams) = page_contents(&w.bytes);
+    let paint = String::from_utf8(streams[2].clone()).unwrap();
+    assert!(
+        paint.starts_with(
+            "Q
+q
+1 0 0 -1 0 100 cm
+q /PlanPaintGS1 gs 1 1 1 rg -100000 -100000 300000 300000 re f
+Q
+q /PlanPaintGS2 gs"
+        ),
+        "{paint}"
+    );
+    let id = doc.get_pages()[&1];
+    let resources = doc
+        .get_dictionary(id)
+        .unwrap()
+        .get(b"Resources")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let states = resources.get(b"ExtGState").unwrap().as_dict().unwrap();
+    let gs1 = doc
+        .get_dictionary(states.get(b"PlanPaintGS1").unwrap().as_reference().unwrap())
+        .unwrap();
+    assert_eq!(gs1.get(b"BM").unwrap().as_name().unwrap(), b"Saturation");
 }
 
 #[test]

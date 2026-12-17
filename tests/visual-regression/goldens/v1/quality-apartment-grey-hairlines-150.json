@@ -1,29 +1,29 @@
 {
   "engine": {
-    "dark_enclosed_painted": 0,
+    "dark_enclosed_painted": 20538,
     "dark_pixels": 58030,
-    "dark_rim_painted": 0,
-    "painted_pixels": 1795287
+    "dark_rim_painted": 5849,
+    "painted_pixels": 1832866
   },
   "export": {
-    "core_mean_absolute_error": 15.115853193314695,
+    "core_mean_absolute_error": 14.700373510452838,
     "doorway": {
-      "absolute_channel_error": 1141189,
-      "failures": 4006,
-      "inexact": 4006,
+      "absolute_channel_error": 1157517,
+      "failures": 4084,
+      "inexact": 4084,
       "max_error": 135,
       "total": 5823
     },
     "dpi": 150,
     "ink": {
-      "absolute_channel_error": 3598601,
-      "failures": 33050,
-      "inexact": 35475,
+      "absolute_channel_error": 2265393,
+      "failures": 21491,
+      "inexact": 21584,
       "max_error": 105,
       "total": 37954
     },
-    "ink_preserved": 10700,
-    "ink_preserved_rate": 0.2819202192127312,
+    "ink_preserved": 20547,
+    "ink_preserved_rate": 0.5413658639405596,
     "non_room_core": {
       "absolute_channel_error": 0,
       "failures": 0,
@@ -32,46 +32,46 @@
       "total": 2106570
     },
     "non_room_edge": {
-      "absolute_channel_error": 0,
-      "failures": 0,
-      "inexact": 0,
-      "max_error": 0,
+      "absolute_channel_error": 1932491,
+      "failures": 9235,
+      "inexact": 9235,
+      "max_error": 125,
       "total": 66500
     },
     "openings": [
       {
-        "absolute_channel_error": 280188,
-        "failures": 984,
-        "inexact": 984,
+        "absolute_channel_error": 282813,
+        "failures": 996,
+        "inexact": 996,
         "max_error": 135,
         "total": 996
       },
       {
-        "absolute_channel_error": 280171,
-        "failures": 984,
-        "inexact": 984,
+        "absolute_channel_error": 282782,
+        "failures": 996,
+        "inexact": 996,
         "max_error": 135,
         "total": 996
       },
       {
-        "absolute_channel_error": 303810,
-        "failures": 1066,
-        "inexact": 1066,
+        "absolute_channel_error": 308254,
+        "failures": 1092,
+        "inexact": 1092,
         "max_error": 135,
         "total": 1092
       },
       {
-        "absolute_channel_error": 277020,
-        "failures": 972,
-        "inexact": 972,
+        "absolute_channel_error": 282804,
+        "failures": 996,
+        "inexact": 996,
         "max_error": 135,
         "total": 996
       },
       {
-        "absolute_channel_error": 0,
-        "failures": 0,
-        "inexact": 0,
-        "max_error": 0,
+        "absolute_channel_error": 864,
+        "failures": 4,
+        "inexact": 4,
+        "max_error": 125,
         "total": 1743
       }
     ],
@@ -79,20 +79,20 @@
     "output_darkness": 62070,
     "radius_px": 2,
     "room_core": {
-      "absolute_channel_error": 97277000,
-      "failures": 363322,
-      "inexact": 365747,
+      "absolute_channel_error": 94603210,
+      "failures": 346421,
+      "inexact": 346514,
       "max_error": 135,
       "total": 2145143
     },
     "room_edge": {
-      "absolute_channel_error": 2524368,
-      "failures": 11520,
-      "inexact": 11520,
+      "absolute_channel_error": 1217914,
+      "failures": 4905,
+      "inexact": 4905,
       "max_error": 135,
       "total": 25884
     },
-    "room_success_rate": 0.8273434646367825,
+    "room_success_rate": 0.8381752046381735,
     "wall_core": {
       "absolute_channel_error": 0,
       "failures": 0,

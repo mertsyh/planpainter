@@ -243,6 +243,150 @@ pub fn region_preview(
     downscale(x0, y0, w, h, factor(w, h, max_side), colour)
 }
 
+/// Fewest visible pixels for a region cut by a detail box to get a label.
+const MIN_LABELLED_PX: u64 = 400;
+/// Most nearest-neighbour enlargement of a detail view.
+pub const DETAIL_MAX_ZOOM: u32 = 4;
+
+/// A close-up of `rect` (`[x0, y0, x1, y1)` in raster pixels): every region
+/// in it, children and fragments included, gets its own tint and its id at
+/// its anchor, so an agent can tell stairs, furniture and fixtures apart and
+/// decide about each one. Small crops are enlarged (nearest neighbour, at
+/// most [`DETAIL_MAX_ZOOM`]) and large ones downscaled to `max_side`.
+pub fn detail(
+    image: &Gray8,
+    labels: &LabelMap,
+    regions: &Regions,
+    assessment: &Assessment,
+    grid: &RasterGrid,
+    rect: [u32; 4],
+    max_side: u32,
+) -> Result<Rgb8, VisionError> {
+    check(image, labels, regions)?;
+    if (grid.width, grid.height) != (image.width(), image.height()) {
+        return Err(VisionError::GridMismatch);
+    }
+    let x0 = rect[0].min(image.width());
+    let y0 = rect[1].min(image.height());
+    let x1 = rect[2].clamp(x0, image.width());
+    let y1 = rect[3].clamp(y0, image.height());
+    let (w, h) = (x1 - x0, y1 - y0);
+    if w == 0 || h == 0 {
+        return Err(VisionError::Raster("the detail box is empty".into()));
+    }
+    let drawn = |id: u32| {
+        regions
+            .get(id)
+            .is_some_and(|r| r.kept && !r.touches_border && r.area > 0)
+    };
+    let colour = |x: u32, y: u32| {
+        let g = image.get(x, y).unwrap_or(255);
+        let id = labels.get(x, y).unwrap_or(0);
+        if id == 0 || !drawn(id) {
+            [g; 3]
+        } else {
+            multiply(g, tint(id))
+        }
+    };
+    let longest = w.max(h);
+    let zoom = (max_side.max(1) / longest).clamp(1, DETAIL_MAX_ZOOM);
+    let (mut out, scale) = if zoom > 1 {
+        let (ow, oh) = (w * zoom, h * zoom);
+        let mut px = Vec::with_capacity(ow as usize * oh as usize);
+        for oy in 0..oh {
+            for ox in 0..ow {
+                px.push(colour(x0 + ox / zoom, y0 + oy / zoom));
+            }
+        }
+        let img = Rgb8::new(ow, oh, px).map_err(|e| VisionError::Raster(format!("{e:?}")))?;
+        (img, f64::from(zoom))
+    } else {
+        let k = factor(w, h, max_side);
+        (downscale(x0, y0, w, h, k, colour)?, 1.0 / f64::from(k))
+    };
+    // Where each region's id goes: its anchor if that lies in the box,
+    // otherwise a pixel of it near the middle of its visible part, so large
+    // regions cut by the box are named too.
+    let to_raster = grid.page_to_raster();
+    let mut spots: Vec<(u32, f64, f64)> = Vec::new();
+    let mut seen = std::collections::BTreeMap::<u32, (u64, u64, u64)>::new();
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let id = labels.get(x, y).unwrap_or(0);
+            if id != 0 {
+                let e = seen.entry(id).or_insert((0, 0, 0));
+                e.0 += u64::from(x);
+                e.1 += u64::from(y);
+                e.2 += 1;
+            }
+        }
+    }
+    let inside = |x: f64, y: f64| {
+        x >= f64::from(x0) && y >= f64::from(y0) && x < f64::from(x1) && y < f64::from(y1)
+    };
+    for f in &assessment.regions {
+        let Some(&(sx, sy, n)) = seen.get(&f.region) else {
+            continue;
+        };
+        if !drawn(f.region) {
+            continue;
+        }
+        let a = to_raster.apply(f.anchor);
+        if inside(a.x, a.y) {
+            spots.push((f.region, a.x, a.y));
+            continue;
+        }
+        if n < MIN_LABELLED_PX {
+            continue;
+        }
+        let (cx, cy) = ((sx / n) as u32, (sy / n) as u32);
+        let spot = if labels.get(cx, cy) == Some(f.region) {
+            Some((cx, cy))
+        } else {
+            // The region's pixel in the box nearest to the centroid.
+            (y0..y1)
+                .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                .filter(|&(x, y)| labels.get(x, y) == Some(f.region))
+                .min_by_key(|&(x, y)| {
+                    let dx = i64::from(x) - i64::from(cx);
+                    let dy = i64::from(y) - i64::from(cy);
+                    dx * dx + dy * dy
+                })
+        };
+        if let Some((x, y)) = spot {
+            spots.push((f.region, f64::from(x) + 0.5, f64::from(y) + 0.5));
+        }
+    }
+    let ow = out.width() as usize;
+    let mut occupied = vec![false; ow * out.height() as usize];
+    for (id, rx, ry) in spots.into_iter().take(MAX_LABELS) {
+        let (x, y) = ((rx - f64::from(x0)) * scale, (ry - f64::from(y0)) * scale);
+        let Some(first) = label_rect(&out, x, y, id, SCALE) else {
+            continue;
+        };
+        let lh = f64::from(first[3] - first[1]);
+        let free = |r: &[u32; 4]| {
+            (r[1]..r[3]).all(|y| {
+                let row = y as usize * ow;
+                !occupied[row + r[0] as usize..row + r[2] as usize].contains(&true)
+            })
+        };
+        let Some(rect) = [0.0, lh, -lh, 2.0 * lh, -2.0 * lh]
+            .iter()
+            .filter_map(|dy| label_rect(&out, x, y + dy, id, SCALE))
+            .find(free)
+        else {
+            continue;
+        };
+        draw_label(&mut out, rect, id, SCALE);
+        for y in rect[1]..rect[3] {
+            let row = y as usize * ow;
+            occupied[row + rect[0] as usize..row + rect[2] as usize].fill(true);
+        }
+    }
+    Ok(out)
+}
+
 /// 3 × 5 digit glyphs, one row per byte (bit 2 = left column).
 const DIGITS: [[u8; 5]; 10] = [
     [0b111, 0b101, 0b101, 0b101, 0b111],

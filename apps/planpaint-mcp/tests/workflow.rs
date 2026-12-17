@@ -175,6 +175,17 @@ fn agent_colours_a_plan_end_to_end() {
     let id = |r: &Value| r["id"].as_u64().unwrap();
     let (living, second, third) = (id(rooms[0]), id(rooms[1]), id(rooms[2]));
     let unsure = list.iter().find(|r| r["state"] != "candidate").map(id);
+    // A close-up shows every region with its own id, children included.
+    let living_box = rooms[0]["bbox_pt"].clone();
+    let (detail, image) = agent.tool("get_detail_view", json!({"project": p, "bbox": living_box}));
+    let detail = detail.unwrap();
+    assert!(image);
+    assert!(detail["px_per_pt"].as_f64().unwrap() > 0.0, "{detail}");
+    let (bad, _) = agent.tool(
+        "get_detail_view",
+        json!({"project": p, "bbox": [10, 10, 5, 20]}),
+    );
+    assert_eq!(bad.unwrap_err(), "input");
     let (preview, image) = agent.tool(
         "get_region_preview",
         json!({"project": p, "region": living}),
@@ -201,7 +212,7 @@ fn agent_colours_a_plan_end_to_end() {
     );
 
     // 5. Protect one room, then paint in one batch at a known revision. An
-    //    unapproved region is refused and nothing is recorded.
+    //    unknown region is refused and nothing is recorded.
     agent.ok("protect", json!({"project": p, "regions": [third]}));
     let rev = agent.ok("get_history", json!({"project": p}))["revision"].clone();
     if let Some(u) = unsure {
@@ -209,9 +220,9 @@ fn agent_colours_a_plan_end_to_end() {
             "paint_batch",
             json!({"project": p, "expected_revision": rev, "paints": [
                 {"type": "solid", "regions": [living], "color": "#E8C9A0"},
-                {"type": "solid", "regions": [u], "color": "#E8C9A0"}]}),
+                {"type": "solid", "regions": [u + 1_000_000], "color": "#E8C9A0"}]}),
         );
-        assert_eq!(r.unwrap_err(), "approval");
+        assert_eq!(r.unwrap_err(), "input");
     }
     let batch = agent.ok(
         "paint_batch",
@@ -247,19 +258,30 @@ fn agent_colours_a_plan_end_to_end() {
     assert_eq!(q["safe"], false, "lines hidden by a dark paint: {q}");
     let undone = agent.ok("undo", json!({"project": p}));
     assert_ne!(undone["head"], dark["op"]);
+    // A whole batch is undone and redone with one call each.
+    let undone = agent.ok("undo", json!({"project": p, "count": 3}));
+    assert_eq!(undone["count"], 3);
+    let (preview, _) = agent.tool("get_painted_preview", json!({"project": p}));
+    assert!(preview.unwrap()["legend"].as_array().unwrap().is_empty());
+    let redone = agent.ok("redo", json!({"project": p, "count": 3}));
+    assert_eq!(redone["count"], 3);
+    let (preview, _) = agent.tool("get_painted_preview", json!({"project": p}));
+    assert_eq!(preview.unwrap()["legend"].as_array().unwrap().len(), 3);
 
-    // 7. Export: the vector PDF and a numbered sheet.
+    // 7. Export: the vector PDF and a PNG; exports never carry labels.
     let out = agent.ok(
         "export",
         json!({"project": p, "stem": "apartment", "format": "pdf"}),
     );
     assert_eq!(out["aligned"], true);
     assert_eq!(out["path"], "exports/apartment.pdf");
-    let sheet = agent.ok(
+    let (labelled, _) = agent.tool(
         "export",
         json!({"project": p, "stem": "apartment-numbered",
             "layers": ["drawing", "solid", "material", "annotations"]}),
     );
+    assert_eq!(labelled.unwrap_err(), "input");
+    let sheet = agent.ok("export", json!({"project": p, "stem": "apartment"}));
     assert_eq!(sheet["quality"]["safe"], true);
     let (again, _) = agent.tool(
         "export",
@@ -280,11 +302,7 @@ fn agent_colours_a_plan_end_to_end() {
     );
     if let Some(keep) = std::env::var_os("PLANPAINT_KEEP_EXPORTS") {
         let keep = std::path::PathBuf::from(keep);
-        std::fs::copy(
-            dir.join("exports/apartment-numbered.png"),
-            keep.join("agent-numbered.png"),
-        )
-        .unwrap();
+        std::fs::copy(dir.join("exports/apartment.png"), keep.join("agent.png")).unwrap();
     }
     std::fs::remove_dir_all(&work).unwrap();
 }

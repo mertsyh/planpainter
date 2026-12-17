@@ -16,7 +16,10 @@
 //! prefix, PDFium must reopen it with the same page count and geometry, and
 //! each painted page is re-rendered in colour and compared, by pixel class,
 //! with the reference composition over the source page rendered in colour
-//! (CAD plots often have coloured pens, which the grey PNG pipeline drops) (QUALITY_METRICS §1.3: core pixels
+//! and made grey the way the export makes it: the paint stream first turns
+//! the original content grey (`neutral_ink`, task 4.11), because CAD plots
+//! often have coloured pens and the house style is monochrome, like the
+//! grey PNG pipeline (QUALITY_METRICS §1.3: core pixels
 //! have a uniform `(2r+1)²` neighbourhood, `r = max(1, floor(dpi / 75))`).
 
 use crate::paint::{Fill, Layers, Prepared, history_err, paints};
@@ -240,6 +243,20 @@ fn items(p: &Prepared, limit: u64) -> Result<(Vec<Item>, u64)> {
     Ok((out, held))
 }
 
+/// What the neutral-ink fill does to the source render: every pixel
+/// becomes the grey of its luminosity (`/Saturation` with a grey source;
+/// PDF 32000-1 §11.3.5.3, `Lum = 0.3 r + 0.59 g + 0.11 b`).
+fn neutralize(image: planpaint_raster::Rgb8) -> Result<planpaint_raster::Rgb8> {
+    let (w, h) = (image.width(), image.height());
+    let mut data = image.into_data();
+    for px in &mut data {
+        let [r, g, b] = px.map(f64::from);
+        let l = (0.3 * r + 0.59 * g + 0.11 * b).round().clamp(0.0, 255.0) as u8;
+        *px = [l; 3];
+    }
+    planpaint_raster::Rgb8::new(w, h, data).map_err(|e| err(ErrorKind::Engine, e))
+}
+
 /// Compares a re-rendered page with the reference composition.
 fn check(
     page: usize,
@@ -339,6 +356,20 @@ impl Engine {
         stem: &str,
         budget_bytes: u64,
     ) -> Result<PdfExport> {
+        self.export_pdf_with(dir, dpi, stem, true, budget_bytes)
+    }
+
+    /// As [`Engine::export_pdf`]; `neutral_ink: false` keeps the drawing's
+    /// own colours (coloured CAD pens stay coloured) instead of turning
+    /// them grey.
+    pub fn export_pdf_with(
+        &self,
+        dir: &Path,
+        dpi: Option<u32>,
+        stem: &str,
+        neutral_ink: bool,
+        budget_bytes: u64,
+    ) -> Result<PdfExport> {
         let (history, revision) = planpaint_store_fs::load_history_at(dir).map_err(history_err)?;
         let (_, source) = open_with_source(dir)?;
         let analysis_pages: BTreeMap<u64, usize> = planpaint_store_fs::list_analyses(dir)
@@ -392,6 +423,7 @@ impl Engine {
             overlays.push(PageOverlay {
                 page,
                 page_to_user: geometries[&page].page_to_user().m,
+                neutral_ink,
                 items,
             });
         }
@@ -424,10 +456,13 @@ impl Engine {
                         width: p.base.width(),
                         height: p.base.height(),
                     };
-                    let original = self
+                    let mut original = self
                         .worker
                         .render_window_rgb(src, page, p.dpi, window)
                         .map_err(pdf_err)?;
+                    if neutral_ink {
+                        original = neutralize(original)?;
+                    }
                     let rendered = self
                         .worker
                         .render_window_rgb(doc, page, p.dpi, window)

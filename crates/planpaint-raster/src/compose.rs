@@ -69,6 +69,48 @@ pub fn mark_fill(
     }
 }
 
+/// Grows painted areas of `top` into the ink next to them, `radius` pixels
+/// (8-neighbourhood, one pixel a pass): an unpainted pixel darker than
+/// `paper` in `base` takes the highest index among its painted neighbours.
+/// Paper never takes paint. Regions are traced on pixels, so their edges
+/// along slanted or curved lines are steps that leave white notches between
+/// the paint and a thinner vector line; under Multiply the paint is barely
+/// visible on ink, so growing into the line hides those steps.
+pub fn bleed_into_ink(top: &mut [u32], base: &Gray8, radius: u32, paper: u8) {
+    let (w, h) = (base.width() as usize, base.height() as usize);
+    if top.len() != w * h || w == 0 || h == 0 {
+        return;
+    }
+    let ink = base.data();
+    let mut grown = Vec::new();
+    for _ in 0..radius {
+        grown.clear();
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                if top[i] != 0 || ink[i] >= paper {
+                    continue;
+                }
+                let mut best = 0;
+                for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                    for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                        best = best.max(top[yy * w + xx]);
+                    }
+                }
+                if best != 0 {
+                    grown.push((i, best));
+                }
+            }
+        }
+        if grown.is_empty() {
+            break;
+        }
+        for &(i, v) in &grown {
+            top[i] = v;
+        }
+    }
+}
+
 /// Sets (`on`) or clears the bits of `bits` (a `width × height` bitset,
 /// pixel `i` at bit `i % 64` of word `i / 64`) for `mask` drawn at `scale`
 /// mask pixels per output pixel, conservatively for protection (Codex 4A
@@ -279,6 +321,30 @@ pub fn compose_multiply(base: &Gray8, fills: &[Fill<'_>]) -> Result<Rgb8> {
     let top = top_fill(w, h, fills);
     let colors: Vec<_> = fills.iter().map(|f| (f.color, f.opacity)).collect();
     compose_top(base, &top, &colors)
+}
+
+#[cfg(test)]
+mod bleed_tests {
+    use super::*;
+
+    #[test]
+    fn bleed_fills_ink_but_never_paper() {
+        // Row: paint 1 | ink ink ink | paint 2 | paper ; second row paper.
+        let base = Gray8::new(
+            6,
+            2,
+            vec![255, 0, 128, 0, 255, 255, 255, 0, 255, 255, 255, 255],
+        )
+        .unwrap();
+        let mut top = vec![1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0];
+        bleed_into_ink(&mut top, &base, 1, 250);
+        // Ink at (1,0) and (3,0) grow; (2,0) is two away; (1,1) is ink next
+        // to paint 1 diagonally; paper stays 0.
+        assert_eq!(top, vec![1, 1, 0, 2, 2, 0, 0, 1, 0, 0, 0, 0]);
+        bleed_into_ink(&mut top, &base, 2, 250);
+        assert_eq!(top[2], 2, "the later paint wins a tie");
+        assert_eq!(top[5], 0);
+    }
 }
 
 #[cfg(test)]

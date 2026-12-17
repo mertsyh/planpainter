@@ -88,6 +88,10 @@ pub struct QualityReport {
     pub warnings: Vec<String>,
 }
 
+/// Grey from which a pixel is paper for the floor side of line contrast
+/// (the paint's ink bleed stops below it).
+const PAPER_FROM: u8 = 250;
+
 fn dark(p: [u8; 3]) -> bool {
     p.iter().any(|&v| v < DARK_BELOW)
 }
@@ -178,7 +182,9 @@ pub(crate) fn measure(
             r.painted_pixels += 1;
             if let Some(k) = slot(t) {
                 r.paints[k].visible_pixels += 1;
-                if !dark(original) {
+                // Paper only: paint also reaches the anti-aliased edges of
+                // lines, which are neither floor nor dark.
+                if g >= PAPER_FROM {
                     let c = &mut contrast[k];
                     c.floor[0] += sum(original);
                     c.floor[1] += sum(o);

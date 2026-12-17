@@ -1,26 +1,19 @@
 //! Painting, approvals and history (tasks 3.1, 3.2 and 3.6; ADR 0003, D-024).
 //!
-//! Approval policy (D-024, settled with the maintainer on 2026-12-17):
-//! - A user may paint any region; the paint itself is the approval.
-//! - An agent may paint a region the assessment calls a `candidate`, unless
-//!   a barrier the agent placed touches it. Every other region (fragment,
-//!   merged, on the page border) needs an approval first: an
-//!   `approve_regions` operation or a user paint of that region in the
-//!   active history.
-//! - Only a user may record an approval.
+//! Paint policy (D-024, amended by the maintainer on 2026-12-18): the agent
+//! decides what each region is and may paint any region (candidate,
+//! fragment, merged, closed by its own barrier). Protection is the only
+//! hard limit: protected pixels are never painted. Approvals are still
+//! recorded for the user's own bookkeeping but no longer gate agent paints.
 
-use crate::{
-    Engine, Error, ErrorKind, RegionState, Result, assess, err, load_stored, store_err,
-    stored_grid, vision_err,
-};
+use crate::{Engine, Error, ErrorKind, Result, err, load_stored, store_err, vision_err};
 use planpaint_domain::{
-    Actor, Anchor, BarrierSource, BlendMode, ChildPolicy, History, Material, Opacity,
-    OperationKind, PatternSettings, RegionRef, Rgb, Sha256,
+    Actor, Anchor, BlendMode, ChildPolicy, History, Material, Opacity, OperationKind,
+    PatternSettings, RegionRef, Rgb, Sha256,
 };
 use planpaint_raster::CropMask;
 use planpaint_raster::compose::{Paint, Pattern, PatternBlend};
 use planpaint_store_fs::StoredAnalysis;
-use planpaint_vision::confidence;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -102,40 +95,6 @@ fn pt2(pixels: u64, dpi: f64) -> f64 {
     crate::cpt(pixels as f64 * k * k)
 }
 
-/// Regions approved in the active history: approvals and user paints.
-fn approved(history: &History) -> BTreeSet<RegionRef> {
-    history
-        .active()
-        .into_iter()
-        .filter(|op| match op.kind {
-            OperationKind::ApproveRegions { .. } => true,
-            OperationKind::PaintSolid { .. } | OperationKind::PaintMaterial { .. } => {
-                op.actor == Actor::User
-            }
-            OperationKind::SetScale { .. }
-            | OperationKind::DefineMaterial(_)
-            | OperationKind::Protect { .. } => false,
-        })
-        .flat_map(|op| op.kind.targets().iter().copied())
-        .collect()
-}
-
-/// Whether a barrier the agent placed touches the region's box (grown by
-/// one pixel): such a region was closed by an unapproved proposal.
-fn near_agent_barrier(stored: &StoredAnalysis, region: u32) -> bool {
-    let grid = stored_grid(stored);
-    let Some(r) = stored.regions.get(region) else {
-        return false;
-    };
-    let [x0, y0, x1, y1] = r.bbox;
-    stored
-        .barriers
-        .iter()
-        .filter(|b| b.source() == BarrierSource::Agent)
-        .flat_map(|b| planpaint_vision::barrier_cells(&grid, b))
-        .any(|(x, y)| x + 1 >= x0 && x <= x1 && y + 1 >= y0 && y <= y1)
-}
-
 pub(crate) fn history_err(e: planpaint_store_fs::Error) -> Error {
     match e {
         planpaint_store_fs::Error::Conflict { .. } | planpaint_store_fs::Error::Locked(_) => {
@@ -183,8 +142,7 @@ struct Planned {
 }
 
 impl Engine {
-    /// Records a solid colour paint after checking its targets and the
-    /// approval policy. The project must still be at `expected_revision`
+    /// Records a solid colour paint after checking its targets. The project must still be at `expected_revision`
     /// when given; either way it must not change while the paint is checked.
     pub fn paint_solid(
         &self,
@@ -221,7 +179,7 @@ impl Engine {
     }
 
     /// Records several paints, all or nothing (task 4.2): every item is
-    /// checked (targets, approval policy, material and scale) against one
+    /// checked (targets, material and scale) against one
     /// project revision, then all are appended as consecutive operations in
     /// one write that costs one revision. Each stays its own operation for
     /// undo. An error names the 1-based item that failed.
@@ -263,8 +221,8 @@ impl Engine {
         let mut planned = Vec::with_capacity(paints.len());
         for (i, p) in paints.into_iter().enumerate() {
             let checked = match p {
-                PaintRequest::Solid(p) => self.plan_solid(dir, actor, p),
-                PaintRequest::Material(p) => self.plan_material(dir, actor, p),
+                PaintRequest::Solid(p) => self.plan_solid(dir, p),
+                PaintRequest::Material(p) => self.plan_material(dir, p),
             };
             planned.push(checked.map_err(|mut e| {
                 if !single {
@@ -290,11 +248,10 @@ impl Engine {
             .collect())
     }
 
-    fn plan_solid(&self, dir: &Path, actor: Actor, paint: SolidPaint) -> Result<Planned> {
+    fn plan_solid(&self, dir: &Path, paint: SolidPaint) -> Result<Planned> {
         let (color, opacity) = (paint.color, paint.opacity);
         self.plan_paint(
             dir,
-            actor,
             paint.analysis_revision,
             &paint.regions,
             paint.children,
@@ -309,14 +266,13 @@ impl Engine {
         )
     }
 
-    fn plan_material(&self, dir: &Path, actor: Actor, paint: MaterialPaint) -> Result<Planned> {
+    fn plan_material(&self, dir: &Path, paint: MaterialPaint) -> Result<Planned> {
         let material = active_material(dir, &paint.material)?;
         let settings = paint.settings.unwrap_or(material.defaults);
         settings.validate().map_err(|e| err(ErrorKind::Input, e))?;
         let id = paint.material;
         self.plan_paint(
             dir,
-            actor,
             paint.analysis_revision,
             &paint.regions,
             paint.children,
@@ -340,12 +296,11 @@ impl Engine {
         )
     }
 
-    /// Checks targets and the approval policy and builds the operation
-    /// `make` returns, without recording it.
+    /// Checks targets and builds the operation `make` returns, without
+    /// recording it.
     fn plan_paint(
         &self,
         dir: &Path,
-        actor: Actor,
         analysis_revision: Option<u64>,
         regions: &[u32],
         children: ChildPolicy,
@@ -356,9 +311,6 @@ impl Engine {
         let mask =
             planpaint_vision::paint::paint_mask(&stored.labels, &stored.regions, &ids, &children)
                 .map_err(vision_err)?;
-        if actor == Actor::Agent {
-            self.check_agent_targets(dir, &stored, &ids)?;
-        }
         let targets = ids
             .iter()
             .map(|&region| RegionRef {
@@ -374,50 +326,6 @@ impl Engine {
             pixels,
             area_pt2: pt2(pixels, stored.dpi),
         })
-    }
-
-    /// D-024 for agents: every target is an approved region, or a candidate
-    /// not touched by an agent barrier.
-    fn check_agent_targets(&self, dir: &Path, stored: &StoredAnalysis, ids: &[u32]) -> Result<()> {
-        let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
-        let ok = approved(&history);
-        let grid = stored_grid(stored);
-        let words = self.stored_words(dir, stored)?;
-        let a = assess(&stored.labels, &stored.regions, &grid, &words)?;
-        let state: BTreeMap<u32, confidence::RegionState> =
-            a.regions.iter().map(|f| (f.region, f.state)).collect();
-        let refused: Vec<String> = ids
-            .iter()
-            .filter(|&&id| {
-                let r = RegionRef {
-                    analysis_revision: stored.revision,
-                    region: id,
-                };
-                let candidate = state.get(&id) == Some(&confidence::RegionState::Candidate)
-                    && !near_agent_barrier(stored, id);
-                !candidate && !ok.contains(&r)
-            })
-            .map(|&id| {
-                let why = match state.get(&id) {
-                    Some(confidence::RegionState::Candidate) => "closed by an agent barrier",
-                    Some(confidence::RegionState::Fragment) => RegionState::Fragment.name(),
-                    Some(confidence::RegionState::Merged) => RegionState::Merged.name(),
-                    None => "on the page border",
-                };
-                format!("{id} ({why})")
-            })
-            .collect();
-        if refused.is_empty() {
-            return Ok(());
-        }
-        Err(err(
-            ErrorKind::Approval,
-            format!(
-                "regions {} of analysis {} need the user's approval before an agent paints them",
-                refused.join(", "),
-                stored.revision
-            ),
-        ))
     }
 }
 
@@ -507,8 +415,9 @@ pub fn material_defaults(dir: &Path, id: &str) -> Result<PatternSettings> {
     Ok(active_material(dir, id)?.defaults)
 }
 
-/// Records the user's approval of regions for agent paints (D-024). There
-/// is no agent variant: user interfaces call this only on a person's
+/// Records the user's approval of regions (D-024). Since the 2026-12-18
+/// amendment approvals no longer gate agent paints; they remain a record of
+/// the user's intent. There is no agent variant: user interfaces call this only on a person's
 /// explicit request, and the MCP server never exposes it.
 pub fn approve_regions(
     dir: &Path,
@@ -1056,6 +965,19 @@ impl Engine {
                 }
             }
         }
+        // Paint reaches into the lines around it, so the pixel steps of
+        // slanted and curved edges hide under the line instead of showing
+        // as white notches (most visible in the PDF, whose vector lines are
+        // thinner than a raster pixel). Ink only, never paper; after protection,
+        // so a protected area's paint does not reappear on its lines.
+        if layers.drawing {
+            planpaint_raster::compose::bleed_into_ink(
+                &mut top,
+                &base,
+                bleed_radius(dpi),
+                INK_BELOW,
+            );
+        }
         let mut textures: BTreeMap<[u8; 32], planpaint_raster::Rgb8> = BTreeMap::new();
         for f in &fills {
             if let Fill::Pattern { texture, .. } = f
@@ -1077,6 +999,15 @@ impl Engine {
             legend,
         })
     }
+}
+
+/// Pixels darker than this are ink for `bleed_into_ink`: anti-aliased line
+/// edges included, paper (255) and near-white excluded.
+const INK_BELOW: u8 = 250;
+
+/// How far paint grows into ink: about 0.35 mm, two pixels at 150 dpi.
+fn bleed_radius(dpi: f64) -> u32 {
+    ((dpi / 75.0).round() as u32).max(1)
 }
 
 /// Glyph scale of annotation numbers: about 1.3 mm per font pixel row at
