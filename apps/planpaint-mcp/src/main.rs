@@ -15,6 +15,8 @@ use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod paint;
+
 /// Tool contract version, in every tool result.
 const CONTRACT: &str = "planpaint.v1";
 /// Supported MCP protocol versions, newest first.
@@ -197,6 +199,16 @@ impl Server {
             "list_regions" => self.list_regions(arguments),
             "get_overview" => self.get_overview(arguments),
             "get_region_preview" => self.get_region_preview(arguments),
+            "paint_solid" => self.paint_solid(arguments),
+            "paint_material" => self.paint_material(arguments),
+            "undo" => self.undo_redo(arguments, false),
+            "redo" => self.undo_redo(arguments, true),
+            "get_history" => self.get_history(arguments),
+            "list_materials" => self.list_materials(arguments),
+            "get_scale" => self.get_scale(arguments),
+            "set_scale" => self.set_scale(arguments),
+            "get_painted_preview" => self.get_painted_preview(arguments),
+            "export" => self.export(arguments),
             _ => return None,
         })
     }
@@ -434,6 +446,14 @@ fn proposals_into(o: &mut serde_json::Map<String, Value>, r: &AnalysisReport) {
 fn tools() -> Value {
     let project = json!({"type": "string", "description": "Project directory name under the server root (see list_projects)."});
     let revision = json!({"type": "integer", "minimum": 1, "description": "Analysis revision; default: the latest."});
+    let mut all = analysis_tools(&project, &revision);
+    if let Some(list) = all.as_array_mut() {
+        list.extend(paint::tools(&project));
+    }
+    all
+}
+
+fn analysis_tools(project: &Value, revision: &Value) -> Value {
     json!([
         {
             "name": "list_projects",
@@ -520,7 +540,7 @@ fn handle(server: &mut Server, line: &[u8]) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "planpaint", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "PlanPaint finds rooms in architectural plan PDFs. list_projects, then analyze_page, then list_regions and get_overview. Coordinates are page points (origin top-left of the crop box, y down). Approve a gap proposal by passing its barrier back to analyze_page."
+                "instructions": "PlanPaint finds rooms in architectural plan PDFs and paints them. list_projects, then analyze_page, then list_regions and get_overview; paint_solid or paint_material (materials need set_scale); check get_painted_preview's quality report; export. Agents may paint candidate regions and regions the user approved; merged and fragment regions need the user's approval. Pass expected_revision on writes. Coordinates are page points (origin top-left of the crop box, y down). Approve a gap proposal by passing its barrier back to analyze_page."
             })
         }
         "ping" => json!({}),

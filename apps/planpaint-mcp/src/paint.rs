@@ -1,0 +1,538 @@
+//! Painting tools (task 4.1): paints, history, materials, scale, painted
+//! preview and export. Every write is recorded as the agent, so the D-024
+//! approval policy applies; refusals come back as `approval` errors.
+
+use crate::{Args, CONTRACT, Server, ToolError, ToolResult, input};
+use planpaint::{
+    Actor, BlendMode, ChildPolicy, DEFAULT_BUDGET_BYTES, ExportFormat, Layers, MaterialPaint,
+    Opacity, PatternSettings, RatioSource, Rgb, SolidPaint,
+};
+use serde_json::{Map, Value, json};
+
+/// Longest side of a painted preview, pixels.
+pub(crate) const MAX_PREVIEW_PX: f64 = 1600.0;
+/// Most regions one paint may name.
+const MAX_REGIONS: usize = 10_000;
+/// Highest export dpi over MCP (bounds memory per call).
+const MAX_EXPORT_DPI: u64 = 600;
+const MAX_STEM: usize = 100;
+
+impl Args<'_> {
+    fn number(&self, key: &str) -> Result<Option<f64>, ToolError> {
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_f64()
+                .filter(|f| f.is_finite())
+                .map(Some)
+                .ok_or_else(|| input(format!("{key} must be a number"))),
+        }
+    }
+
+    fn string(&self, key: &str) -> Result<Option<&str>, ToolError> {
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_str()
+                .map(Some)
+                .ok_or_else(|| input(format!("{key} must be a string"))),
+        }
+    }
+
+    fn ids(&self, key: &str) -> Result<Vec<u32>, ToolError> {
+        let err = || input(format!("{key} must be an array of region ids"));
+        let list = self.0.get(key).and_then(Value::as_array).ok_or_else(err)?;
+        if list.is_empty() || list.len() > MAX_REGIONS {
+            return Err(input(format!("{key} must name 1 to {MAX_REGIONS} regions")));
+        }
+        list.iter()
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(err)
+            })
+            .collect()
+    }
+
+    fn children(&self) -> Result<ChildPolicy, ToolError> {
+        match self.0.get("children") {
+            None | Some(Value::Null) => Ok(ChildPolicy::Include),
+            Some(Value::String(s)) if s == "include" => Ok(ChildPolicy::Include),
+            Some(Value::String(s)) if s == "exclude" => Ok(ChildPolicy::Exclude),
+            Some(Value::Array(_)) => {
+                let mut ids = self.ids("children")?;
+                ids.sort_unstable();
+                ids.dedup();
+                Ok(ChildPolicy::Select(ids))
+            }
+            _ => Err(input(
+                "children must be \"include\", \"exclude\" or an array of region ids",
+            )),
+        }
+    }
+
+    fn opacity(&self) -> Result<Option<Opacity>, ToolError> {
+        self.number("opacity")?
+            .map(|o| Opacity::new(o).ok_or_else(|| input("opacity must be in [0, 1]")))
+            .transpose()
+    }
+
+    fn expected(&self) -> Result<Option<u64>, ToolError> {
+        self.uint("expected_revision", None, 0, u64::MAX)
+    }
+
+    fn page(&self) -> Result<usize, ToolError> {
+        Ok(self
+            .uint("page", Some(1), 1, u64::from(u32::MAX))?
+            .unwrap_or(1) as usize
+            - 1)
+    }
+
+    fn layers(&self) -> Result<Option<Layers>, ToolError> {
+        let Some(v) = self.0.get("layers").filter(|v| !v.is_null()) else {
+            return Ok(None);
+        };
+        let err = || input("layers must be an array of drawing, solid, material, annotations");
+        let mut l = Layers {
+            drawing: false,
+            solid: false,
+            material: false,
+            annotations: false,
+        };
+        for name in v.as_array().ok_or_else(err)? {
+            match name.as_str() {
+                Some("drawing") => l.drawing = true,
+                Some("solid") => l.solid = true,
+                Some("material") => l.material = true,
+                Some("annotations") => l.annotations = true,
+                _ => return Err(err()),
+            }
+        }
+        Ok(Some(l))
+    }
+}
+
+fn op(project: &str, r: &planpaint::OpReport) -> Value {
+    json!({"contract": CONTRACT, "project": project, "op": r.op,
+        "revision": r.project_revision, "analysis_revision": r.analysis_revision,
+        "pixels": r.pixels, "area_pt2": r.area_pt2})
+}
+
+impl Server {
+    pub(crate) fn paint_solid(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(
+            arguments,
+            &[
+                "project",
+                "regions",
+                "color",
+                "opacity",
+                "children",
+                "analysis_revision",
+                "expected_revision",
+            ],
+        )?;
+        let name = args.project()?;
+        let color = args
+            .string("color")?
+            .and_then(Rgb::from_hex)
+            .ok_or_else(|| input("color must be \"#RRGGBB\""))?;
+        let paint = SolidPaint {
+            analysis_revision: args.uint("analysis_revision", None, 1, u64::MAX)?,
+            regions: args.ids("regions")?,
+            children: args.children()?,
+            color,
+            opacity: args.opacity()?.unwrap_or(Opacity::FULL),
+        };
+        let expected = args.expected()?;
+        let dir = self.dir(name)?;
+        let r = self
+            .engine()?
+            .paint_solid(&dir, Actor::Agent, paint, expected)?;
+        Ok((op(name, &r), None))
+    }
+
+    pub(crate) fn paint_material(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(
+            arguments,
+            &[
+                "project",
+                "regions",
+                "material",
+                "opacity",
+                "rotation_degrees",
+                "scale_percent",
+                "blend",
+                "children",
+                "analysis_revision",
+                "expected_revision",
+            ],
+        )?;
+        let name = args.project()?;
+        let material = args
+            .string("material")?
+            .ok_or_else(|| input("material (an id from list_materials) is required"))?
+            .to_string();
+        let opacity = args.opacity()?;
+        let rotation = args.number("rotation_degrees")?;
+        let scale = args.number("scale_percent")?;
+        let blend = args
+            .string("blend")?
+            .map(|b| BlendMode::parse(b).ok_or_else(|| input("blend must be multiply or normal")))
+            .transpose()?;
+        let regions = args.ids("regions")?;
+        let children = args.children()?;
+        let analysis_revision = args.uint("analysis_revision", None, 1, u64::MAX)?;
+        let mut expected = args.expected()?;
+        let dir = self.dir(name)?;
+        // Overrides apply to the material's defaults, read at the revision
+        // the paint must still find.
+        let settings =
+            if opacity.is_some() || rotation.is_some() || scale.is_some() || blend.is_some() {
+                let at = match expected {
+                    Some(e) => e,
+                    None => planpaint::history(&dir)?.revision,
+                };
+                expected = Some(at);
+                let d = planpaint::material_defaults(&dir, &material)?;
+                Some(PatternSettings {
+                    opacity: opacity.unwrap_or(d.opacity),
+                    rotation_degrees: rotation.unwrap_or(d.rotation_degrees),
+                    scale_percent: scale.unwrap_or(d.scale_percent),
+                    blend: blend.unwrap_or(d.blend),
+                    ..d
+                })
+            } else {
+                None
+            };
+        let paint = MaterialPaint {
+            analysis_revision,
+            regions,
+            children,
+            material,
+            settings,
+        };
+        let r = self
+            .engine()?
+            .paint_material(&dir, Actor::Agent, paint, expected)?;
+        Ok((op(name, &r), None))
+    }
+
+    pub(crate) fn undo_redo(&mut self, arguments: &Value, redo: bool) -> ToolResult {
+        let args = Args::new(arguments, &["project", "expected_revision"])?;
+        let name = args.project()?;
+        let expected = args.expected()?;
+        let dir = self.dir(name)?;
+        let (head, revision) = if redo {
+            let (h, r) = planpaint::redo(&dir, expected)?;
+            (Some(h), r)
+        } else {
+            planpaint::undo(&dir, expected)?
+        };
+        Ok((
+            json!({"contract": CONTRACT, "project": name, "head": head, "revision": revision}),
+            None,
+        ))
+    }
+
+    pub(crate) fn get_history(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(arguments, &["project"])?;
+        let name = args.project()?;
+        let dir = self.dir(name)?;
+        let h = planpaint::history(&dir)?;
+        let mut v = json!(h);
+        insert(&mut v, name);
+        Ok((v, None))
+    }
+
+    pub(crate) fn list_materials(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(arguments, &["project"])?;
+        let name = args.project()?;
+        let dir = self.dir(name)?;
+        let m = planpaint::materials(&dir)?;
+        Ok((
+            json!({"contract": CONTRACT, "project": name, "materials": m}),
+            None,
+        ))
+    }
+
+    pub(crate) fn get_scale(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(arguments, &["project", "page"])?;
+        let name = args.project()?;
+        let page = args.page()?;
+        let dir = self.dir(name)?;
+        let s = planpaint::page_scale(&dir, page)?;
+        Ok((
+            json!({"contract": CONTRACT, "project": name, "page": page + 1, "scale": s}),
+            None,
+        ))
+    }
+
+    /// Agents may record a scale read from the page (`detected`) or a
+    /// manual one, or calibrate; `declared` is the user's word only.
+    pub(crate) fn set_scale(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(
+            arguments,
+            &[
+                "project",
+                "page",
+                "ratio",
+                "source",
+                "calibration",
+                "expected_revision",
+            ],
+        )?;
+        let name = args.project()?;
+        let page = args.page()?;
+        let expected = args.expected()?;
+        let scale = match (args.number("ratio")?, args.0.get("calibration")) {
+            (Some(n), None) => {
+                let source = match args.string("source")?.unwrap_or("manual") {
+                    "detected" => RatioSource::Detected,
+                    "manual" => RatioSource::Manual,
+                    _ => {
+                        return Err(input(
+                            "source must be detected or manual (declared is the user's)",
+                        ));
+                    }
+                };
+                planpaint::ratio(n, source)?
+            }
+            (None, Some(c)) if args.0.get("source").is_none() => {
+                let err = || input("calibration must be {from: [x, y], to: [x, y], length_m}");
+                let point = |k: &str| -> Result<[f64; 2], ToolError> {
+                    let a = c.get(k).and_then(Value::as_array).ok_or_else(err)?;
+                    match a.as_slice() {
+                        [x, y] => Ok([x.as_f64().ok_or_else(err)?, y.as_f64().ok_or_else(err)?]),
+                        _ => Err(err()),
+                    }
+                };
+                let length = c.get("length_m").and_then(Value::as_f64).ok_or_else(err)?;
+                planpaint::calibration(point("from")?, point("to")?, length)?
+            }
+            _ => return Err(input("give either ratio (with source) or calibration")),
+        };
+        let dir = self.dir(name)?;
+        let r = self
+            .engine()?
+            .set_scale(&dir, Actor::Agent, page, scale, expected)?;
+        let mut v = json!(r);
+        insert(&mut v, name);
+        if let Some(o) = v.as_object_mut() {
+            o.insert("page".into(), json!(page + 1));
+        }
+        Ok((v, None))
+    }
+
+    /// The painted page, at most `MAX_PREVIEW_PX` on its longer side, with
+    /// its legend and quality report; nothing is written.
+    pub(crate) fn get_painted_preview(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(arguments, &["project", "page", "layers"])?;
+        let name = args.project()?;
+        let page = args.page()?;
+        let layers = args.layers()?.unwrap_or(Layers {
+            annotations: true,
+            ..Layers::default()
+        });
+        let dir = self.dir(name)?;
+        let engine = self.engine()?;
+        let info = engine.inspect(&dir)?;
+        let size = info
+            .pages
+            .get(page)
+            .and_then(|p| p.size_pt)
+            .ok_or_else(|| input(format!("page {} is not available", page + 1)))?;
+        let longest = size[0].max(size[1]).max(1.0);
+        let dpi = ((MAX_PREVIEW_PX * 72.0 / longest).floor() as u32).clamp(1, 150);
+        let c = engine.compose_layers(&dir, page, Some(dpi), layers, DEFAULT_BUDGET_BYTES)?;
+        let bytes = c.preview.png()?;
+        Ok((
+            json!({"contract": CONTRACT, "project": name, "page": page + 1,
+                "revision": c.preview.revision, "dpi": c.preview.dpi,
+                "width": c.preview.image.width(), "height": c.preview.image.height(),
+                "layers": c.layers, "legend": c.legend, "quality": c.quality}),
+            Some(bytes),
+        ))
+    }
+
+    /// Writes `exports/<stem>.<format>`; never replaces an existing file.
+    pub(crate) fn export(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(
+            arguments,
+            &["project", "format", "stem", "page", "dpi", "layers"],
+        )?;
+        let name = args.project()?;
+        let format = args.string("format")?.unwrap_or("png");
+        let stem = args
+            .string("stem")?
+            .ok_or_else(|| input("stem (the file name without extension) is required"))?;
+        if stem.is_empty()
+            || stem.len() > MAX_STEM
+            || stem.starts_with('.')
+            || !stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err(input(
+                "stem must be letters, digits, '-', '_' or '.', not starting with '.'",
+            ));
+        }
+        let dpi = args.uint("dpi", None, 1, MAX_EXPORT_DPI)?.map(|d| d as u32);
+        let page_given = args.0.get("page").is_some_and(|v| !v.is_null());
+        let page = args.page()?;
+        let layers = args.layers()?;
+        let ext = match format {
+            "png" | "tiff" | "pdf" => format,
+            _ => return Err(input("format must be png, tiff or pdf")),
+        };
+        if ext == "pdf" && (page_given || layers.is_some()) {
+            return Err(input(
+                "pdf exports every painted page with its drawing; page and layers apply to png and tiff",
+            ));
+        }
+        let dir = self.dir(name)?;
+        let relative = format!("exports/{stem}.{ext}");
+        if dir.join("exports").join(format!("{stem}.{ext}")).exists() {
+            return Err(ToolError {
+                kind: "conflict",
+                message: format!("{relative} exists; choose another stem"),
+            });
+        }
+        let engine = self.engine()?;
+        let mut v = if ext == "pdf" {
+            let r = engine.export_pdf(&dir, dpi, stem, DEFAULT_BUDGET_BYTES)?;
+            let mut v = json!(r);
+            if let Some(o) = v.as_object_mut() {
+                // Project-relative paths only (ADR 0006).
+                o.insert("path".into(), json!(relative));
+            }
+            v
+        } else {
+            let c = engine.compose_layers(
+                &dir,
+                page,
+                dpi,
+                layers.unwrap_or_default(),
+                DEFAULT_BUDGET_BYTES,
+            )?;
+            let f = if ext == "png" {
+                ExportFormat::Png
+            } else {
+                ExportFormat::Tiff
+            };
+            c.preview.export_as(&dir, stem, f)?;
+            json!({"path": relative, "page": page + 1, "revision": c.preview.revision,
+                "dpi": c.preview.dpi, "width": c.preview.image.width(),
+                "height": c.preview.image.height(), "layers": c.layers,
+                "legend": c.legend, "quality": c.quality})
+        };
+        insert(&mut v, name);
+        Ok((v, None))
+    }
+}
+
+/// Adds the contract and project name to a report object.
+fn insert(v: &mut Value, project: &str) {
+    if let Some(o) = v.as_object_mut() {
+        o.insert("contract".into(), json!(CONTRACT));
+        o.insert("project".into(), json!(project));
+    }
+}
+
+/// Tool schemas of this module.
+pub(crate) fn tools(project: &Value) -> Vec<Value> {
+    let expected = json!({"type": "integer", "minimum": 0, "description": "Refuse the write unless the project is at this revision (from get_history or the last write)."});
+    let regions = json!({"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": MAX_REGIONS,
+        "description": "Region ids from list_regions. Agents may paint candidate regions and regions the user approved."});
+    let children = json!({"description": "Enclosed regions (furniture): \"include\" (default), \"exclude\" or an array of ids to include.",
+        "anyOf": [{"enum": ["include", "exclude"]}, {"type": "array", "items": {"type": "integer", "minimum": 1}}]});
+    let analysis = json!({"type": "integer", "minimum": 1, "description": "Analysis revision the ids belong to; default: the latest."});
+    let layers = json!({"type": "array", "items": {"enum": ["drawing", "solid", "material", "annotations"]}});
+    let page = json!({"type": "integer", "minimum": 1, "default": 1});
+    let obj = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        let mut p: Map<String, Value> = properties.as_object().cloned().unwrap_or_default();
+        p.insert("project".into(), project.clone());
+        let mut req = vec!["project"];
+        req.extend_from_slice(required);
+        json!({"name": name, "description": description, "inputSchema": {"type": "object",
+            "properties": p, "required": req, "additionalProperties": false}})
+    };
+    vec![
+        obj(
+            "paint_solid",
+            "Paint regions with a colour (sRGB Multiply: lines stay visible). Recorded as the agent; regions must be candidates or approved by the user.",
+            json!({"regions": regions, "color": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+                "opacity": {"type": "number", "minimum": 0, "maximum": 1, "default": 1},
+                "children": children, "analysis_revision": analysis, "expected_revision": expected}),
+            &["regions", "color"],
+        ),
+        obj(
+            "paint_material",
+            "Paint regions with a defined material's texture at real size (the page needs a scale). Overrides apply to the material's defaults.",
+            json!({"regions": regions, "material": {"type": "string"},
+                "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+                "rotation_degrees": {"type": "number"}, "scale_percent": {"type": "number"},
+                "blend": {"enum": ["multiply", "normal"]},
+                "children": children, "analysis_revision": analysis, "expected_revision": expected}),
+            &["regions", "material"],
+        ),
+        obj(
+            "undo",
+            "Undo the newest active operation.",
+            json!({"expected_revision": expected}),
+            &[],
+        ),
+        obj(
+            "redo",
+            "Redo the newest undone operation.",
+            json!({"expected_revision": expected}),
+            &[],
+        ),
+        obj(
+            "get_history",
+            "Every operation, oldest first, with actor, type, targets, a summary and whether it is active; the project revision and what undo/redo would do.",
+            json!({}),
+            &[],
+        ),
+        obj(
+            "list_materials",
+            "The defined materials with tile size and default pattern settings.",
+            json!({}),
+            &[],
+        ),
+        obj(
+            "get_scale",
+            "The drawing scale of a page, if set.",
+            json!({"page": page}),
+            &[],
+        ),
+        obj(
+            "set_scale",
+            "Set a page's drawing scale: a ratio 1:N read from the page (source detected) or entered (manual), or a calibration between two page points of known real length.",
+            json!({"page": page, "ratio": {"type": "number", "exclusiveMinimum": 0},
+                "source": {"enum": ["detected", "manual"], "default": "manual"},
+                "calibration": {"type": "object", "properties": {
+                    "from": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                    "to": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                    "length_m": {"type": "number", "exclusiveMinimum": 0}},
+                    "required": ["from", "to", "length_m"], "additionalProperties": false},
+                "expected_revision": expected}),
+            &[],
+        ),
+        obj(
+            "get_painted_preview",
+            "The painted page (at most 1600 px; numbered labels by default) with its legend and quality report: changed pixels outside paint, lightened lines and line contrast per paint must be checked before exporting.",
+            json!({"page": page, "layers": layers}),
+            &[],
+        ),
+        obj(
+            "export",
+            "Write exports/<stem>.png|tiff (one page, chosen layers, with legend and quality) or exports/<stem>.pdf (the source PDF with every page's paint as an overlay, reopened and checked). Never replaces an existing file.",
+            json!({"format": {"enum": ["png", "tiff", "pdf"], "default": "png"},
+                "stem": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$"},
+                "page": page, "dpi": {"type": "integer", "minimum": 1, "maximum": MAX_EXPORT_DPI},
+                "layers": layers}),
+            &["stem"],
+        ),
+    ]
+}

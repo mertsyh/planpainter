@@ -86,7 +86,7 @@ Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; 
 Goal: an MCP client completes a sample colouring workflow without touching pixels (ROADMAP Phase 4; ADR 0006, D-024, D-027). A Codex review follows each stage.
 
 **4A — Agent painting**
-- [ ] 4.1 MCP painting tools on the ADR 0006 contract: `paint_solid`, `paint_material`, `undo`, `redo`, `get_history`, `list_materials`, `get_scale`/`set_scale`, `get_painted_preview` (in memory, with legend and quality report), `export` (PNG/TIFF/PDF into `exports/` with a validated stem). Agent actor throughout; D-024 refusals returned as structured errors; `expected_revision` on every write.
+- [x] 4.1 MCP painting tools on the ADR 0006 contract: `paint_solid`, `paint_material`, `undo`, `redo`, `get_history`, `list_materials`, `get_scale`/`set_scale`, `get_painted_preview` (in memory, with legend and quality report), `export` (PNG/TIFF/PDF into `exports/` with a validated stem). Agent actor throughout; D-024 refusals returned as structured errors; `expected_revision` on every write.
 - [ ] 4.2 Batch paints: several paints in one call, checked together and recorded as consecutive operations at one expected revision, all or nothing.
 - [ ] 4.3 Material import for agents within the root (no path arguments; ADR 0006). Needs a maintainer decision on where agent-supplied textures come from (a project inbox folder, or fetched by URL: network, so an ADR first).
 - [ ] 4.4 `protect` operation (PROJECT_SPEC §5.6): user-marked areas no paint may cover. New operation type, so a file-format addition; design note first.
@@ -881,6 +881,15 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
 
 ### Stage 3C/3D review fixes (2026-12-17)
 - Codex review of 3.10–3.11 (`docs/CODEX_3D_REVIEW.md`): 5 High, all fixed. Quality is measured on the exported composition (same layers, labels, snapshot and buffers); per-paint line contrast catches dark paints that hide lines; `--format pdf --page N` is refused. Workspace with PDFium: 267 passed; fmt and clippy clean.
+
+### 4.1 — MCP painting tools (2026-12-17)
+- **Changed:** `apps/planpaint-mcp/src/paint.rs`, ten tools on the ADR 0006 contract, all recorded as the agent:
+  - `paint_solid`, `paint_material` (overrides of opacity, rotation, scale % and blend apply to the material's defaults, read at the revision the paint must still find), `undo`, `redo`, `get_history`, `list_materials`, `get_scale`, `set_scale` (agents may record `detected` or `manual` ratios or a calibration; `declared` is the user's word only);
+  - `get_painted_preview`: in memory, at most 1600 px (dpi chosen from the page size, at most 150), numbered labels by default, with legend and the quality report;
+  - `export`: `exports/<stem>.png|tiff|pdf`, stem validated, never replaces an existing file (`conflict`), project-relative paths only; pdf with `page` or `layers` is refused.
+  - `expected_revision` on every write; D-024 refusals come back as `approval` errors; strict argument keys; `approve_regions` is not exposed. Server instructions describe the painting workflow.
+- **Tests:** `apps/planpaint-mcp/tests/paint.rs`: schemas strict and input errors without PDFium; with PDFium on `apartment`: candidate painted, fragment refused (`approval`), material without scale refused, stale revision a conflict, `declared` refused, scale and material paint with overrides, preview with image, legend and safe quality, PNG export and its refused overwrite, PDF aligned with the source as prefix, no absolute paths, undo/redo through history. Workspace with PDFium: 269 passed. fmt, clippy, check-deps and `cargo deny` are clean.
+- **Known limitations:** agents cannot import textures (4.3) or batch paints (4.2); the export overwrite check and the write are not atomic against a concurrent writer of the same stem.
 
 ## Rules
 

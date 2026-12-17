@@ -196,7 +196,17 @@ fn protocol_and_scope() {
             "analyze_page",
             "list_regions",
             "get_overview",
-            "get_region_preview"
+            "get_region_preview",
+            "paint_solid",
+            "paint_material",
+            "undo",
+            "redo",
+            "get_history",
+            "list_materials",
+            "get_scale",
+            "set_scale",
+            "get_painted_preview",
+            "export"
         ]
     );
     assert_eq!(r["4"]["error"]["code"], -32601);
