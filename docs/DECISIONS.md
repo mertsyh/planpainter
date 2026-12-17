@@ -111,6 +111,8 @@ Policy settled with the maintainer (2026-12-17; task 3.2):
 - An agent may paint regions the assessment calls `candidate`, except those touched by a barrier the agent placed. Every other region (fragment, merged, on the page border) needs an approval first: an `approve_regions` operation or a user paint in the active history. Undoing an approval withdraws it.
 - Only a user may record an approval; the MCP server does not expose approvals.
 - Gap proposals take effect only when passed back as barriers; regions closed by agent-placed barriers fall under the rule above.
+- Approval is per target. Regions enclosed by a target follow its child policy without their own approval: they lie inside the target, so they cannot spread a paint past it (Codex 3A review, finding 1).
+- The policy is enforced when an operation is recorded. The `actor` field in `history.jsonl` is a record, not authentication; replay does not re-check it (Codex 3A review, finding 3). Agent approvals are refused on write and on load.
 
 ### D-025 — Roadmap adjustments
 **Status:** ACCEPTED (A-12; ROADMAP updated)  

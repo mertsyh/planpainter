@@ -156,6 +156,18 @@ pub struct Operation {
     pub kind: OperationKind,
 }
 
+impl Operation {
+    /// Checks that the actor may record this kind of operation.
+    pub fn check_actor(&self) -> Result<(), HistoryError> {
+        match (&self.kind, self.actor) {
+            (OperationKind::ApproveRegions { .. }, Actor::Agent) => {
+                Err(HistoryError::AgentApproval)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryError {
     /// Targets are empty, too many, unsorted or duplicated.
@@ -164,6 +176,8 @@ pub enum HistoryError {
     Structure,
     /// The head names an operation that does not exist.
     Head,
+    /// An approval recorded by an agent (D-024: only a user approves).
+    AgentApproval,
 }
 
 impl fmt::Display for HistoryError {
@@ -172,6 +186,7 @@ impl fmt::Display for HistoryError {
             Self::Targets => "targets must be 1 to 10 000 sorted, distinct regions",
             Self::Structure => "operation ids must be dense and parents must precede children",
             Self::Head => "the history head names an unknown operation",
+            Self::AgentApproval => "only a user may approve regions",
         })
     }
 }
@@ -192,6 +207,7 @@ impl History {
                 return Err(HistoryError::Structure);
             }
             op.kind.validate()?;
+            op.check_actor()?;
         }
         if head.is_some_and(|h| h.0 == 0 || h.0 > ops.len() as u64) {
             return Err(HistoryError::Head);

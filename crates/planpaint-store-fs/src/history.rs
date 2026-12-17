@@ -287,8 +287,19 @@ pub fn append(
         time_unix_ms: now_ms(),
         kind,
     };
+    op.check_actor().map_err(|e| bad(e.to_string()))?;
     let line = to_line(&op)?;
+    // Refuse a commit the reader would refuse afterwards (Codex 3A review).
+    if complete + line.len() as u64 > MAX_HISTORY_BYTES {
+        return Err(bad(format!(
+            "history would exceed {MAX_HISTORY_BYTES} bytes"
+        )));
+    }
     let path = dir.join(HISTORY);
+    // Never truncate or append through a link (Codex 3A review).
+    if crate::is_link(&path) || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        return Err(bad("history.jsonl is not a regular file"));
+    }
     let mut file = fs::OpenOptions::new()
         .write(true)
         .open(&path)

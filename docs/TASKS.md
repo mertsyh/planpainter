@@ -771,6 +771,11 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
 - **Tests:** blend arithmetic, replacement order, mask scaling (raster); with PDFium: every painted pixel equals the Multiply of its grey, every other pixel keeps its grey, ink stays black, 300 dpi covers 4× the 150 dpi area within 3 %, PNG lands in `exports/`. Workspace with PDFium: 223 passed. fmt, clippy and check-deps are clean.
 - **Known limitations:** at a dpi other than the analysis dpi, edges follow the analysis pixels (nearest mapping), so they are as coarse as the analysis; anti-aliased line edges are tinted (expected with Multiply). A CLI command comes with 3.11.
 
+### 3A review fixes (2026-12-17)
+- Codex review in `docs/CODEX_3A_REVIEW.md`: 6 High; 4 fixed (agent approvals refused, streaming replay and composition within the budget, size limits checked before writing, no appends through a linked history), 2 declined with reasons recorded in D-024 (enclosed children follow their target; `actor` is not authentication).
+- Tests: agent approvals refused on write and load; a full log refuses the next append untouched. Workspace with PDFium: 225 passed. fmt, clippy and check-deps are clean.
+- **Stage 3A is complete.**
+
 ## Rules
 
 - Do not implement future-phase features just because they seem convenient.

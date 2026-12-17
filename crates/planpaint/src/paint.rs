@@ -279,10 +279,31 @@ pub fn redo(dir: &Path, expected_revision: Option<u64>) -> Result<(String, u64)>
 
 /// Replays the active history: every active paint, oldest first, with its
 /// effective area. Later paints cover earlier ones where they overlap.
+/// Holds every mask at once; [`Engine::painted`] streams instead.
 pub fn effective_paints(dir: &Path) -> Result<Vec<EffectivePaint>> {
-    let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
-    let mut analyses = BTreeMap::<u64, StoredAnalysis>::new();
     let mut out = Vec::new();
+    replay(dir, None, |p| {
+        out.push(p);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Calls `f` for each active paint (on `page`, if given), oldest first.
+/// Analyses on other pages are never loaded, and one analysis is kept at a
+/// time, so memory stays at one label map plus one mask (Codex 3A review).
+fn replay(
+    dir: &Path,
+    page: Option<usize>,
+    mut f: impl FnMut(EffectivePaint) -> Result<()>,
+) -> Result<()> {
+    let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
+    let pages: BTreeMap<u64, usize> = planpaint_store_fs::list_analyses(dir)
+        .map_err(store_err)?
+        .into_iter()
+        .map(|s| (s.revision, s.page))
+        .collect();
+    let mut cached: Option<StoredAnalysis> = None;
     for op in history.active() {
         let OperationKind::PaintSolid {
             targets,
@@ -300,15 +321,25 @@ pub fn effective_paints(dir: &Path) -> Result<Vec<EffectivePaint>> {
                 format!("{}: targets span several analyses", op.id),
             ));
         }
-        let stored = match analyses.entry(rev) {
-            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::btree_map::Entry::Vacant(e) => e.insert(load_stored(dir, Some(rev))?),
+        let Some(&on) = pages.get(&rev) else {
+            return Err(err(
+                ErrorKind::Project,
+                format!("{}: analysis {rev} does not exist", op.id),
+            ));
         };
+        if page.is_some_and(|p| p != on) {
+            continue;
+        }
+        if cached.as_ref().is_none_or(|c| c.revision != rev) {
+            drop(cached.take()); // free the old label map before loading
+            cached = Some(load_stored(dir, Some(rev))?);
+        }
+        let stored = cached.as_ref().expect("just loaded");
         let ids: Vec<u32> = targets.iter().map(|t| t.region).collect();
         let mask =
             planpaint_vision::paint::paint_mask(&stored.labels, &stored.regions, &ids, children)
                 .map_err(|e| err(ErrorKind::Project, format!("{}: {e}", op.id)))?;
-        out.push(EffectivePaint {
+        f(EffectivePaint {
             op: op.id.to_string(),
             actor: op.actor,
             analysis_revision: rev,
@@ -317,9 +348,9 @@ pub fn effective_paints(dir: &Path) -> Result<Vec<EffectivePaint>> {
             color: *color,
             opacity: *opacity,
             mask,
-        });
+        })?;
     }
-    Ok(out)
+    Ok(())
 }
 
 impl Engine {
@@ -334,27 +365,49 @@ impl Engine {
         dpi: Option<u32>,
         budget_bytes: u64,
     ) -> Result<crate::Preview> {
-        let paints: Vec<EffectivePaint> = effective_paints(dir)?
-            .into_iter()
-            .filter(|p| p.page == page)
-            .collect();
         let dpi = match dpi {
             Some(d) => f64::from(d),
-            None => paints.last().map_or(150.0, |p| p.dpi),
+            None => {
+                let mut last = None;
+                let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
+                let dpis: BTreeMap<u64, (usize, f64)> = planpaint_store_fs::list_analyses(dir)
+                    .map_err(store_err)?
+                    .into_iter()
+                    .map(|s| (s.revision, (s.page, s.dpi)))
+                    .collect();
+                for op in history.active() {
+                    if let OperationKind::PaintSolid { targets, .. } = &op.kind
+                        && let Some(&(p, d)) = dpis.get(&targets[0].analysis_revision)
+                        && p == page
+                    {
+                        last = Some(d);
+                    }
+                }
+                last.unwrap_or(150.0)
+            }
         };
         let profile = crate::RenderProfile::new(dpi, crate::Layout::Whole)
             .map_err(|e| err(ErrorKind::Input, e))?;
         let base = self.render(dir, page, profile, budget_bytes)?;
-        let fills: Vec<planpaint_raster::compose::Fill<'_>> = paints
-            .iter()
-            .map(|p| planpaint_raster::compose::Fill {
-                mask: &p.mask,
-                scale: p.dpi / dpi,
-                color: p.color.0,
-                opacity: p.opacity.get(),
-            })
-            .collect();
-        let image = planpaint_raster::compose::compose_multiply(&base, &fills)
+        let (w, h) = (base.width(), base.height());
+        // The index grid costs four bytes per pixel: hold it to the budget.
+        let grid_bytes = u64::from(w) * u64::from(h) * 4;
+        if grid_bytes > budget_bytes {
+            return Err(err(
+                ErrorKind::Input,
+                format!("composing needs {grid_bytes} bytes, more than the budget"),
+            ));
+        }
+        let mut top = vec![0u32; w as usize * h as usize];
+        let mut colors = Vec::new();
+        replay(dir, Some(page), |p| {
+            colors.push((p.color.0, p.opacity.get()));
+            let index = u32::try_from(colors.len())
+                .map_err(|_| err(ErrorKind::Project, "too many paints"))?;
+            planpaint_raster::compose::mark_fill(&mut top, w, h, &p.mask, p.dpi / dpi, index);
+            Ok(())
+        })?;
+        let image = planpaint_raster::compose::compose_top(&base, &top, &colors)
             .map_err(|e| err(ErrorKind::Engine, e))?;
         Ok(crate::Preview {
             revision: planpaint_store_fs::read_manifest(dir)

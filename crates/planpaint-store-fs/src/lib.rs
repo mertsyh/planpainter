@@ -219,6 +219,12 @@ pub(crate) fn read_manifest_dto(dir: &Path) -> Result<Manifest> {
 pub(crate) fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<()> {
     let json =
         serde_json::to_vec_pretty(manifest).map_err(|e| Error::InvalidManifest(e.to_string()))?;
+    // Never write a manifest the reader would refuse (Codex 3A review).
+    if json.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(Error::InvalidManifest(format!(
+            "manifest would exceed {MAX_MANIFEST_BYTES} bytes"
+        )));
+    }
     write_atomic(&dir.join(MANIFEST), &json)
 }
 

@@ -240,3 +240,74 @@ fn approvals_round_trip() {
     assert!(matches!(load_history(&dir), Err(Error::InvalidHistory(_))));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn agent_approvals_are_refused() {
+    let dir = scratch("agentapprove");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    let kind = OperationKind::ApproveRegions {
+        targets: vec![RegionRef {
+            analysis_revision: 1,
+            region: 2,
+        }],
+    };
+    assert!(matches!(
+        append(&dir, Actor::Agent, kind.clone(), None),
+        Err(Error::InvalidHistory(_))
+    ));
+    assert_eq!(fs::read(dir.join(HISTORY)).unwrap(), b"");
+    // A hand-written agent approval makes the log invalid.
+    append(&dir, Actor::User, kind, None).unwrap();
+    let text = fs::read_to_string(dir.join(HISTORY)).unwrap();
+    fs::write(
+        dir.join(HISTORY),
+        text.replace(r#""actor":"user""#, r#""actor":"agent""#),
+    )
+    .unwrap();
+    assert!(matches!(load_history(&dir), Err(Error::InvalidHistory(_))));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_append_never_crosses_the_size_limit() {
+    let dir = scratch("limit");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    append(&dir, Actor::User, paint(2, [0, 0, 0]), None).unwrap();
+    let first = fs::read_to_string(dir.join(HISTORY)).unwrap();
+    // Fill the log with valid records until the next one would not fit.
+    let max = planpaint_store_fs::MAX_HISTORY_BYTES as usize;
+    let mut text = String::with_capacity(max);
+    let mut n = 1u64;
+    loop {
+        let parent = if n == 1 {
+            "null".to_owned()
+        } else {
+            format!("\"op-{:06}\"", n - 1)
+        };
+        let line = first
+            .replace("\"op-000001\"", &format!("\"op-{n:06}\""))
+            .replace("\"parent\":null", &format!("\"parent\":{parent}"));
+        if text.len() + line.len() > max {
+            break;
+        }
+        text.push_str(&line);
+        n += 1;
+    }
+    fs::write(dir.join(HISTORY), &text).unwrap();
+    let before = fs::read(dir.join(MANIFEST)).unwrap();
+    assert!(matches!(
+        append(&dir, Actor::User, paint(2, [0, 0, 0]), None),
+        Err(Error::InvalidHistory(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(dir.join(HISTORY)).unwrap(),
+        text,
+        "log untouched"
+    );
+    assert_eq!(
+        fs::read(dir.join(MANIFEST)).unwrap(),
+        before,
+        "manifest untouched"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}

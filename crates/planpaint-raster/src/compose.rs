@@ -38,21 +38,50 @@ fn output_range(a0: u32, a1: u32, scale: f64, limit: u32) -> std::ops::Range<u32
 pub fn top_fill(width: u32, height: u32, fills: &[Fill<'_>]) -> Vec<u32> {
     let mut top = vec![0u32; width as usize * height as usize];
     for (i, f) in fills.iter().enumerate() {
-        if !(f.scale.is_finite() && f.scale > 0.0) {
-            continue;
-        }
-        let [x0, y0, x1, y1] = f.mask.bbox();
-        for y in output_range(y0, y1, f.scale, height) {
-            let sy = source(y, f.scale);
-            let row = &mut top[y as usize * width as usize..][..width as usize];
-            for x in output_range(x0, x1, f.scale, width) {
-                if f.mask.contains(source(x, f.scale), sy) {
-                    row[x as usize] = i as u32 + 1;
-                }
+        mark_fill(&mut top, width, height, f.mask, f.scale, i as u32 + 1);
+    }
+    top
+}
+
+/// Writes `index` into `top` (a `width × height` grid) wherever `mask`,
+/// drawn at `scale` mask pixels per output pixel, covers a pixel centre.
+/// Lets a caller compose fills one at a time without keeping their masks.
+pub fn mark_fill(
+    top: &mut [u32],
+    width: u32,
+    height: u32,
+    mask: &CropMask,
+    scale: f64,
+    index: u32,
+) {
+    if !(scale.is_finite() && scale > 0.0) || top.len() != width as usize * height as usize {
+        return;
+    }
+    let [x0, y0, x1, y1] = mask.bbox();
+    for y in output_range(y0, y1, scale, height) {
+        let sy = source(y, scale);
+        let row = &mut top[y as usize * width as usize..][..width as usize];
+        for x in output_range(x0, x1, scale, width) {
+            if mask.contains(source(x, scale), sy) {
+                row[x as usize] = index;
             }
         }
     }
-    top
+}
+
+/// Composes over the grey page from a precomputed `top` grid (see
+/// [`mark_fill`]); `colors[i - 1]` is the colour and opacity of index `i`.
+pub fn compose_top(base: &Gray8, top: &[u32], colors: &[([u8; 3], f64)]) -> Result<Rgb8> {
+    let data = base
+        .data()
+        .iter()
+        .zip(top)
+        .map(|(&g, &t)| match colors.get((t as usize).wrapping_sub(1)) {
+            None => [g; 3],
+            Some(&(c, a)) => c.map(|k| multiply(g, k, a)),
+        })
+        .collect();
+    Rgb8::new(base.width(), base.height(), data)
 }
 
 /// Multiply blend of one channel.
@@ -67,19 +96,8 @@ pub fn multiply(base: u8, color: u8, opacity: f64) -> u8 {
 pub fn compose_multiply(base: &Gray8, fills: &[Fill<'_>]) -> Result<Rgb8> {
     let (w, h) = (base.width(), base.height());
     let top = top_fill(w, h, fills);
-    let data = base
-        .data()
-        .iter()
-        .zip(&top)
-        .map(|(&g, &t)| match t {
-            0 => [g; 3],
-            i => {
-                let f = &fills[i as usize - 1];
-                f.color.map(|c| multiply(g, c, f.opacity))
-            }
-        })
-        .collect();
-    Rgb8::new(w, h, data)
+    let colors: Vec<_> = fills.iter().map(|f| (f.color, f.opacity)).collect();
+    compose_top(base, &top, &colors)
 }
 
 #[cfg(test)]
