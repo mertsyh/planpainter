@@ -1,0 +1,218 @@
+//! Task 3.1: the operation log, undo/redo, the single-writer lock and
+//! expected-revision checks.
+
+use planpaint_domain::{Actor, ChildPolicy, OpId, Opacity, OperationKind, RegionRef, Rgb};
+use planpaint_store_fs::{
+    Error, HISTORY, LOCK, MANIFEST, ProjectLock, append, create, load_history, read_manifest, redo,
+    undo,
+};
+use std::fs;
+use std::path::PathBuf;
+
+fn scratch(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("planpaint-history-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    dir
+}
+
+const PDF: &[u8] = b"%PDF-1.7\n% not parsed\n%%EOF\n";
+
+fn paint(region: u32, color: [u8; 3]) -> OperationKind {
+    OperationKind::PaintSolid {
+        targets: vec![RegionRef {
+            analysis_revision: 1,
+            region,
+        }],
+        children: ChildPolicy::Include,
+        color: Rgb(color),
+        opacity: Opacity::FULL,
+    }
+}
+
+fn active(dir: &std::path::Path) -> Vec<u64> {
+    load_history(dir)
+        .unwrap()
+        .active()
+        .iter()
+        .map(|o| o.id.0)
+        .collect()
+}
+
+#[test]
+fn append_undo_redo_and_branch() {
+    let dir = scratch("flow");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    assert_eq!(load_history(&dir).unwrap().head(), None);
+
+    assert_eq!(
+        append(&dir, Actor::User, paint(2, [1, 2, 3]), Some(0)).unwrap(),
+        (OpId(1), 1)
+    );
+    let kind = OperationKind::PaintSolid {
+        targets: vec![
+            RegionRef {
+                analysis_revision: 1,
+                region: 3,
+            },
+            RegionRef {
+                analysis_revision: 2,
+                region: 1,
+            },
+        ],
+        children: ChildPolicy::Select(vec![4, 9]),
+        color: Rgb([0xD8, 0xC2, 0xA3]),
+        opacity: Opacity::new(0.35).unwrap(),
+    };
+    assert_eq!(
+        append(&dir, Actor::Agent, kind.clone(), None).unwrap(),
+        (OpId(2), 2)
+    );
+    let h = load_history(&dir).unwrap();
+    assert_eq!(h.get(OpId(2)).unwrap().kind, kind, "round trip");
+    assert_eq!(h.get(OpId(2)).unwrap().actor, Actor::Agent);
+    assert_eq!(read_manifest(&dir).unwrap().revision, 2);
+    assert_eq!(active(&dir), [1, 2]);
+
+    assert_eq!(undo(&dir, Some(2)).unwrap(), (Some(OpId(1)), 3));
+    assert_eq!(active(&dir), [1]);
+    assert_eq!(redo(&dir, None).unwrap(), (OpId(2), 4));
+    assert_eq!(undo(&dir, None).unwrap().0, Some(OpId(1)));
+    // Editing after undo starts a branch; the old record stays.
+    assert_eq!(
+        append(&dir, Actor::User, paint(5, [9, 9, 9]), None)
+            .unwrap()
+            .0,
+        OpId(3)
+    );
+    assert_eq!(active(&dir), [1, 3]);
+    assert_eq!(load_history(&dir).unwrap().operations().len(), 3);
+    assert_eq!(undo(&dir, None).unwrap().0, Some(OpId(1)));
+    assert_eq!(redo(&dir, None).unwrap().0, OpId(3), "newest branch");
+    assert!(matches!(redo(&dir, None), Err(Error::NothingToRedo)));
+    undo(&dir, None).unwrap();
+    undo(&dir, None).unwrap();
+    assert!(matches!(undo(&dir, None), Err(Error::NothingToUndo)));
+    assert_eq!(active(&dir), Vec::<u64>::new());
+
+    // The log is human-readable JSON lines.
+    let text = fs::read_to_string(dir.join(HISTORY)).unwrap();
+    assert_eq!(text.lines().count(), 3);
+    assert!(text.contains(r##""color":"#D8C2A3""##), "{text}");
+    assert!(text.contains(r#""children":{"select":[4,9]}"#), "{text}");
+    assert!(!dir.join(LOCK).exists(), "the lock is released");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn lock_and_expected_revision() {
+    let dir = scratch("lock");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    {
+        let _held = ProjectLock::acquire(&dir).unwrap();
+        assert!(matches!(
+            append(&dir, Actor::User, paint(2, [0, 0, 0]), None),
+            Err(Error::Locked(_))
+        ));
+        assert!(matches!(undo(&dir, None), Err(Error::Locked(_))));
+    }
+    append(&dir, Actor::User, paint(2, [0, 0, 0]), None).unwrap();
+    assert!(matches!(
+        append(&dir, Actor::User, paint(3, [0, 0, 0]), Some(0)),
+        Err(Error::Conflict {
+            expected: 0,
+            actual: 1
+        })
+    ));
+    assert!(matches!(redo(&dir, Some(7)), Err(Error::Conflict { .. })));
+    assert_eq!(
+        load_history(&dir).unwrap().operations().len(),
+        1,
+        "nothing written"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn torn_tail_is_ignored_and_cut() {
+    let dir = scratch("torn");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    append(&dir, Actor::User, paint(2, [0, 0, 0]), None).unwrap();
+    // A crash mid-append leaves an unterminated line.
+    let mut bytes = fs::read(dir.join(HISTORY)).unwrap();
+    bytes.extend_from_slice(br#"{"v":1,"id":"op-0000"#);
+    fs::write(dir.join(HISTORY), &bytes).unwrap();
+    assert_eq!(active(&dir), [1]);
+    assert_eq!(
+        append(&dir, Actor::User, paint(3, [0, 0, 0]), None)
+            .unwrap()
+            .0,
+        OpId(2)
+    );
+    let text = fs::read_to_string(dir.join(HISTORY)).unwrap();
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.ends_with('\n'));
+    assert_eq!(active(&dir), [1, 2]);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn malformed_logs_are_refused() {
+    let dir = scratch("bad");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    append(&dir, Actor::User, paint(2, [0, 0, 0]), None).unwrap();
+    let good = fs::read_to_string(dir.join(HISTORY)).unwrap();
+    let cases = [
+        good.replace("paint_solid", "paint_hologram"),
+        good.replace(r#""actor":"user""#, r#""actor":"robot""#),
+        good.replace(r##""color":"#000000""##, r##""color":"black""##),
+        good.replace(r#""opacity":1.0"#, r#""opacity":2.0"#),
+        good.replace(r#""v":1"#, r#""v":2"#),
+        good.replace("op-000001", "op-000002"),
+        good.replace(r#""targets":["#, r#""extra":1,"targets":["#),
+        format!("{good}{good}"),
+    ];
+    for (i, text) in cases.iter().enumerate() {
+        assert_ne!(text, &good, "case {i} must change the line");
+        fs::write(dir.join(HISTORY), text).unwrap();
+        assert!(
+            matches!(load_history(&dir), Err(Error::InvalidHistory(_))),
+            "case {i}: {text}"
+        );
+        assert!(
+            append(&dir, Actor::User, paint(3, [0, 0, 0]), None).is_err(),
+            "case {i}"
+        );
+    }
+    // A head beyond the log.
+    fs::write(dir.join(HISTORY), &good).unwrap();
+    let manifest = fs::read_to_string(dir.join(MANIFEST)).unwrap();
+    fs::write(
+        dir.join(MANIFEST),
+        manifest.replace(
+            r#""history_head": "op-000001""#,
+            r#""history_head": "op-000009""#,
+        ),
+    )
+    .unwrap();
+    assert!(matches!(load_history(&dir), Err(Error::InvalidHistory(_))));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn invalid_operations_are_not_written() {
+    let dir = scratch("invalid");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    let empty = OperationKind::PaintSolid {
+        targets: vec![],
+        children: ChildPolicy::Include,
+        color: Rgb([0, 0, 0]),
+        opacity: Opacity::FULL,
+    };
+    assert!(matches!(
+        append(&dir, Actor::User, empty, None),
+        Err(Error::InvalidHistory(_))
+    ));
+    assert_eq!(fs::read(dir.join(HISTORY)).unwrap(), b"");
+    assert_eq!(read_manifest(&dir).unwrap().revision, 0);
+    fs::remove_dir_all(&dir).unwrap();
+}

@@ -7,19 +7,21 @@
 //! <project>/
 //!   project.json          manifest, written last and atomically
 //!   source/original.pdf   managed, immutable copy of the imported PDF
-//!   history.jsonl         append-only operation log (empty until history lands)
+//!   history.jsonl         append-only operation log (task 3.1)
+//!   project.lock          present while a writer holds the project
 //!   analyses/<n>.json     immutable analysis records (task 2.4)
 //!   assets/               content-addressed analysis assets
 //!   cache/renders/        deletable Gray8 page renders
 //!   exports/              generated deliverables
 //! ```
 //!
-//! Pending: single-writer lock and expected_revision checks (D-024),
-//! history.
+//! History writes (task 3.1) take the single-writer `project.lock` and check
+//! `expected_revision` (D-024).
 
 mod analysis;
 mod cache;
 mod export;
+mod history;
 mod manifest;
 
 pub use analysis::{
@@ -28,6 +30,7 @@ pub use analysis::{
 };
 pub use cache::{FsRenderCache, cache_key};
 pub use export::{ExportImage, encode_png, export_png};
+pub use history::{LOCK, MAX_HISTORY_BYTES, ProjectLock, append, load_history, redo, undo};
 
 use manifest::{Manifest, SCHEMA_VERSION, SOURCE_PATH};
 use planpaint_domain::{Project, Sha256, SourceDocument};
@@ -65,6 +68,17 @@ pub enum Error {
     InvalidCacheImage,
     /// A stored analysis record or asset is malformed, corrupt or inconsistent.
     InvalidAnalysis(String),
+    /// `history.jsonl` or the history head is malformed or inconsistent.
+    InvalidHistory(String),
+    /// Another writer holds `project.lock` (D-024).
+    Locked(PathBuf),
+    /// The project changed since the caller read it (`expected_revision`).
+    Conflict {
+        expected: u64,
+        actual: u64,
+    },
+    NothingToUndo,
+    NothingToRedo,
 }
 
 impl fmt::Display for Error {
@@ -83,6 +97,18 @@ impl fmt::Display for Error {
             }
             Self::InvalidExport(m) => write!(f, "invalid export: {m}"),
             Self::InvalidAnalysis(m) => write!(f, "invalid analysis: {m}"),
+            Self::InvalidHistory(m) => write!(f, "invalid history: {m}"),
+            Self::Locked(p) => write!(
+                f,
+                "{} exists: another writer is working on this project (delete it only if none is)",
+                p.display()
+            ),
+            Self::Conflict { expected, actual } => write!(
+                f,
+                "the project is at revision {actual}, not the expected {expected}; read it again"
+            ),
+            Self::NothingToUndo => f.write_str("nothing to undo"),
+            Self::NothingToRedo => f.write_str("nothing to redo"),
             Self::InvalidCacheImage => {
                 write!(f, "cached image dimensions disagree with render identity")
             }
@@ -166,16 +192,18 @@ pub fn create(dir: &Path, name: &str, pdf: &[u8], original_name: &str) -> Result
             original_name: original_name.to_string(),
         },
     };
-    let manifest = Manifest::from_project(&project);
-    let json =
-        serde_json::to_vec_pretty(&manifest).map_err(|e| Error::InvalidManifest(e.to_string()))?;
-    write_atomic(&dir.join(MANIFEST), &json)?;
+    write_manifest(dir, &Manifest::from_project(&project))?;
     Ok(project)
 }
 
 /// Reads the project manifest only: no source verification, at most 1 MiB
 /// read (for listings; Codex 2E review).
 pub fn read_manifest(dir: &Path) -> Result<Project> {
+    read_manifest_dto(dir)?.into_project()
+}
+
+/// The manifest DTO, bounded like [`read_manifest`].
+pub(crate) fn read_manifest_dto(dir: &Path) -> Result<Manifest> {
     let path = dir.join(MANIFEST);
     let bytes = match fs::metadata(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -184,7 +212,14 @@ pub fn read_manifest(dir: &Path) -> Result<Project> {
         _ => read_bounded(&path, MAX_MANIFEST_BYTES)
             .map_err(|e| Error::InvalidManifest(e.to_string()))?,
     };
-    Manifest::parse(&bytes)?.into_project()
+    Manifest::parse(&bytes)
+}
+
+/// Publishes the manifest atomically (written last, ADR 0003).
+pub(crate) fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<()> {
+    let json =
+        serde_json::to_vec_pretty(manifest).map_err(|e| Error::InvalidManifest(e.to_string()))?;
+    write_atomic(&dir.join(MANIFEST), &json)
 }
 
 /// Most entries [`check_no_links`] walks before giving up.

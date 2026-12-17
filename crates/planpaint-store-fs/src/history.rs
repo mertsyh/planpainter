@@ -1,0 +1,313 @@
+//! `history.jsonl` (task 3.1, ADR 0003): one operation per line, append-only,
+//! with the head in `project.json`.
+//!
+//! Writes take `project.lock` (single writer, D-024), check the caller's
+//! `expected_revision`, append and sync the record, then publish the manifest
+//! with the new head and revision. A crash between the two leaves a record
+//! that is not active; the next append keeps it, and a redo from its parent
+//! can reach it. An unterminated last line (a crash mid-append) is ignored
+//! when reading and cut off before the next append.
+
+use crate::manifest::Manifest;
+use crate::{
+    Error, HISTORY, MANIFEST, Result, io, read_bounded, read_manifest_dto, write_manifest,
+};
+use planpaint_domain::{
+    Actor, ChildPolicy, History, OpId, Opacity, Operation, OperationKind, RegionRef, Rgb,
+};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+/// Lock file name.
+pub const LOCK: &str = "project.lock";
+/// Largest history file read.
+pub const MAX_HISTORY_BYTES: u64 = 64 << 20;
+/// Line schema version.
+const LINE_VERSION: u64 = 1;
+
+/// Holds `project.lock` until dropped.
+#[derive(Debug)]
+pub struct ProjectLock {
+    path: PathBuf,
+}
+
+impl ProjectLock {
+    /// Takes the lock, or fails with [`Error::Locked`] if another writer has
+    /// it. A lock left by a crashed process must be removed by hand.
+    pub fn acquire(dir: &Path) -> Result<Self> {
+        if !dir.join(MANIFEST).is_file() {
+            return Err(Error::NotAProject(dir.to_path_buf()));
+        }
+        let path = dir.join(LOCK);
+        match fs::File::create_new(&path) {
+            Ok(mut f) => {
+                let _ = writeln!(f, "pid {}", std::process::id());
+                Ok(Self { path })
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(Error::Locked(path)),
+            Err(e) => Err(io(&path)(e)),
+        }
+    }
+}
+
+impl Drop for ProjectLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Line {
+    v: u64,
+    id: String,
+    parent: Option<String>,
+    #[serde(rename = "type")]
+    kind: String,
+    actor: String,
+    engine: String,
+    time_unix_ms: u64,
+    targets: Vec<TargetDto>,
+    parameters: serde_json::Value,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TargetDto {
+    analysis_revision: u64,
+    region: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaintSolidParams {
+    color: String,
+    opacity: f64,
+    children: ChildrenDto,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ChildrenDto {
+    Include,
+    Exclude,
+    Select(Vec<u32>),
+}
+
+fn bad(m: impl Into<String>) -> Error {
+    Error::InvalidHistory(m.into())
+}
+
+fn to_line(op: &Operation) -> Result<String> {
+    let (targets, parameters) = match &op.kind {
+        OperationKind::PaintSolid {
+            targets,
+            children,
+            color,
+            opacity,
+        } => (
+            targets,
+            serde_json::to_value(PaintSolidParams {
+                color: color.to_hex(),
+                opacity: opacity.get(),
+                children: match children {
+                    ChildPolicy::Include => ChildrenDto::Include,
+                    ChildPolicy::Exclude => ChildrenDto::Exclude,
+                    ChildPolicy::Select(ids) => ChildrenDto::Select(ids.clone()),
+                },
+            })
+            .map_err(|e| bad(e.to_string()))?,
+        ),
+    };
+    let line = Line {
+        v: LINE_VERSION,
+        id: op.id.to_string(),
+        parent: op.parent.map(|p| p.to_string()),
+        kind: op.kind.type_name().into(),
+        actor: match op.actor {
+            Actor::User => "user",
+            Actor::Agent => "agent",
+        }
+        .into(),
+        engine: op.engine.clone(),
+        time_unix_ms: op.time_unix_ms,
+        targets: targets
+            .iter()
+            .map(|t| TargetDto {
+                analysis_revision: t.analysis_revision,
+                region: t.region,
+            })
+            .collect(),
+        parameters,
+    };
+    let mut s = serde_json::to_string(&line).map_err(|e| bad(e.to_string()))?;
+    s.push('\n');
+    Ok(s)
+}
+
+fn from_line(text: &str) -> Result<Operation> {
+    let line: Line = serde_json::from_str(text).map_err(|e| bad(e.to_string()))?;
+    if line.v != LINE_VERSION {
+        return Err(bad(format!("unsupported line version {}", line.v)));
+    }
+    let id = OpId::parse(&line.id).ok_or_else(|| bad(format!("bad id {:?}", line.id)))?;
+    let parent = match &line.parent {
+        None => None,
+        Some(p) => Some(OpId::parse(p).ok_or_else(|| bad(format!("bad parent {p:?}")))?),
+    };
+    let actor = match line.actor.as_str() {
+        "user" => Actor::User,
+        "agent" => Actor::Agent,
+        a => return Err(bad(format!("unknown actor {a:?}"))),
+    };
+    let targets = line
+        .targets
+        .iter()
+        .map(|t| RegionRef {
+            analysis_revision: t.analysis_revision,
+            region: t.region,
+        })
+        .collect();
+    let kind = match line.kind.as_str() {
+        "paint_solid" => {
+            let p: PaintSolidParams =
+                serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
+            OperationKind::PaintSolid {
+                targets,
+                children: match p.children {
+                    ChildrenDto::Include => ChildPolicy::Include,
+                    ChildrenDto::Exclude => ChildPolicy::Exclude,
+                    ChildrenDto::Select(ids) => ChildPolicy::Select(ids),
+                },
+                color: Rgb::from_hex(&p.color)
+                    .ok_or_else(|| bad(format!("bad colour {:?}", p.color)))?,
+                opacity: Opacity::new(p.opacity)
+                    .ok_or_else(|| bad(format!("bad opacity {}", p.opacity)))?,
+            }
+        }
+        // Never guess at a type written by a newer engine.
+        t => return Err(bad(format!("unknown operation type {t:?}"))),
+    };
+    Ok(Operation {
+        id,
+        parent,
+        actor,
+        engine: line.engine,
+        time_unix_ms: line.time_unix_ms,
+        kind,
+    })
+}
+
+/// Reads the history and its head. Returns the length of the complete lines,
+/// so an append can cut an unterminated tail.
+fn read(dir: &Path, manifest: &Manifest) -> Result<(History, u64)> {
+    let path = dir.join(HISTORY);
+    let bytes = read_bounded(&path, MAX_HISTORY_BYTES).map_err(|e| match e {
+        Error::Io { .. } => e,
+        other => bad(other.to_string()),
+    })?;
+    let complete = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let text = std::str::from_utf8(&bytes[..complete]).map_err(|e| bad(e.to_string()))?;
+    let ops = text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| from_line(l).map_err(|e| bad(format!("line {}: {e}", i + 1))))
+        .collect::<Result<Vec<_>>>()?;
+    let head = match &manifest.history_head {
+        None => None,
+        Some(h) => Some(OpId::parse(h).ok_or_else(|| bad(format!("bad head {h:?}")))?),
+    };
+    let history = History::new(ops, head).map_err(|e| bad(e.to_string()))?;
+    Ok((history, complete as u64))
+}
+
+/// Loads the history with its head (no lock: a reader sees the last
+/// published manifest and every complete record).
+pub fn load_history(dir: &Path) -> Result<History> {
+    let manifest = read_manifest_dto(dir)?;
+    Ok(read(dir, &manifest)?.0)
+}
+
+fn check_revision(manifest: &Manifest, expected: Option<u64>) -> Result<()> {
+    match expected {
+        Some(e) if e != manifest.project_revision => Err(Error::Conflict {
+            expected: e,
+            actual: manifest.project_revision,
+        }),
+        _ => Ok(()),
+    }
+}
+
+fn publish(dir: &Path, mut manifest: Manifest, head: Option<OpId>) -> Result<u64> {
+    manifest.project_revision = manifest
+        .project_revision
+        .checked_add(1)
+        .ok_or_else(|| bad("project revision overflow"))?;
+    manifest.history_head = head.map(|h| h.to_string());
+    write_manifest(dir, &manifest)?;
+    Ok(manifest.project_revision)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Appends an operation as a child of the head and makes it the head.
+/// Returns its id and the new project revision.
+pub fn append(
+    dir: &Path,
+    actor: Actor,
+    kind: OperationKind,
+    expected_revision: Option<u64>,
+) -> Result<(OpId, u64)> {
+    kind.validate().map_err(|e| bad(e.to_string()))?;
+    let _lock = ProjectLock::acquire(dir)?;
+    let manifest = read_manifest_dto(dir)?;
+    check_revision(&manifest, expected_revision)?;
+    let (history, complete) = read(dir, &manifest)?;
+    let op = Operation {
+        id: history.next_id(),
+        parent: history.head(),
+        actor,
+        engine: format!("planpaint/{}", env!("CARGO_PKG_VERSION")),
+        time_unix_ms: now_ms(),
+        kind,
+    };
+    let line = to_line(&op)?;
+    let path = dir.join(HISTORY);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .map_err(io(&path))?;
+    file.set_len(complete).map_err(io(&path))?;
+    file.seek(SeekFrom::End(0)).map_err(io(&path))?;
+    file.write_all(line.as_bytes()).map_err(io(&path))?;
+    file.sync_all().map_err(io(&path))?;
+    drop(file);
+    let revision = publish(dir, manifest, Some(op.id))?;
+    Ok((op.id, revision))
+}
+
+/// Moves the head to its parent. Returns the new head and project revision.
+pub fn undo(dir: &Path, expected_revision: Option<u64>) -> Result<(Option<OpId>, u64)> {
+    let _lock = ProjectLock::acquire(dir)?;
+    let manifest = read_manifest_dto(dir)?;
+    check_revision(&manifest, expected_revision)?;
+    let (history, _) = read(dir, &manifest)?;
+    let head = history.undo_target().ok_or(Error::NothingToUndo)?;
+    Ok((head, publish(dir, manifest, head)?))
+}
+
+/// Moves the head to its newest child. Returns the new head and revision.
+pub fn redo(dir: &Path, expected_revision: Option<u64>) -> Result<(OpId, u64)> {
+    let _lock = ProjectLock::acquire(dir)?;
+    let manifest = read_manifest_dto(dir)?;
+    check_revision(&manifest, expected_revision)?;
+    let (history, _) = read(dir, &manifest)?;
+    let head = history.redo_target().ok_or(Error::NothingToRedo)?;
+    Ok((head, publish(dir, manifest, Some(head))?))
+}

@@ -112,18 +112,18 @@ Examples are illustrative, not final schema contracts. Coordinate semantics, mas
 
 ## 6. Operation history example
 
+`history.jsonl` holds one operation per line (task 3.1, ADR 0003). The manifest's `history_head` names the current operation; `project_revision` increases with every history write.
+
 ```json
-{
-  "operation_id": "op-0001",
-  "operation_type": "apply_material",
-  "target_region_ids": ["region-0001"],
-  "parameters": {
-    "material_id": "light-oak"
-  },
-  "engine_version": "0.1.0",
-  "status": "succeeded"
-}
+{"v":1,"id":"op-000002","parent":"op-000001","type":"paint_solid","actor":"agent","engine":"planpaint/0.1.0","time_unix_ms":1797465600000,"targets":[{"analysis_revision":1,"region":3}],"parameters":{"color":"#D8C2A3","opacity":0.35,"children":{"select":[4,9]}}}
 ```
+
+- `id` is the 1-based line number (`op-` and at least six digits); `parent` precedes it. Only succeeded operations are written.
+- `type` is a registered type; an unknown type, field or line version is refused, never guessed at. Types so far: `paint_solid` (`children` is `"include"`, `"exclude"` or `{"select": [ids]}`).
+- `time_unix_ms` is informational and excluded from replay comparisons.
+- Undo moves the head to the parent; redo moves it to the newest child of the head. Editing after an undo starts a new branch; no record is removed.
+- Writers hold `project.lock` (created exclusively, removed when done) and may pass `expected_revision`; a mismatch is a conflict. A lock left by a crashed process must be removed by hand.
+- An unterminated last line (a crash mid-append) is ignored and cut before the next append.
 
 ## 7. Migrations
 

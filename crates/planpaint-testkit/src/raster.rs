@@ -281,6 +281,9 @@ mod tests {
         let back = LabelMap::from_png16(&map.to_png16().unwrap(), 150).unwrap();
         assert_eq!(back, map);
         let preview = map.to_preview_png().unwrap();
-        assert!(LabelMap::from_png16(&preview, 150).is_err(), "RGB is refused");
+        assert!(
+            LabelMap::from_png16(&preview, 150).is_err(),
+            "RGB is refused"
+        );
     }
 }

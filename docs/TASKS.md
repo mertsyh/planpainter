@@ -63,7 +63,7 @@ Split into stages; each stage ends green (tests, clippy, check-deps, deny) and w
 Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; ADR 0002, ADR 0003, D-023, D-024, D-028). A Codex review follows each stage.
 
 **3A — Paint model and history**
-- [ ] 3.1 Operation log: `history.jsonl` records (id, parent, type, inputs, targets, parameters, actor, versions, status), replay of the active ancestry, undo/redo by moving the head, single-writer lock and `expected_revision` checks (ADR 0003, D-024 locking).
+- [x] 3.1 Operation log: `history.jsonl` records (id, parent, type, inputs, targets, parameters, actor, versions, status), replay of the active ancestry, undo/redo by moving the head, single-writer lock and `expected_revision` checks (ADR 0003, D-024 locking).
 - [ ] 3.2 Solid colour paint: targets are `(analysis_revision, region_id)` references with a child policy (include, exclude, explicit selection); the effective paint area is derived by replay; approval policy enforced (D-024).
 - [ ] 3.3 Composition and line protection: 8-bit sRGB Multiply reference composition (ADR 0002) so ink stays visible; protected areas take precedence; painted PNG export.
 
@@ -738,6 +738,17 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
 - **Limits:** ink pixels and unassigned regions are ignored, so this truth measures merges, fragments and missing rooms, not spill or boundary accuracy; and it starts from the algorithm's own regions, so it can under-report errors the maintainer did not mark.
 - **Tests:** PNG16 round trip; real-plan test with PDFium. Workspace with PDFium: 204 passed. fmt, clippy and check-deps are clean.
 - **Follow-ups (Phase 3 or a later vision task):** door-swing arcs and stair treads should not split rooms; proposals need a check against real plans.
+
+### 3.1 — Operation log, undo/redo, lock (2026-12-17)
+- **Changed:**
+  - `planpaint_domain::history`: `OpId`, `Actor`, `Rgb`, `Opacity`, `ChildPolicy`, `OperationKind` (first type: `PaintSolid`), `Operation` and `History` (validation, active ancestry, undo and redo targets).
+  - `planpaint_store_fs` (`history.rs`): `append`, `undo`, `redo`, `load_history`, `ProjectLock`; new errors `InvalidHistory`, `Locked`, `Conflict`, `NothingToUndo`, `NothingToRedo`. The manifest keeps `extensions` when rewritten.
+  - Format documented in `FILE_FORMATS.md` §6.
+- **Tests:** domain (ids, colours, opacity, undo/redo with branches, structure checks); store (append/undo/redo/branch round trip, lock, revision conflicts, torn last line, eight malformed logs, invalid operations not written). Workspace with PDFium: 213 passed. fmt, clippy and check-deps are clean.
+- **Known limitations:**
+  - A crash after the record is synced but before the manifest is published leaves an inactive record that a later redo from its parent can reach.
+  - Analysis saves do not take `project.lock` yet; they keep their own revision counter.
+  - Painting is recorded but not yet drawn; the effective paint area and approvals are task 3.2.
 
 ## Rules
 
