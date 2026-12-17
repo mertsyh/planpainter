@@ -58,9 +58,9 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 **Goal:** apply colors and materials while protecting drawing details.
 
 - [x] Solid color fill.
-- [ ] Material schema and catalog (physical units, D-023).
-- [ ] Texture import from the bundled catalog, user files and agent-fetched files, with provenance and license (D-028).
-- [ ] Texture mapping with pattern settings: angle, scale %, offset, anchor, opacity, tint, blend mode, seed (D-028).
+- [x] Material schema (physical units, D-023). No bundled catalog (D-028 amended).
+- [x] Texture import from user files and agent-fetched files, with provenance and license (D-028).
+- [x] Texture mapping with pattern settings: angle, scale %, offset, anchor, opacity, tint, blend mode, seed (D-028).
 - [ ] Mask-aware clipping.
 - [ ] Boundary safety and line protection.
 - [ ] Layer composition.

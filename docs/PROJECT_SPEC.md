@@ -108,7 +108,7 @@ Initial operations:
 
 Materials should be data-driven and versioned. A material definition references texture assets and parameters; it should not embed large texture binaries in project metadata.
 
-Texture sources (D-028): a bundled catalog, images the user provides, and images an agent finds on the internet. The engine itself never downloads; agent-found files are imported like user files. Every imported texture is copied into the project and records its provenance and, when known, its license.
+Texture sources (D-028): images the user provides and images an agent finds on the internet. The engine itself never downloads; agent-found files are imported like user files. Every imported texture is copied into the project and records its provenance and, when known, its license.
 
 Pattern settings (D-028), comparable to an image editor's pattern overlay: angle, scale as a percentage of the physical tile size, offset, alignment anchor (page, region or a chosen point), opacity, tint, blend mode and seed. They are stored with each paint operation, so a fill can be adjusted and replayed.
 

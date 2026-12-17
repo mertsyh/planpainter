@@ -71,7 +71,7 @@ Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; 
 - [x] 3.4 Drawing scale per page with its source (declared, calibrated from a dimension, manual) (D-023).
 - [x] 3.5 Material schema v1 and texture import into content-addressed `assets/`: user files and agent-fetched files with provenance and license; input validation and size caps (D-028).
 - [x] 3.6 Texture fill with pattern settings: angle, scale %, offset, anchor, opacity, tint, blend mode (limited set), seed; physical tile size from the drawing scale; per-region override; deterministic output.
-- [ ] 3.7 Small bundled material catalog with licenses compatible with D-016 (procedurally generated textures first, so no third-party licensing is needed).
+- [~] 3.7 ~~Small bundled material catalog~~ — dropped by the maintainer (2026-12-17, D-028 amended): textures come from the user or from agents, the engine generates none.
 
 **3C — Export and quality**
 - [ ] 3.8 Layer composition (solid, material, annotations) and PNG/TIFF export.
