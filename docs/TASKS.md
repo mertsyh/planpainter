@@ -58,6 +58,34 @@ Split into stages; each stage ends green (tests, clippy, check-deps, deny) and w
 - [x] 2.11 Visual regression set, including one real plan with labelled truth (maintainer-provided room outlines).
 - [x] 2.12 Thin MCP slice: open project, inspect page, list regions (D-025).
 
+## Phase 3 — Painting and composition
+
+Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; ADR 0002, ADR 0003, D-023, D-024, D-028). A Codex review follows each stage.
+
+**3A — Paint model and history**
+- [ ] 3.1 Operation log: `history.jsonl` records (id, parent, type, inputs, targets, parameters, actor, versions, status), replay of the active ancestry, undo/redo by moving the head, single-writer lock and `expected_revision` checks (ADR 0003, D-024 locking).
+- [ ] 3.2 Solid colour paint: targets are `(analysis_revision, region_id)` references with a child policy (include, exclude, explicit selection); the effective paint area is derived by replay; approval policy enforced (D-024).
+- [ ] 3.3 Composition and line protection: 8-bit sRGB Multiply reference composition (ADR 0002) so ink stays visible; protected areas take precedence; painted PNG export.
+
+**3B — Materials and textures**
+- [ ] 3.4 Drawing scale per page with its source (declared, calibrated from a dimension, manual) (D-023).
+- [ ] 3.5 Material schema v1 and texture import into content-addressed `assets/`: user files and agent-fetched files with provenance and license; input validation and size caps (D-028).
+- [ ] 3.6 Texture fill with pattern settings: angle, scale %, offset, anchor, opacity, tint, blend mode (limited set), seed; physical tile size from the drawing scale; per-region override; deterministic output.
+- [ ] 3.7 Small bundled material catalog with licenses compatible with D-016 (procedurally generated textures first, so no third-party licensing is needed).
+
+**3C — Export and quality**
+- [ ] 3.8 Layer composition (solid, material, annotations) and PNG/TIFF export.
+- [ ] 3.9 PDF overlay export (ADR 0002): vector Multiply fills by incremental update, raster overlay with soft mask for textures and for areas without a faithful outline; reopen and alignment validation.
+- [ ] 3.10 Quality validation reports: boundary safety and line preservation, measured per pixel class (QUALITY_METRICS).
+
+**3D — Interface**
+- [ ] 3.11 CLI `paint`, `undo`, `redo`, `history` and `export` commands (`--json`). MCP paint tools follow in Phase 4.
+
+**Backlog from Phase 2**
+- Door-swing arcs and stair treads split rooms (task 2.11); until fixed, a paint target may list several regions.
+- The gap proposal in a real plan was a false positive (task 2.11).
+- Codex 2E partial items: link swaps during a tool call; segmentation buffers before the component cap (before public beta).
+
 ## Task reporting format
 
 For each completed task, record:
