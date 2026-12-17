@@ -14,10 +14,17 @@ use serde::Serialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod paint;
+
+pub use paint::{
+    EffectivePaint, OpReport, SolidPaint, approve_regions, effective_paints, redo, undo,
+};
 pub use planpaint_domain::BarrierSource;
+pub use planpaint_domain::{Actor, ChildPolicy, Opacity, Rgb};
 pub use planpaint_domain::{
     Layout, PageEvidence, Project, RenderProfile, Rotation, Stroke, TextChar, VectorPath, Word,
 };
+pub use planpaint_raster::CropMask;
 pub use planpaint_raster::{Gray8, Rgb8};
 
 /// Default memory budget for one render window: 1 GiB.
@@ -48,6 +55,11 @@ pub enum ErrorKind {
     /// Bad arguments: page out of range, invalid dpi, budget too small.
     Input,
     Io,
+    /// The project changed since the caller read it, or another writer
+    /// holds its lock.
+    Conflict,
+    /// An agent paint names regions that need the user's approval (D-024).
+    Approval,
 }
 
 impl fmt::Display for Error {
@@ -80,9 +92,10 @@ fn store_err(e: planpaint_store_fs::Error) -> Error {
 
 fn vision_err(e: VisionError) -> Error {
     let kind = match e {
-        VisionError::InvalidDpi | VisionError::WorkBudget | VisionError::UnknownRegion(_) => {
-            ErrorKind::Input
-        }
+        VisionError::InvalidDpi
+        | VisionError::WorkBudget
+        | VisionError::UnknownRegion(_)
+        | VisionError::NotEnclosed(_) => ErrorKind::Input,
         _ => ErrorKind::Engine,
     };
     err(kind, e)
@@ -137,6 +150,17 @@ pub enum RegionState {
     Fragment,
     /// Holds two or more room-sized parts joined by narrow necks.
     Merged,
+}
+
+impl RegionState {
+    /// The serialized name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Candidate => "candidate",
+            Self::Fragment => "fragment",
+            Self::Merged => "merged",
+        }
+    }
 }
 
 /// One assessed region: kept and off the page border. Lengths are points,

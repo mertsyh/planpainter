@@ -19,6 +19,7 @@ use std::fmt;
 
 pub mod confidence;
 pub mod edit;
+pub mod paint;
 pub mod preview;
 
 /// Version of this algorithm; part of the analysis identity (task 2.3).
@@ -117,6 +118,8 @@ pub enum VisionError {
     WorkBudget,
     /// No region with this id has pixels.
     UnknownRegion(u32),
+    /// A selected child region is not enclosed by any paint target.
+    NotEnclosed(u32),
 }
 
 impl fmt::Display for VisionError {
@@ -129,6 +132,7 @@ impl fmt::Display for VisionError {
             Self::GridMismatch => f.write_str("image size differs from the raster grid"),
             Self::WorkBudget => f.write_str("region assessment exceeds its work budget"),
             Self::UnknownRegion(id) => write!(f, "region {id} does not exist or has no pixels"),
+            Self::NotEnclosed(id) => write!(f, "region {id} is not enclosed by a paint target"),
         }
     }
 }

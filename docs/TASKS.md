@@ -64,7 +64,7 @@ Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; 
 
 **3A — Paint model and history**
 - [x] 3.1 Operation log: `history.jsonl` records (id, parent, type, inputs, targets, parameters, actor, versions, status), replay of the active ancestry, undo/redo by moving the head, single-writer lock and `expected_revision` checks (ADR 0003, D-024 locking).
-- [ ] 3.2 Solid colour paint: targets are `(analysis_revision, region_id)` references with a child policy (include, exclude, explicit selection); the effective paint area is derived by replay; approval policy enforced (D-024).
+- [x] 3.2 Solid colour paint: targets are `(analysis_revision, region_id)` references with a child policy (include, exclude, explicit selection); the effective paint area is derived by replay; approval policy enforced (D-024).
 - [ ] 3.3 Composition and line protection: 8-bit sRGB Multiply reference composition (ADR 0002) so ink stays visible; protected areas take precedence; painted PNG export.
 
 **3B — Materials and textures**
@@ -749,6 +749,19 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
   - A crash after the record is synced but before the manifest is published leaves an inactive record that a later redo from its parent can reach.
   - Analysis saves do not take `project.lock` yet; they keep their own revision counter.
   - Painting is recorded but not yet drawn; the effective paint area and approvals are task 3.2.
+
+### 3.2 — Solid paint, effective area, approvals (2026-12-17)
+- **Changed:**
+  - Domain: new operation type `ApproveRegions` (`approve_regions`); `OperationKind::targets()`.
+  - `planpaint_vision::paint`: `paint_mask` derives the effective area as a crop mask on the analysis canvas from the targets and the child policy (include all enclosed regions, none, or a selection that must lie inside a target). Ink (label 0) is never covered.
+  - Facade: `Engine::paint_solid` (checks targets, then the approval policy for agents, then appends with the revision it checked), `approve_regions` (user only), `undo`, `redo`, `effective_paints` (replays the active history into masks). New error kinds `conflict` and `approval`.
+  - D-024 policy details recorded in DECISIONS.md; `approve_regions` in FILE_FORMATS.md §6.
+- **Tests:** mask child policies and refusals (vision); approval round trip (store); facade with PDFium: an agent is refused on a merged region, allowed after approval, refused again after the approval is undone; user paints need no approval; replay matches the reported area; candidates are open to agents, rooms closed by an agent barrier are not; stale revisions are conflicts. Workspace with PDFium: 219 passed. fmt, clippy and check-deps are clean.
+- **Known limitations:**
+  - Each paint names regions of one analysis. A later re-analysis does not migrate paints yet (ADR 0003 migration, later task).
+  - Overlaps between paints are resolved by order at composition (3.3); `effective_paints` reports each paint's own area.
+  - The agent-barrier check compares the barrier's pixels with the region's box (grown by one pixel), so it can also ask for approval of a neighbouring room.
+  - Provenance is not part of the analysis identity: if the user re-runs an analysis an agent made with the same barriers, the stored barriers stay `agent`, so approval is still needed (conservative).
 
 ## Rules
 

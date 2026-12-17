@@ -106,6 +106,11 @@ Pages/viewports carry a drawing scale with its source (declared, detected, calib
 ### D-024 — Approval policy and project locking
 **Status:** PROPOSED — direction approved (A-11)  
 Paint operations on unapproved regions fail unless the active approval policy allows them; approvals are recorded with the actor. A single-writer lock and optimistic revision checks protect projects from concurrent writers. See TR-05, TR-06.
+Policy settled with the maintainer (2026-12-17; task 3.2):
+- A user may paint any region; a user paint counts as an approval of its targets.
+- An agent may paint regions the assessment calls `candidate`, except those touched by a barrier the agent placed. Every other region (fragment, merged, on the page border) needs an approval first: an `approve_regions` operation or a user paint in the active history. Undoing an approval withdraws it.
+- Only a user may record an approval; the MCP server does not expose approvals.
+- Gap proposals take effect only when passed back as barriers; regions closed by agent-placed barriers fall under the rule above.
 
 ### D-025 — Roadmap adjustments
 **Status:** ACCEPTED (A-12; ROADMAP updated)  

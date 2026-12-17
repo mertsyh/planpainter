@@ -146,6 +146,8 @@ impl From<planpaint::Error> for Failure {
             ErrorKind::Project => "project",
             ErrorKind::Input => "input",
             ErrorKind::Io => "io",
+            ErrorKind::Conflict => "conflict",
+            ErrorKind::Approval => "approval",
         };
         let message = match e.page_out_of_range {
             Some((page, count)) => {

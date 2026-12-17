@@ -119,7 +119,7 @@ Examples are illustrative, not final schema contracts. Coordinate semantics, mas
 ```
 
 - `id` is the 1-based line number (`op-` and at least six digits); `parent` precedes it. Only succeeded operations are written.
-- `type` is a registered type; an unknown type, field or line version is refused, never guessed at. Types so far: `paint_solid` (`children` is `"include"`, `"exclude"` or `{"select": [ids]}`).
+- `type` is a registered type; an unknown type, field or line version is refused, never guessed at. Types so far: `paint_solid` (`children` is `"include"`, `"exclude"` or `{"select": [ids]}`) and `approve_regions` (the user approves regions for agent paints, D-024; `parameters` is `{}`). The targets of one operation belong to one analysis.
 - `time_unix_ms` is informational and excluded from replay comparisons.
 - Undo moves the head to the parent; redo moves it to the newest child of the head. Editing after an undo starts a new branch; no record is removed.
 - Writers hold `project.lock` (created exclusively, removed when done) and may pass `expected_revision`; a mismatch is a conflict. A lock left by a crashed process must be removed by hand.

@@ -216,3 +216,27 @@ fn invalid_operations_are_not_written() {
     assert_eq!(read_manifest(&dir).unwrap().revision, 0);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn approvals_round_trip() {
+    let dir = scratch("approve");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    let kind = OperationKind::ApproveRegions {
+        targets: vec![RegionRef {
+            analysis_revision: 3,
+            region: 7,
+        }],
+    };
+    append(&dir, Actor::User, kind.clone(), None).unwrap();
+    assert_eq!(load_history(&dir).unwrap().get(OpId(1)).unwrap().kind, kind);
+    let text = fs::read_to_string(dir.join(HISTORY)).unwrap();
+    assert!(text.contains(r#""type":"approve_regions""#), "{text}");
+    assert!(text.contains(r#""parameters":{}"#), "{text}");
+    fs::write(
+        dir.join(HISTORY),
+        text.replace(r#""parameters":{}"#, r#""parameters":{"x":1}"#),
+    )
+    .unwrap();
+    assert!(matches!(load_history(&dir), Err(Error::InvalidHistory(_))));
+    fs::remove_dir_all(&dir).unwrap();
+}

@@ -88,6 +88,10 @@ struct PaintSolidParams {
     children: ChildrenDto,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoParams {}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ChildrenDto {
@@ -120,6 +124,7 @@ fn to_line(op: &Operation) -> Result<String> {
             })
             .map_err(|e| bad(e.to_string()))?,
         ),
+        OperationKind::ApproveRegions { targets } => (targets, serde_json::json!({})),
     };
     let line = Line {
         v: LINE_VERSION,
@@ -186,6 +191,11 @@ fn from_line(text: &str) -> Result<Operation> {
                 opacity: Opacity::new(p.opacity)
                     .ok_or_else(|| bad(format!("bad opacity {}", p.opacity)))?,
             }
+        }
+        "approve_regions" => {
+            let _: NoParams =
+                serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
+            OperationKind::ApproveRegions { targets }
         }
         // Never guess at a type written by a newer engine.
         t => return Err(bad(format!("unknown operation type {t:?}"))),

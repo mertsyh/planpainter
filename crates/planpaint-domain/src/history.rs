@@ -101,6 +101,9 @@ pub enum OperationKind {
         color: Rgb,
         opacity: Opacity,
     },
+    /// The maintainer approves regions for agent paints (D-024). Only a
+    /// user may record it; the engine refuses an agent approval.
+    ApproveRegions { targets: Vec<RegionRef> },
 }
 
 impl OperationKind {
@@ -108,28 +111,34 @@ impl OperationKind {
     pub fn type_name(&self) -> &'static str {
         match self {
             Self::PaintSolid { .. } => "paint_solid",
+            Self::ApproveRegions { .. } => "approve_regions",
         }
     }
 
     /// Checks invariants that the types alone do not carry.
     pub fn validate(&self) -> Result<(), HistoryError> {
+        let targets = self.targets();
+        if targets.is_empty()
+            || targets.len() > MAX_TARGETS
+            || targets.windows(2).any(|w| w[0] >= w[1])
+        {
+            return Err(HistoryError::Targets);
+        }
+        if let Self::PaintSolid {
+            children: ChildPolicy::Select(ids),
+            ..
+        } = self
+            && (ids.len() > MAX_TARGETS || ids.windows(2).any(|w| w[0] >= w[1]))
+        {
+            return Err(HistoryError::Targets);
+        }
+        Ok(())
+    }
+
+    /// The regions the operation names.
+    pub fn targets(&self) -> &[RegionRef] {
         match self {
-            Self::PaintSolid {
-                targets, children, ..
-            } => {
-                if targets.is_empty() || targets.len() > MAX_TARGETS {
-                    return Err(HistoryError::Targets);
-                }
-                if targets.windows(2).any(|w| w[0] >= w[1]) {
-                    return Err(HistoryError::Targets);
-                }
-                if let ChildPolicy::Select(ids) = children
-                    && (ids.len() > MAX_TARGETS || ids.windows(2).any(|w| w[0] >= w[1]))
-                {
-                    return Err(HistoryError::Targets);
-                }
-                Ok(())
-            }
+            Self::PaintSolid { targets, .. } | Self::ApproveRegions { targets } => targets,
         }
     }
 }
@@ -331,7 +340,9 @@ mod tests {
             Err(HistoryError::Head)
         );
         let mut op = paint(1, None);
-        let OperationKind::PaintSolid { targets, .. } = &mut op.kind;
+        let OperationKind::PaintSolid { targets, .. } = &mut op.kind else {
+            unreachable!()
+        };
         targets.push(targets[0]);
         assert_eq!(History::new(vec![op], None), Err(HistoryError::Targets));
     }
