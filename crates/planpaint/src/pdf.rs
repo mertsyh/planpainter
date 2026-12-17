@@ -58,7 +58,13 @@ pub struct PageCheck {
     /// Pixels near a paint boundary.
     pub edge: u64,
     pub edge_failures: u64,
-    /// Both failure shares are within `MAX_FAILING_PER_MILLE`.
+    /// Visible paints whose colour is not found on the rendered page: of
+    /// the pixels where the paint should visibly change the page, fewer
+    /// than half match. Catches thin areas that have no core pixels
+    /// (Codex 3C review).
+    pub paints_missing: u32,
+    /// Both failure shares are within `MAX_FAILING_PER_MILLE` and no paint
+    /// is missing.
     pub aligned: bool,
 }
 
@@ -142,9 +148,24 @@ fn boxes(top: &[u32], w: u32, n: usize) -> Vec<Option<[u32; 4]>> {
     out
 }
 
-/// The overlay items of one prepared page.
-fn items(p: &Prepared) -> Vec<Item> {
+/// Bytes per traced boundary edge while tracing (edge list, corner map,
+/// ring corner) and per kept outline corner (two `f64`).
+const TRACE_BYTES_PER_EDGE: u64 = 96;
+const BYTES_PER_CORNER: u64 = 16;
+
+fn over_budget(what: &str, need: u64, limit: u64) -> crate::Error {
+    err(
+        ErrorKind::Input,
+        format!("{what} needs {need} bytes, more than the {limit} left in the budget"),
+    )
+}
+
+/// The overlay items of one prepared page, and the bytes they hold. Tracing
+/// and texture images are held to `limit` bytes (Codex 3C review); images
+/// count twice, because the writer keeps a compressed copy as well.
+fn items(p: &Prepared, limit: u64) -> Result<(Vec<Item>, u64)> {
     let w = p.base.width();
+    let mut held = 0u64;
     let k = 72.0 / p.dpi;
     let raster = paints(&p.fills, &p.textures);
     let mut out = Vec::new();
@@ -153,6 +174,12 @@ fn items(p: &Prepared) -> Vec<Item> {
             continue; // covered by later paints everywhere
         };
         let index = i as u32 + 1;
+        let edges =
+            planpaint_raster::trace::edge_count(bbox, |x, y| p.top[(y * w + x) as usize] == index);
+        let tracing = held.saturating_add(edges.saturating_mul(TRACE_BYTES_PER_EDGE));
+        if tracing > limit {
+            return Err(over_budget("tracing the paint outlines", tracing, limit));
+        }
         let area: Vec<Vec<[f64; 2]>> =
             planpaint_raster::trace::outline(bbox, |x, y| p.top[(y * w + x) as usize] == index)
                 .into_iter()
@@ -162,6 +189,7 @@ fn items(p: &Prepared) -> Vec<Item> {
                         .collect()
                 })
                 .collect();
+        held += area.iter().map(|r| r.len() as u64).sum::<u64>() * BYTES_PER_CORNER;
         match &p.fills[i] {
             Fill::Solid(color, opacity) => out.push(Item::Fill {
                 area,
@@ -174,6 +202,11 @@ fn items(p: &Prepared) -> Vec<Item> {
                     unreachable!("pattern fills map to pattern paints");
                 };
                 let [x0, y0, x1, y1] = bbox;
+                let image = u64::from(x1 - x0) * u64::from(y1 - y0) * 3 * 2;
+                held = held.saturating_add(image);
+                if held > limit {
+                    return Err(over_budget("the texture images", held, limit));
+                }
                 let mut rgb = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 3) as usize);
                 for y in y0..y1 {
                     for x in x0..x1 {
@@ -204,7 +237,7 @@ fn items(p: &Prepared) -> Vec<Item> {
             }
         }
     }
-    out
+    Ok((out, held))
 }
 
 /// Compares a re-rendered page with the reference composition.
@@ -244,8 +277,13 @@ fn check(
         outside_core_changed: 0,
         edge: 0,
         edge_failures: 0,
+        paints_missing: 0,
         aligned: false,
     };
+    let diff = |a: [u8; 3], b: [u8; 3]| (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0);
+    // Per paint: pixels where it visibly changes the page, and of those the
+    // pixels the render matches.
+    let mut visible = vec![(0u64, 0u64); p.fills.len()];
     for (i, ((a, b), &t)) in rendered
         .data()
         .iter()
@@ -253,8 +291,14 @@ fn check(
         .zip(&p.top)
         .enumerate()
     {
-        let e = (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0);
+        let e = diff(*a, *b);
         let bad = u64::from(e > TOLERANCE);
+        if let Some(v) = (t as usize).checked_sub(1).and_then(|k| visible.get_mut(k))
+            && diff(*b, source.data()[i]) > TOLERANCE
+        {
+            v.0 += 1;
+            v.1 += 1 - bad;
+        }
         match (core[i], t != 0) {
             (true, true) => {
                 c.area_core += 1;
@@ -271,9 +315,14 @@ fn check(
             }
         }
     }
+    c.paints_missing = visible
+        .iter()
+        .filter(|&&(n, matched)| n > 0 && matched * 2 < n)
+        .count() as u32;
     let within = |bad: u64, n: u64| bad * 1000 <= n * MAX_FAILING_PER_MILLE;
-    c.aligned =
-        within(c.area_core_failures, c.area_core) && within(c.outside_core_changed, c.outside_core);
+    c.aligned = within(c.area_core_failures, c.area_core)
+        && within(c.outside_core_changed, c.outside_core)
+        && c.paints_missing == 0;
     Ok(c)
 }
 
@@ -314,8 +363,9 @@ impl Engine {
         }
         // Beside the index grid: the colour source render and the output
         // render (each BGRx words while rendering, then RGB), the reference
-        // composition and the core mask: 3 + 3 + 4 + 3 + 1 bytes a pixel.
-        let extra = 14;
+        // composition, the core mask and the grey page: 3 + 3 + 4 + 3 + 1 + 1
+        // bytes a pixel.
+        let extra = 15;
         let layers = Layers::default();
         let geometries = self.with_doc(source.clone(), |doc| {
             painted
@@ -325,9 +375,15 @@ impl Engine {
         })?;
         let mut overlays = Vec::new();
         let mut counts = Vec::new();
+        // Overlay items of every page stay until the PDF is written: they
+        // share the budget with each page's composition.
+        let mut held = 0u64;
         for &page in &painted {
-            let p = self.prepare(dir, &history, page, dpi, layers, extra, budget_bytes)?;
-            let items = items(&p);
+            let left = budget_bytes.saturating_sub(held);
+            let p = self.prepare(dir, &history, page, dpi, layers, extra, left)?;
+            let grid = u64::from(p.base.width()) * u64::from(p.base.height()) * (4 + extra);
+            let (items, bytes) = items(&p, left.saturating_sub(grid))?;
+            held = held.saturating_add(bytes);
             let images = items
                 .iter()
                 .filter(|i| matches!(i, Item::Image { .. }))
@@ -418,6 +474,35 @@ mod tests {
         assert_eq!(core.iter().filter(|&&c| c).count(), 9);
         assert_eq!(core_radius(150.0), 2);
         assert_eq!(core_radius(72.0), 1);
+    }
+
+    #[test]
+    fn a_missing_thin_paint_is_not_aligned() {
+        // A two-pixel strip has no core pixels at 150 dpi.
+        let (w, h) = (12u32, 6u32);
+        let mut top = vec![0u32; (w * h) as usize];
+        for y in 2..4 {
+            for x in 0..w {
+                top[(y * w + x) as usize] = 1;
+            }
+        }
+        let p = Prepared {
+            dpi: 150.0,
+            base: planpaint_raster::Gray8::filled(w, h, 255).unwrap(),
+            top,
+            fills: vec![Fill::Solid([200, 100, 50], 1.0)],
+            textures: BTreeMap::new(),
+            legend: Vec::new(),
+        };
+        let white = planpaint_raster::Rgb8::filled(w, h, [255; 3]).unwrap();
+        let missing = check(0, &p, &white, &white, 1, 0).unwrap();
+        assert_eq!((missing.area_core, missing.paints_missing), (0, 1));
+        assert!(!missing.aligned);
+        let raster = paints(&p.fills, &p.textures);
+        let good = planpaint_raster::compose::compose_paints_rgb(&white, &p.top, &raster).unwrap();
+        let ok = check(0, &p, &white, &good, 1, 0).unwrap();
+        assert_eq!(ok.paints_missing, 0);
+        assert!(ok.aligned);
     }
 
     #[test]

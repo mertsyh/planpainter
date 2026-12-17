@@ -312,16 +312,24 @@ fn draw_label(img: &mut Rgb8, [left, top, right, bottom]: [u32; 4], n: u32, s: u
 
 /// Draws the number `n` (black digits on a white box with a black border,
 /// each font pixel `s × s` image pixels) centred on `(cx, cy)` and kept
-/// inside the image. Returns the box drawn, or `None` if it does not fit.
-pub fn stamp_number(img: &mut Rgb8, cx: f64, cy: f64, n: u32, s: u32) -> Option<[u32; 4]> {
-    let r = label_rect(img, cx, cy, n, s)?;
+/// inside the image, if `fits` accepts its box `[x0, y0, x1, y1)`.
+/// Returns the box drawn, or `None` if it does not fit.
+pub fn stamp_number(
+    img: &mut Rgb8,
+    cx: f64,
+    cy: f64,
+    n: u32,
+    s: u32,
+    fits: impl Fn([u32; 4]) -> bool,
+) -> Option<[u32; 4]> {
+    let r = label_rect(img, cx, cy, n, s).filter(|&r| fits(r))?;
     draw_label(img, r, n, s);
     Some(r)
 }
 
 #[cfg(test)]
 fn label(img: &mut Rgb8, cx: f64, cy: f64, n: u32) {
-    stamp_number(img, cx, cy, n, SCALE);
+    stamp_number(img, cx, cy, n, SCALE, |_| true);
 }
 
 /// A two-pixel-wide line (DDA), clipped to the image.

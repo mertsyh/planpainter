@@ -123,6 +123,15 @@ fn num(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.into() }
 }
 
+/// A transform coefficient: twelve decimals, because a large `/UserUnit`
+/// makes the scale tiny (1/3000 at six decimals moves paint by pixels;
+/// Codex 3C review).
+fn coef(v: f64) -> String {
+    let s = format!("{v:.12}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.into() }
+}
+
 fn finite(values: &[f64]) -> bool {
     values.iter().all(|v| v.is_finite())
 }
@@ -236,7 +245,8 @@ pub fn write_overlays(source: &[u8], overlays: &[PageOverlay]) -> Result<Written
     let pages = prev.get_pages();
     let mut seen = Vec::new();
     for o in overlays {
-        if seen.contains(&o.page) || !pages.contains_key(&((o.page + 1) as u32)) {
+        let number = u32::try_from(o.page).ok().and_then(|p| p.checked_add(1));
+        if seen.contains(&o.page) || !number.is_some_and(|n| pages.contains_key(&n)) {
             return Err(ExportError::Page(o.page));
         }
         seen.push(o.page);
@@ -260,8 +270,10 @@ pub fn write_overlays(source: &[u8], overlays: &[PageOverlay]) -> Result<Written
                 } => {
                     check_rings(area)?;
                     check_opacity(*opacity)?;
-                    let expected = u64::from(*width) * u64::from(*height) * 3;
-                    if *width == 0 || *height == 0 || rgb.len() as u64 != expected {
+                    let expected = u64::from(*width)
+                        .checked_mul(u64::from(*height))
+                        .and_then(|n| n.checked_mul(3));
+                    if *width == 0 || *height == 0 || expected != Some(rgb.len() as u64) {
                         return Err(ExportError::Invalid("image size".into()));
                     }
                     if !finite(rect) || rect[2] <= rect[0] || rect[3] <= rect[1] {
@@ -280,7 +292,7 @@ pub fn write_overlays(source: &[u8], overlays: &[PageOverlay]) -> Result<Written
             Ok(inc.new_document.add_object(st))
         };
     for o in overlays {
-        let page_id = pages[&((o.page + 1) as u32)];
+        let page_id = pages[&(o.page as u32 + 1)]; // checked above
         inc.opt_clone_object_to_new_document(page_id)
             .map_err(write_err)?;
         let original = {
@@ -300,7 +312,7 @@ pub fn write_overlays(source: &[u8], overlays: &[PageOverlay]) -> Result<Written
             "Q\nq\n{} cm",
             o.page_to_user
                 .iter()
-                .map(|&v| num(v))
+                .map(|&v| coef(v))
                 .collect::<Vec<_>>()
                 .join(" ")
         );

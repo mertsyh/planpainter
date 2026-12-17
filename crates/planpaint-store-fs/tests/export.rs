@@ -95,3 +95,36 @@ fn rejects_bad_names_dpi_and_non_projects() {
     fs::remove_dir_all(&dir).unwrap();
     fs::remove_dir_all(&not_project).unwrap();
 }
+
+/// Codex 3C review: a linked `exports/` must not redirect a write, for
+/// example over the managed source PDF.
+#[test]
+fn linked_exports_are_refused() {
+    let dir = scratch("link");
+    create(&dir, "x", b"%PDF-1.7\n%%EOF\n", "a.pdf").unwrap();
+    let source = dir.join("source");
+    let before: Vec<_> = fs::read_dir(&source)
+        .unwrap()
+        .map(|e| fs::read(e.unwrap().path()).unwrap())
+        .collect();
+    let exports = dir.join("exports");
+    fs::remove_dir(&exports).unwrap();
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&exports)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+    for stem in ["original", "a"] {
+        let e = planpaint_store_fs::export_bytes(&dir, stem, "pdf", b"%PDF-x").unwrap_err();
+        assert!(matches!(e, Error::InvalidExport(_)), "{e}");
+    }
+    let after: Vec<_> = fs::read_dir(&source)
+        .unwrap()
+        .map(|e| fs::read(e.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(before, after, "the source is untouched");
+    fs::remove_dir(&exports).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+}

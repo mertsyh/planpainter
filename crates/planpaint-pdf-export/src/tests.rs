@@ -213,3 +213,26 @@ fn bad_requests_write_nothing() {
         Err(ExportError::Parse(_))
     ));
 }
+
+#[test]
+fn transform_keeps_small_scales() {
+    assert_eq!(coef(1.0 / 3000.0), "0.000333333333");
+    assert_eq!(coef(-0.0), "0");
+    assert_eq!(coef(841.8898), "841.8898");
+    let src = source(Dictionary::new(), Dictionary::new());
+    let mut o = overlay(vec![fill(1.0, Blend::Multiply)]);
+    o.page_to_user = [1.0 / 3000.0, 0.0, 0.0, -1.0 / 3000.0, 0.0, 100.0];
+    let w = write_overlays(&src, &[o]).unwrap();
+    let (_, streams) = page_contents(&w.bytes);
+    let paint = String::from_utf8(streams[2].clone()).unwrap();
+    assert!(
+        paint.contains("0.000333333333 0 0 -0.000333333333 0 100 cm"),
+        "{paint}"
+    );
+    let mut far = overlay(vec![]);
+    far.page = usize::MAX;
+    assert_eq!(
+        write_overlays(&src, &[far]),
+        Err(ExportError::Page(usize::MAX))
+    );
+}

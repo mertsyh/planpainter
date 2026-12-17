@@ -13,6 +13,32 @@ use std::collections::HashMap;
 type Outgoing = [u32; 2];
 const NONE: u32 = u32::MAX;
 
+/// Number of boundary edges [`outline`] would trace: lets a caller hold
+/// the tracing to a memory budget before allocating anything.
+pub fn edge_count(bbox: [u32; 4], inside: impl Fn(u32, u32) -> bool) -> u64 {
+    let [x0, y0, x1, y1] = bbox;
+    let is_in = |x: i64, y: i64| {
+        x >= i64::from(x0)
+            && y >= i64::from(y0)
+            && x < i64::from(x1)
+            && y < i64::from(y1)
+            && inside(x as u32, y as u32)
+    };
+    let mut n = 0u64;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if inside(x, y) {
+                let (xi, yi) = (i64::from(x), i64::from(y));
+                n += [(0, -1), (1, 0), (0, 1), (-1, 0)]
+                    .iter()
+                    .filter(|&&(dx, dy)| !is_in(xi + dx, yi + dy))
+                    .count() as u64;
+            }
+        }
+    }
+    n
+}
+
 /// Closed rings on pixel corners `[x, y]` around the pixels of
 /// `[x0, y0, x1, y1)` for which `inside` holds; pixels outside the box
 /// count as outside. Deterministic for a given input.
@@ -165,6 +191,8 @@ mod tests {
         for (w, h, m) in cases {
             let inside = |x: u32, y: u32| m[(y * w + x) as usize];
             let rings = outline([0, 0, w, h], inside);
+            let corners: u64 = rings.iter().map(|r| r.len() as u64).sum();
+            assert!(corners <= edge_count([0, 0, w, h], inside));
             let count = m.iter().filter(|&&v| v).count() as i64;
             let total: i64 = rings.iter().map(|r| area2(r)).sum();
             assert_eq!(total, 2 * count, "signed area equals the pixel count");

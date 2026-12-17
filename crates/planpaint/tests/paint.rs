@@ -694,11 +694,12 @@ fn layers_legend_and_tiff() {
     });
     assert_eq!(noted.legend[0].label_box, None);
     let [x0, y0, x1, y1] = noted.legend[1].label_box.expect("label drawn");
-    let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
-    assert!(
-        mask.contains(cx, cy),
-        "label centre ({cx}, {cy}) in the area"
-    );
+    // The whole label lies on the paint, never on ink (Codex 3C review).
+    for y in y0..y1 {
+        for x in x0..x1 {
+            assert!(mask.contains(x, y), "label pixel ({x}, {y}) in the area");
+        }
+    }
     let mut changed = 0;
     for (i, (a, b)) in all
         .preview

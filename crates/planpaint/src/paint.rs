@@ -588,7 +588,9 @@ impl Engine {
         // reported with its revision (Codex 3B review).
         let (history, revision) = planpaint_store_fs::load_history_at(dir).map_err(history_err)?;
         // The distance map for annotation anchors costs four bytes a pixel.
-        let extra = if layers.annotations { 4 } else { 0 };
+        // Beside the index grid: the grey page and the composed image (1 + 3
+        // bytes a pixel), and the distance map for annotation anchors (4).
+        let extra = if layers.annotations { 8 } else { 4 };
         let Prepared {
             dpi,
             base,
@@ -601,6 +603,7 @@ impl Engine {
         let paints = paints(&fills, &textures);
         let mut image = planpaint_raster::compose::compose_paints(&base, &top, &paints)
             .map_err(|e| err(ErrorKind::Engine, e))?;
+        drop(base);
         let mut counts = vec![0u64; legend.len()];
         for &t in &top {
             if let Some(c) = (t as usize).checked_sub(1).and_then(|k| counts.get_mut(k)) {
@@ -612,17 +615,31 @@ impl Engine {
         }
         if layers.annotations {
             let anchors = deepest_pixels(&top, w, legend.len());
-            drop(top);
-            for (entry, anchor) in legend.iter_mut().zip(anchors) {
-                if let Some([x, y]) = anchor {
-                    entry.label_box = planpaint_vision::preview::stamp_number(
+            for (i, (entry, anchor)) in legend.iter_mut().zip(anchors).enumerate() {
+                let Some([x, y]) = anchor else {
+                    continue;
+                };
+                // The whole label must lie on this paint's visible pixels,
+                // so it never covers ink or another area (Codex 3C review):
+                // the usual size, else the smallest, else none.
+                let index = i as u32 + 1;
+                let fits = |[x0, y0, x1, y1]: [u32; 4]| {
+                    (y0..y1).all(|yy| {
+                        let row = &top[(yy * w) as usize..][..w as usize];
+                        row[x0 as usize..x1 as usize].iter().all(|&t| t == index)
+                    })
+                };
+                let (cx, cy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                entry.label_box = [label_scale(dpi), 1].into_iter().find_map(|s| {
+                    planpaint_vision::preview::stamp_number(
                         &mut image,
-                        f64::from(x) + 0.5,
-                        f64::from(y) + 0.5,
+                        cx,
+                        cy,
                         entry.number,
-                        label_scale(dpi),
-                    );
-                }
+                        s,
+                        fits,
+                    )
+                });
             }
         }
         Ok(Composition {

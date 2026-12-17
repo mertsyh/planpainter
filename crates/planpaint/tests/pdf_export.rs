@@ -193,6 +193,12 @@ fn rotated_cropped_user_unit_page_aligns() {
             .paint_solid(&dir, Actor::User, solid(*room, color), None)
             .unwrap();
     }
+    // Too small a budget is an input error and writes nothing.
+    let e = engine
+        .export_pdf(&dir, None, "small", 20_000_000)
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Input, "{e}");
+    assert!(!dir.join("exports").join("small.pdf").exists());
     let r = engine.export_pdf(&dir, None, "rotated", BUDGET).unwrap();
     show(&r);
     assert!(r.aligned);

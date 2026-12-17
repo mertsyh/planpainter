@@ -835,6 +835,10 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
   - The PNG pipeline is grey: colour pens are kept in the PDF export but not in PNG/TIFF exports.
   - Not yet tested: existing transparency groups, annotations, object streams in sources, Acrobat/pdf.js/macOS viewers, a PDF validator (qpdf/veraPDF). The per-class report is the start of 3.10.
 
+### 3C review fixes, part 1 (2026-12-17)
+- Codex review of 3.8–3.9 in `docs/CODEX_3C_REVIEW.md`: 1 Critical, 6 High, all fixed (linked `exports/` refused; tracing and texture images budgeted; per-paint presence check `paints_missing`; twelve-decimal page transform; labels only on their own paint; full composition buffers budgeted). Also: Windows device names refused as export stems, checked arithmetic in the writer.
+- Workspace with PDFium: 262 passed. fmt, clippy, check-deps and `cargo deny` are clean.
+
 ## Rules
 
 - Do not implement future-phase features just because they seem convenient.

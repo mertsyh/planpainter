@@ -33,9 +33,16 @@ impl ExportFormat {
 }
 
 /// A plain file stem: ASCII letters, digits, `-`, `_` and `.`, not starting with
-/// a dot, at most 100 characters. Keeps exports inside `exports/`.
+/// a dot, at most 100 characters, not a Windows device name (`nul`, `com1`,
+/// ...). Keeps exports inside `exports/`.
 fn valid_stem(stem: &str) -> bool {
-    !stem.is_empty()
+    let base = stem.split('.').next().unwrap_or("").to_ascii_lowercase();
+    let device = matches!(base.as_str(), "con" | "prn" | "aux" | "nul")
+        || ((base.starts_with("com") || base.starts_with("lpt"))
+            && base.len() == 4
+            && base.as_bytes()[3].is_ascii_digit());
+    !device
+        && !stem.is_empty()
         && stem.len() <= 100
         && !stem.starts_with('.')
         && stem
@@ -121,10 +128,21 @@ pub fn export_bytes(dir: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Re
         return Err(Error::InvalidExport(format!("extension {extension:?}")));
     }
     let exports = dir.join("exports");
+    // A linked `exports/` could send the write anywhere, including over the
+    // managed source (Codex 3C review).
     if !exports.is_dir() {
         return Err(Error::NotAProject(dir.to_path_buf()));
     }
+    if crate::is_link(&exports) {
+        return Err(Error::InvalidExport("exports/ is a link".into()));
+    }
     let path = exports.join(format!("{stem}.{extension}"));
+    if path.exists() && crate::is_link(&path) {
+        return Err(Error::InvalidExport(format!(
+            "{} is a link",
+            path.display()
+        )));
+    }
     write_atomic(&path, bytes)?;
     // Fail loudly if the rename did not land where expected.
     std::fs::metadata(&path).map_err(io(&path))?;
@@ -142,6 +160,11 @@ mod tests {
         }
         for bad in [
             "",
+            "nul",
+            "CON",
+            "com1",
+            "Lpt9.x",
+            "aux.tar",
             ".hidden",
             "../x",
             "a/b",
