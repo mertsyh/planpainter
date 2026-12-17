@@ -14,6 +14,7 @@ pub mod geometry;
 pub mod history;
 pub mod project;
 pub mod render;
+pub mod scale;
 pub mod space;
 
 pub use analysis::{
@@ -27,4 +28,5 @@ pub use history::{
 };
 pub use project::{Project, Sha256, SourceDocument};
 pub use render::{Layout, ProfileError, RenderFacts, RenderIdentity, RenderProfile};
+pub use scale::{DrawingScale, RatioSource, ScaleError, scale_notes};
 pub use space::{Affine, Page, PdfUser, Point, Raster, Tile};

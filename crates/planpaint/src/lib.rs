@@ -15,17 +15,19 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 mod paint;
+mod scale;
 
 pub use paint::{
     EffectivePaint, OpReport, SolidPaint, approve_regions, effective_paints, redo, undo,
 };
 pub use planpaint_domain::BarrierSource;
-pub use planpaint_domain::{Actor, ChildPolicy, Opacity, Rgb};
+pub use planpaint_domain::{Actor, ChildPolicy, DrawingScale, Opacity, RatioSource, Rgb};
 pub use planpaint_domain::{
     Layout, PageEvidence, Project, RenderProfile, Rotation, Stroke, TextChar, VectorPath, Word,
 };
 pub use planpaint_raster::CropMask;
 pub use planpaint_raster::{Gray8, Rgb8};
+pub use scale::{ScaleHint, ScaleReport, calibration, page_scale, ratio};
 
 /// Default memory budget for one render window: 1 GiB.
 pub const DEFAULT_BUDGET_BYTES: u64 = 1 << 30;

@@ -13,7 +13,8 @@ use crate::{
     Error, HISTORY, MANIFEST, Result, io, read_bounded, read_manifest_dto, write_manifest,
 };
 use planpaint_domain::{
-    Actor, ChildPolicy, History, OpId, Opacity, Operation, OperationKind, RegionRef, Rgb,
+    Actor, ChildPolicy, DrawingScale, History, OpId, Opacity, Operation, OperationKind, Point,
+    RatioSource, RegionRef, Rgb,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -92,6 +93,67 @@ struct PaintSolidParams {
 #[serde(deny_unknown_fields)]
 struct NoParams {}
 
+/// `set_scale` parameters: a ratio (`denominator` with `declared`,
+/// `detected` or `manual`) or a calibration (`from`, `to`, `length_m`
+/// with `calibrated`).
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScaleParams {
+    page: u32,
+    source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    denominator: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    length_m: Option<f64>,
+}
+
+fn scale_params(page: u32, scale: &DrawingScale) -> ScaleParams {
+    match *scale {
+        DrawingScale::Ratio {
+            denominator,
+            source,
+        } => ScaleParams {
+            page,
+            source: source.name().into(),
+            denominator: Some(denominator),
+            from: None,
+            to: None,
+            length_m: None,
+        },
+        DrawingScale::Calibrated { from, to, length_m } => ScaleParams {
+            page,
+            source: "calibrated".into(),
+            denominator: None,
+            from: Some([from.x, from.y]),
+            to: Some([to.x, to.y]),
+            length_m: Some(length_m),
+        },
+    }
+}
+
+fn parse_scale(p: ScaleParams) -> Result<OperationKind> {
+    let scale = match (p.source.as_str(), p.denominator, p.from, p.to, p.length_m) {
+        ("calibrated", None, Some(f), Some(t), Some(l)) => {
+            DrawingScale::calibrated(Point::new(f[0], f[1]), Point::new(t[0], t[1]), l)
+        }
+        (s, Some(d), None, None, None) => {
+            let source =
+                RatioSource::parse(s).ok_or_else(|| bad(format!("bad scale source {s:?}")))?;
+            DrawingScale::ratio(d, source)
+        }
+        _ => return Err(bad("set_scale needs a denominator or a calibration")),
+    }
+    .map_err(|e| bad(e.to_string()))?;
+    Ok(OperationKind::SetScale {
+        page: p.page,
+        scale,
+    })
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ChildrenDto {
@@ -125,6 +187,10 @@ fn to_line(op: &Operation) -> Result<String> {
             .map_err(|e| bad(e.to_string()))?,
         ),
         OperationKind::ApproveRegions { targets } => (targets, serde_json::json!({})),
+        OperationKind::SetScale { page, scale } => (
+            &Vec::new(),
+            serde_json::to_value(scale_params(*page, scale)).map_err(|e| bad(e.to_string()))?,
+        ),
     };
     let line = Line {
         v: LINE_VERSION,
@@ -196,6 +262,14 @@ fn from_line(text: &str) -> Result<Operation> {
             let _: NoParams =
                 serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
             OperationKind::ApproveRegions { targets }
+        }
+        "set_scale" => {
+            if !targets.is_empty() {
+                return Err(bad("set_scale names no regions"));
+            }
+            let p: ScaleParams =
+                serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
+            parse_scale(p)?
         }
         // Never guess at a type written by a newer engine.
         t => return Err(bad(format!("unknown operation type {t:?}"))),

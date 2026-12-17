@@ -82,6 +82,7 @@ fn approved(history: &History) -> BTreeSet<RegionRef> {
         .filter(|op| match op.kind {
             OperationKind::ApproveRegions { .. } => true,
             OperationKind::PaintSolid { .. } => op.actor == Actor::User,
+            OperationKind::SetScale { .. } => false,
         })
         .flat_map(|op| op.kind.targets().iter().copied())
         .collect()
@@ -103,7 +104,7 @@ fn near_agent_barrier(stored: &StoredAnalysis, region: u32) -> bool {
         .any(|(x, y)| x + 1 >= x0 && x <= x1 && y + 1 >= y0 && y <= y1)
 }
 
-fn history_err(e: planpaint_store_fs::Error) -> Error {
+pub(crate) fn history_err(e: planpaint_store_fs::Error) -> Error {
     match e {
         planpaint_store_fs::Error::Conflict { .. } | planpaint_store_fs::Error::Locked(_) => {
             err(ErrorKind::Conflict, e)

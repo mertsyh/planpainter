@@ -311,3 +311,50 @@ fn an_append_never_crosses_the_size_limit() {
     );
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn scales_round_trip_and_bad_ones_are_refused() {
+    use planpaint_domain::{DrawingScale, Point, RatioSource};
+    let dir = scratch("scale");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    let ratio = OperationKind::SetScale {
+        page: 0,
+        scale: DrawingScale::ratio(50.0, RatioSource::Declared).unwrap(),
+    };
+    let cal = OperationKind::SetScale {
+        page: 2,
+        scale: DrawingScale::calibrated(Point::new(1.0, 2.0), Point::new(101.0, 2.0), 1.75)
+            .unwrap(),
+    };
+    append(&dir, Actor::User, ratio.clone(), None).unwrap();
+    append(&dir, Actor::Agent, cal.clone(), None).unwrap();
+    let h = load_history(&dir).unwrap();
+    assert_eq!(h.get(OpId(1)).unwrap().kind, ratio);
+    assert_eq!(h.get(OpId(2)).unwrap().kind, cal);
+    let good = fs::read_to_string(dir.join(HISTORY)).unwrap();
+    assert!(
+        good.contains(r#""parameters":{"denominator":50.0,"page":0,"source":"declared"}"#),
+        "{good}"
+    );
+    for bad in [
+        good.replace(r#""denominator":50.0"#, r#""denominator":0.0"#),
+        good.replace(r#""source":"declared""#, r#""source":"guessed""#),
+        good.replace(
+            r#""denominator":50.0"#,
+            r#""denominator":50.0,"length_m":1.0"#,
+        ),
+        good.replace(r#""length_m":1.75"#, r#""length_m":-1.0"#),
+        good.replace(
+            r#""targets":[],"parameters":{"denominator"#,
+            r#""targets":[{"analysis_revision":1,"region":2}],"parameters":{"denominator"#,
+        ),
+    ] {
+        assert_ne!(bad, good);
+        fs::write(dir.join(HISTORY), &bad).unwrap();
+        assert!(
+            matches!(load_history(&dir), Err(Error::InvalidHistory(_))),
+            "{bad}"
+        );
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}

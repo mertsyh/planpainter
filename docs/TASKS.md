@@ -68,7 +68,7 @@ Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; 
 - [x] 3.3 Composition and line protection: 8-bit sRGB Multiply reference composition (ADR 0002) so ink stays visible; protected areas take precedence; painted PNG export.
 
 **3B — Materials and textures**
-- [ ] 3.4 Drawing scale per page with its source (declared, calibrated from a dimension, manual) (D-023).
+- [x] 3.4 Drawing scale per page with its source (declared, calibrated from a dimension, manual) (D-023).
 - [ ] 3.5 Material schema v1 and texture import into content-addressed `assets/`: user files and agent-fetched files with provenance and license; input validation and size caps (D-028).
 - [ ] 3.6 Texture fill with pattern settings: angle, scale %, offset, anchor, opacity, tint, blend mode (limited set), seed; physical tile size from the drawing scale; per-region override; deterministic output.
 - [ ] 3.7 Small bundled material catalog with licenses compatible with D-016 (procedurally generated textures first, so no third-party licensing is needed).
@@ -775,6 +775,15 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
 - Codex review in `docs/CODEX_3A_REVIEW.md`: 6 High; 4 fixed (agent approvals refused, streaming replay and composition within the budget, size limits checked before writing, no appends through a linked history), 2 declined with reasons recorded in D-024 (enclosed children follow their target; `actor` is not authentication).
 - Tests: agent approvals refused on write and load; a full log refuses the next append untouched. Workspace with PDFium: 225 passed. fmt, clippy and check-deps are clean.
 - **Stage 3A is complete.**
+
+### 3.4 — Drawing scale (2026-12-17)
+- **Changed:**
+  - Domain `scale`: `DrawingScale` is a ratio `1 : N` with its source (`declared`, `detected`, `manual`) or a calibration (two page points and the real length in metres); both give metres per canonical page point (points × UserUnit, so UserUnit is included). Ranges: N in 0.01..100 000, calibration at least 1 pt long. `scale_notes` finds notes such as `1/50` or `1:100` (common architectural denominators only).
+  - New operation `set_scale` (page, scale); the newest active one per page wins, so undo restores the previous scale. Format in FILE_FORMATS.md §6.
+  - Facade: `Engine::set_scale` (checks the page), `page_scale`, `Engine::scale_hints` (scale notes in the page text, a hint only), `ratio` and `calibration` builders.
+- **Tests:** ratio/calibration agreement, range checks and note parsing (domain); round trip and five malformed records (store); with PDFium: set, replace by calibration, undo/redo, separate pages, page and input errors. Workspace with PDFium: 230 passed. fmt, clippy and check-deps are clean.
+- **Real plan:** `ezgi-cati.pdf` has no scale note in its text layer (24 words), so it needs a calibration from a known dimension; its stair notes give a tread depth (`25x17,75 cm`).
+- **Known limitations:** one scale per page; viewports with their own scale (D-023) and detecting scale from dimension lines are later work. An agent may set a scale (it is recorded with the actor; it changes texture size, not what is painted).
 
 ## Rules
 

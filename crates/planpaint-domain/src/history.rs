@@ -6,7 +6,7 @@
 //! newest child of the head, so editing after an undo starts a new branch and
 //! keeps the old one.
 
-use crate::RegionRef;
+use crate::{DrawingScale, RegionRef};
 use std::fmt;
 
 /// Most targets one operation may name.
@@ -104,6 +104,9 @@ pub enum OperationKind {
     /// The maintainer approves regions for agent paints (D-024). Only a
     /// user may record it; the engine refuses an agent approval.
     ApproveRegions { targets: Vec<RegionRef> },
+    /// Sets the drawing scale of a page (task 3.4, D-023); the newest
+    /// active one wins. Names no regions.
+    SetScale { page: u32, scale: DrawingScale },
 }
 
 impl OperationKind {
@@ -112,11 +115,25 @@ impl OperationKind {
         match self {
             Self::PaintSolid { .. } => "paint_solid",
             Self::ApproveRegions { .. } => "approve_regions",
+            Self::SetScale { .. } => "set_scale",
         }
     }
 
     /// Checks invariants that the types alone do not carry.
     pub fn validate(&self) -> Result<(), HistoryError> {
+        if let Self::SetScale { scale, .. } = self {
+            // Re-check: the fields are public.
+            let ok = match *scale {
+                DrawingScale::Ratio {
+                    denominator,
+                    source,
+                } => DrawingScale::ratio(denominator, source).is_ok(),
+                DrawingScale::Calibrated { from, to, length_m } => {
+                    DrawingScale::calibrated(from, to, length_m).is_ok()
+                }
+            };
+            return if ok { Ok(()) } else { Err(HistoryError::Scale) };
+        }
         let targets = self.targets();
         if targets.is_empty()
             || targets.len() > MAX_TARGETS
@@ -139,6 +156,7 @@ impl OperationKind {
     pub fn targets(&self) -> &[RegionRef] {
         match self {
             Self::PaintSolid { targets, .. } | Self::ApproveRegions { targets } => targets,
+            Self::SetScale { .. } => &[],
         }
     }
 }
@@ -178,6 +196,8 @@ pub enum HistoryError {
     Head,
     /// An approval recorded by an agent (D-024: only a user approves).
     AgentApproval,
+    /// A drawing scale outside its valid range.
+    Scale,
 }
 
 impl fmt::Display for HistoryError {
@@ -187,6 +207,7 @@ impl fmt::Display for HistoryError {
             Self::Structure => "operation ids must be dense and parents must precede children",
             Self::Head => "the history head names an unknown operation",
             Self::AgentApproval => "only a user may approve regions",
+            Self::Scale => "invalid drawing scale",
         })
     }
 }
