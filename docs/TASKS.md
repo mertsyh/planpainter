@@ -74,7 +74,7 @@ Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; 
 - [~] 3.7 ~~Small bundled material catalog~~ — dropped by the maintainer (2026-12-17, D-028 amended): textures come from the user or from agents, the engine generates none.
 
 **3C — Export and quality**
-- [ ] 3.8 Layer composition (solid, material, annotations) and PNG/TIFF export.
+- [x] 3.8 Layer composition (solid, material, annotations) and PNG/TIFF export.
 - [ ] 3.9 PDF overlay export (ADR 0002): vector Multiply fills by incremental update, raster overlay with soft mask for textures and for areas without a faithful outline; reopen and alignment validation.
 - [ ] 3.10 Quality validation reports: boundary safety and line preservation, measured per pixel class (QUALITY_METRICS).
 
@@ -808,6 +808,17 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
 - Codex review in `docs/CODEX_3B_REVIEW.md`: 5 High, all fixed (texture sizes verified from the stored PNG and budgeted with checked arithmetic; bounded, link-free asset re-import; capped scale hints; material paints and composition each work from one history snapshot; `bundled` provenance refused while reserved).
 - Workspace with PDFium: 244 passed. fmt, clippy and check-deps are clean.
 - **Stage 3B is complete** (3.7 dropped by the maintainer).
+
+### 3.8 — Layers and PNG/TIFF export (2026-12-17)
+- **Maintainer decisions (2026-12-17):** layers are a visibility filter, not a fixed stack; the annotation layer shows a number per paint with a legend; TIFF is written by our own encoder.
+- **Changed:**
+  - Facade `Layers` (drawing, solid, material, annotations; default all but annotations) and `Engine::compose_layers` returning a `Composition` (preview, layers, legend). Order is fixed: drawing, then the paints in history order (each pixel takes the last *visible* paint, so hiding materials shows the solid paint they replaced), then annotations. Without the drawing, paints are drawn on white paper. `Engine::painted` is `compose_layers` with the default layers.
+  - Legend: one `LegendEntry` per paint of a visible layer, numbered in history order (op, layer, `#rrggbb` or material id, opacity, visible pixels, label box). The number is drawn at the visible pixel farthest from other paints, ink and the edge (two-pass chessboard distance transform), so it stays inside L-shaped or two-room areas; glyph scale grows with dpi. A paint fully covered by later ones gets no label. The distance map counts toward the budget.
+  - `planpaint-vision::preview::stamp_number` (the overview's digit labels with a scale parameter; overview output unchanged).
+  - `planpaint-store-fs` `tiff`: baseline little-endian TIFF, 8-bit grey or RGB, Deflate with Predictor 2, ~64 KiB strips, resolution in pixels per inch; classic TIFF only (refused past 4 GiB). `ExportFormat` (`png`, `tiff`), `encode_image`, `export_image`; `Preview::export_as` and `Preview::encode`.
+  - Dependency: `flate2` used directly by `planpaint-store-fs` (already in the tree through `png`; no new crate).
+- **Tests:** TIFF round trip over several strips and grey/RGB, determinism, refused inputs (store); deepest-pixel anchors on an L shape (facade unit); with PDFium: default layers equal `painted`, the covered solid paint has 0 visible pixels, hiding materials restores the exact solid Multiply, no paint layers give the page, no drawing gives the colour on white, annotations change only the label box and the label sits inside the area, TIFF export matches its bytes. Manual: the exported TIFF decodes in Windows WIC to the same pixels as the PNG, at 150 dpi. Workspace with PDFium: 248 passed. fmt, clippy, check-deps and `cargo deny` are clean.
+- **Known limitations:** layer visibility is an export option, not stored in the project; the "protected linework/objects" layers of PROJECT_SPEC §5.6 are not separate (ink is never painted, which covers line protection for now); labels may overlap when paints are tiny or adjacent; no BigTIFF, no ICC profile in either format. CLI `export` comes with 3.11.
 
 ## Rules
 

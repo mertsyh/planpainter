@@ -174,7 +174,7 @@ pub fn overview(
             }
             attempts += 1;
             let (x, y) = to_out(f.anchor);
-            let Some(first) = label_rect(&out, x, y, f.region) else {
+            let Some(first) = label_rect(&out, x, y, f.region, SCALE) else {
                 continue;
             };
             let h = f64::from(first[3] - first[1]);
@@ -186,10 +186,10 @@ pub fn overview(
             };
             let rect = [0.0, h, -h, 2.0 * h, -2.0 * h]
                 .iter()
-                .filter_map(|dy| label_rect(&out, x, y + dy, f.region))
+                .filter_map(|dy| label_rect(&out, x, y + dy, f.region, SCALE))
                 .find(free)
                 .unwrap_or(first);
-            draw_label(&mut out, rect, f.region);
+            draw_label(&mut out, rect, f.region, SCALE);
             for y in rect[1]..rect[3] {
                 let row = y as usize * ow;
                 occupied[row + rect[0] as usize..row + rect[2] as usize].fill(true);
@@ -265,12 +265,14 @@ fn put(img: &mut Rgb8, x: i64, y: i64, c: [u8; 3]) {
     }
 }
 
-/// The box `[x0, y0, x1, y1)` of a label for `n` centred on `(cx, cy)`,
-/// kept inside the image; `None` if the image is too small.
-fn label_rect(img: &Rgb8, cx: f64, cy: f64, n: u32) -> Option<[u32; 4]> {
+/// The box `[x0, y0, x1, y1)` of a label for `n` at glyph scale `s`
+/// centred on `(cx, cy)`, kept inside the image; `None` if the image is too
+/// small.
+fn label_rect(img: &Rgb8, cx: f64, cy: f64, n: u32, s: u32) -> Option<[u32; 4]> {
+    let s = s.max(1);
     let digits = n.to_string().len() as u32;
-    let w = digits * (3 * SCALE + SCALE) - SCALE + 4;
-    let h = 5 * SCALE + 4;
+    let w = digits * 4 * s + s;
+    let h = 7 * s;
     let (iw, ih) = (img.width(), img.height());
     if w > iw || h > ih {
         return None;
@@ -281,7 +283,8 @@ fn label_rect(img: &Rgb8, cx: f64, cy: f64, n: u32) -> Option<[u32; 4]> {
 }
 
 /// Black digits on a white box with a one-pixel black border.
-fn draw_label(img: &mut Rgb8, [left, top, right, bottom]: [u32; 4], n: u32) {
+fn draw_label(img: &mut Rgb8, [left, top, right, bottom]: [u32; 4], n: u32, s: u32) {
+    let s = s.max(1);
     for y in top..bottom {
         for x in left..right {
             let edge = x == left || y == top || x == right - 1 || y == bottom - 1;
@@ -290,14 +293,14 @@ fn draw_label(img: &mut Rgb8, [left, top, right, bottom]: [u32; 4], n: u32) {
     }
     for (i, ch) in n.to_string().bytes().enumerate() {
         let glyph = DIGITS[usize::from(ch - b'0')];
-        let gx = left + 2 + i as u32 * (3 * SCALE + SCALE);
+        let gx = left + s + i as u32 * 4 * s;
         for (row, bits) in glyph.iter().enumerate() {
             for col in 0..3 {
                 if bits & (0b100 >> col) != 0 {
-                    for dy in 0..SCALE {
-                        for dx in 0..SCALE {
-                            let x = gx + col * SCALE + dx;
-                            let y = top + 2 + row as u32 * SCALE + dy;
+                    for dy in 0..s {
+                        for dx in 0..s {
+                            let x = gx + col * s + dx;
+                            let y = top + s + row as u32 * s + dy;
                             let _ = img.set(x, y, [0; 3]);
                         }
                     }
@@ -307,11 +310,18 @@ fn draw_label(img: &mut Rgb8, [left, top, right, bottom]: [u32; 4], n: u32) {
     }
 }
 
+/// Draws the number `n` (black digits on a white box with a black border,
+/// each font pixel `s × s` image pixels) centred on `(cx, cy)` and kept
+/// inside the image. Returns the box drawn, or `None` if it does not fit.
+pub fn stamp_number(img: &mut Rgb8, cx: f64, cy: f64, n: u32, s: u32) -> Option<[u32; 4]> {
+    let r = label_rect(img, cx, cy, n, s)?;
+    draw_label(img, r, n, s);
+    Some(r)
+}
+
 #[cfg(test)]
 fn label(img: &mut Rgb8, cx: f64, cy: f64, n: u32) {
-    if let Some(r) = label_rect(img, cx, cy, n) {
-        draw_label(img, r, n);
-    }
+    stamp_number(img, cx, cy, n, SCALE);
 }
 
 /// A two-pixel-wide line (DDA), clipped to the image.

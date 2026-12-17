@@ -1,8 +1,9 @@
-//! PNG export into `<project>/exports/` (task 1.6).
+//! PNG (task 1.6) and TIFF (task 3.8) export into `<project>/exports/`.
 //!
 //! Pixels are written exactly as given: 8-bit grey or RGB, no colour profile,
-//! no gamma chunk (sRGB-encoded values, TR-09). Physical DPI is recorded in the
-//! `pHYs` chunk so viewers and print paths know the intended scale.
+//! no gamma chunk (sRGB-encoded values, TR-09). Physical DPI is recorded (PNG
+//! `pHYs`, TIFF resolution tags) so viewers and print paths know the
+//! intended scale.
 
 use crate::{Error, Result, io, write_atomic};
 use planpaint_raster::{Gray8, Rgb8};
@@ -12,6 +13,23 @@ use std::path::{Path, PathBuf};
 pub enum ExportImage<'a> {
     Gray(&'a Gray8),
     Rgb(&'a Rgb8),
+}
+
+/// The file format of an export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    Png,
+    /// Baseline TIFF, Deflate compressed (see the `tiff` module).
+    Tiff,
+}
+
+impl ExportFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Tiff => "tiff",
+        }
+    }
 }
 
 /// A plain file stem: ASCII letters, digits, `-`, `_` and `.`, not starting with
@@ -54,9 +72,37 @@ pub fn encode_png(image: ExportImage<'_>, dpi: f64) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// TIFF bytes for `image`, with `dpi` recorded in pixels per inch.
+pub fn encode_tiff(image: ExportImage<'_>, dpi: f64) -> Result<Vec<u8>> {
+    match image {
+        ExportImage::Gray(g) => crate::tiff::encode(g.width(), g.height(), 1, g.data(), dpi),
+        ExportImage::Rgb(c) => crate::tiff::encode(c.width(), c.height(), 3, c.as_bytes(), dpi),
+    }
+}
+
+/// Bytes of `image` in `format`.
+pub fn encode_image(image: ExportImage<'_>, dpi: f64, format: ExportFormat) -> Result<Vec<u8>> {
+    match format {
+        ExportFormat::Png => encode_png(image, dpi),
+        ExportFormat::Tiff => encode_tiff(image, dpi),
+    }
+}
+
 /// Writes `exports/<stem>.png` atomically and returns its path. An existing
 /// export with the same name is replaced.
 pub fn export_png(dir: &Path, stem: &str, image: ExportImage<'_>, dpi: f64) -> Result<PathBuf> {
+    export_image(dir, stem, image, dpi, ExportFormat::Png)
+}
+
+/// Writes `exports/<stem>.<png|tiff>` atomically and returns its path. An
+/// existing export with the same name is replaced.
+pub fn export_image(
+    dir: &Path,
+    stem: &str,
+    image: ExportImage<'_>,
+    dpi: f64,
+    format: ExportFormat,
+) -> Result<PathBuf> {
     if !valid_stem(stem) {
         return Err(Error::InvalidExport(format!("file name {stem:?}")));
     }
@@ -64,8 +110,8 @@ pub fn export_png(dir: &Path, stem: &str, image: ExportImage<'_>, dpi: f64) -> R
     if !exports.is_dir() {
         return Err(Error::NotAProject(dir.to_path_buf()));
     }
-    let bytes = encode_png(image, dpi)?;
-    let path = exports.join(format!("{stem}.png"));
+    let bytes = encode_image(image, dpi, format)?;
+    let path = exports.join(format!("{stem}.{}", format.extension()));
     write_atomic(&path, &bytes)?;
     // Fail loudly if the rename did not land where expected.
     std::fs::metadata(&path).map_err(io(&path))?;

@@ -595,6 +595,7 @@ dependencies = [
 name = "planpaint-store-fs"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "planpaint-application",
  "planpaint-domain",
  "planpaint-raster",

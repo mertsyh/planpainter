@@ -7,6 +7,7 @@
 use planpaint_application::{PageRenderer, RenderError, render_page};
 use planpaint_domain::{AnalysisIdentity, Barrier, Point, Raster, RasterGrid, RenderIdentity};
 use planpaint_pdf_pdfium::{DocId, PdfiumRenderer, Worker};
+pub use planpaint_store_fs::ExportFormat;
 use planpaint_store_fs::{ExportImage, FsRenderCache};
 use planpaint_vision::confidence::{self, Assessment, ConfidenceProfile};
 use planpaint_vision::{VisionError, preview};
@@ -22,8 +23,8 @@ pub use material::{
     BlendMode, MaterialReport, MaterialRequest, SettingsReport, define_material, materials,
 };
 pub use paint::{
-    EffectivePaint, MaterialPaint, OpReport, PaintFill, SolidPaint, approve_regions,
-    effective_paints, redo, undo,
+    Composition, EffectivePaint, Layers, LegendEntry, MaterialPaint, OpReport, PaintFill,
+    PaintLayer, SolidPaint, approve_regions, effective_paints, redo, undo,
 };
 pub use planpaint_domain::BarrierSource;
 pub use planpaint_domain::{Actor, ChildPolicy, DrawingScale, Opacity, RatioSource, Rgb};
@@ -248,7 +249,20 @@ impl Preview {
     /// Writes `exports/<stem>.png`, replacing an existing export of that
     /// name, and returns its path.
     pub fn export(&self, dir: &Path, stem: &str) -> Result<PathBuf> {
-        planpaint_store_fs::export_png(dir, stem, ExportImage::Rgb(&self.image), self.dpi)
+        self.export_as(dir, stem, ExportFormat::Png)
+    }
+
+    /// Writes `exports/<stem>.<png|tiff>`, replacing an existing export of
+    /// that name, and returns its path.
+    pub fn export_as(&self, dir: &Path, stem: &str, format: ExportFormat) -> Result<PathBuf> {
+        planpaint_store_fs::export_image(dir, stem, ExportImage::Rgb(&self.image), self.dpi, format)
+            .map_err(store_err)
+    }
+
+    /// The image encoded in `format` (deterministic), without touching the
+    /// disk.
+    pub fn encode(&self, format: ExportFormat) -> Result<Vec<u8>> {
+        planpaint_store_fs::encode_image(ExportImage::Rgb(&self.image), self.dpi, format)
             .map_err(store_err)
     }
 }

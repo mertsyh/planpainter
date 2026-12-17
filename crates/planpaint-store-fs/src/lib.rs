@@ -24,13 +24,16 @@ mod export;
 mod history;
 mod manifest;
 mod texture;
+mod tiff;
 
 pub use analysis::{
     AnalysisSummary, MAX_ANALYSIS_PIXELS, StoredAnalysis, list_analyses, load_analysis,
     save_analysis,
 };
 pub use cache::{FsRenderCache, cache_key};
-pub use export::{ExportImage, encode_png, export_png};
+pub use export::{
+    ExportFormat, ExportImage, encode_image, encode_png, encode_tiff, export_image, export_png,
+};
 pub use history::{
     LOCK, MAX_HISTORY_BYTES, ProjectLock, append, load_history, load_history_at, redo, undo,
 };

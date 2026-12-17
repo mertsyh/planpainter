@@ -126,6 +126,8 @@ The rendering model should support logical layers such as:
 
 Layer order and visibility should be deterministic. The initial engine may implement a smaller subset, but the data model should not make future layers impossible.
 
+Implemented subset (task 3.8): the drawing, solid colour, material and annotation layers, each shown or hidden at composition. Paints keep their history order across layers (the last visible paint covering a pixel wins); annotations number each visible paint and come with a legend. Ink is never painted, which stands in for the protected-linework layer for now.
+
 ### 5.7 History and reversibility
 
 - Operations should be recorded as structured commands.

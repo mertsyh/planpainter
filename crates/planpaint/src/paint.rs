@@ -491,11 +491,78 @@ fn replay(
     Ok(())
 }
 
+/// Which logical layers a composition shows (task 3.8, PROJECT_SPEC §5.6).
+///
+/// Order is fixed: the drawing, then the paints in history order (each
+/// pixel takes the last visible paint covering it, solid or material), then
+/// the annotations. Hiding a layer skips its paints, so a solid paint a
+/// material paint replaced shows again when materials are hidden. Ink is
+/// never painted, so lines stay on top of every paint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Layers {
+    /// The rendered page; hidden, paints are drawn over white paper.
+    pub drawing: bool,
+    pub solid: bool,
+    pub material: bool,
+    /// The legend number of each visible paint, at a point of its area.
+    pub annotations: bool,
+}
+
+impl Default for Layers {
+    /// Drawing and both paint layers; no annotations.
+    fn default() -> Self {
+        Self {
+            drawing: true,
+            solid: true,
+            material: true,
+            annotations: false,
+        }
+    }
+}
+
+/// The layer a paint belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaintLayer {
+    Solid,
+    Material,
+}
+
+/// One paint of a composition, numbered as the annotations show it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LegendEntry {
+    /// 1-based, in history order among the visible layers' paints.
+    pub number: u32,
+    pub op: String,
+    pub layer: PaintLayer,
+    /// `#rrggbb` for solid paints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    pub opacity: f64,
+    /// Output pixels this paint shows on (0 if later paints cover it).
+    pub visible_pixels: u64,
+    /// Where its number is drawn, output pixels `[x0, y0, x1, y1)`; `None`
+    /// without annotations, with no visible pixels, or if it did not fit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_box: Option<[u32; 4]>,
+}
+
+/// A composed page with its legend.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Composition {
+    pub preview: crate::Preview,
+    pub layers: Layers,
+    pub legend: Vec<LegendEntry>,
+}
+
 impl Engine {
     /// The page with its active paints composed over it (ADR 0002 reference
     /// composition: 8-bit sRGB Multiply, later paints replace earlier ones,
-    /// ink stays dark). Rendered at `dpi`, or at the resolution of the
-    /// page's newest painted analysis (150 if none). Writes nothing.
+    /// ink stays dark), with the default [`Layers`]. Rendered at `dpi`, or
+    /// at the resolution of the page's newest painted analysis (150 if
+    /// none). Writes nothing.
     pub fn painted(
         &self,
         dir: &Path,
@@ -503,6 +570,20 @@ impl Engine {
         dpi: Option<u32>,
         budget_bytes: u64,
     ) -> Result<crate::Preview> {
+        Ok(self
+            .compose_layers(dir, page, dpi, Layers::default(), budget_bytes)?
+            .preview)
+    }
+
+    /// [`Engine::painted`] with a choice of layers, and the legend.
+    pub fn compose_layers(
+        &self,
+        dir: &Path,
+        page: usize,
+        dpi: Option<u32>,
+        layers: Layers,
+        budget_bytes: u64,
+    ) -> Result<Composition> {
         // One snapshot of the history for paints, materials and the scale,
         // reported with its revision (Codex 3B review).
         let (history, revision) = planpaint_store_fs::load_history_at(dir).map_err(history_err)?;
@@ -532,10 +613,15 @@ impl Engine {
         };
         let profile = crate::RenderProfile::new(dpi, crate::Layout::Whole)
             .map_err(|e| err(ErrorKind::Input, e))?;
-        let base = self.render(dir, page, profile, budget_bytes)?;
+        let mut base = self.render(dir, page, profile, budget_bytes)?;
         let (w, h) = (base.width(), base.height());
-        // The index grid costs four bytes per pixel: hold it to the budget.
-        let grid_bytes = u64::from(w) * u64::from(h) * 4;
+        if !layers.drawing {
+            base = planpaint_raster::Gray8::filled(w, h, 255)
+                .map_err(|e| err(ErrorKind::Engine, format!("{e:?}")))?;
+        }
+        // The index grid costs four bytes per pixel, and the distance map
+        // for annotation anchors as much again: hold them to the budget.
+        let grid_bytes = u64::from(w) * u64::from(h) * 4 * if layers.annotations { 2 } else { 1 };
         if grid_bytes > budget_bytes {
             return Err(err(
                 ErrorKind::Input,
@@ -552,7 +638,42 @@ impl Engine {
         // Texture sizes come from the stored PNG headers, never only from
         // the record (Codex 3B review).
         let mut sizes: BTreeMap<[u8; 32], (u32, u32)> = BTreeMap::new();
+        let mut legend: Vec<LegendEntry> = Vec::new();
         replay(dir, &history, Some(page), |p| {
+            let shown = match p.fill {
+                PaintFill::Solid { .. } => layers.solid,
+                PaintFill::Material { .. } => layers.material,
+            };
+            if !shown {
+                return Ok(());
+            }
+            let number = u32::try_from(legend.len() + 1)
+                .map_err(|_| err(ErrorKind::Project, "too many paints"))?;
+            legend.push(match &p.fill {
+                PaintFill::Solid { color, opacity } => LegendEntry {
+                    number,
+                    op: p.op.clone(),
+                    layer: PaintLayer::Solid,
+                    color: Some(format!(
+                        "#{:02x}{:02x}{:02x}",
+                        color.0[0], color.0[1], color.0[2]
+                    )),
+                    material: None,
+                    opacity: opacity.get(),
+                    visible_pixels: 0,
+                    label_box: None,
+                },
+                PaintFill::Material { material, settings } => LegendEntry {
+                    number,
+                    op: p.op.clone(),
+                    layer: PaintLayer::Material,
+                    color: None,
+                    material: Some(material.clone()),
+                    opacity: settings.opacity.get(),
+                    visible_pixels: 0,
+                    label_box: None,
+                },
+            });
             let fill = match p.fill {
                 PaintFill::Solid { color, opacity } => Fill::Solid(color.0, opacity.get()),
                 PaintFill::Material { material, settings } => {
@@ -650,14 +771,106 @@ impl Engine {
                 }),
             })
             .collect();
-        let image = planpaint_raster::compose::compose_paints(&base, &top, &paints)
+        let mut image = planpaint_raster::compose::compose_paints(&base, &top, &paints)
             .map_err(|e| err(ErrorKind::Engine, e))?;
-        Ok(crate::Preview {
-            revision,
-            image,
-            dpi,
+        let mut counts = vec![0u64; legend.len()];
+        for &t in &top {
+            if let Some(c) = (t as usize).checked_sub(1).and_then(|k| counts.get_mut(k)) {
+                *c += 1;
+            }
+        }
+        for (entry, count) in legend.iter_mut().zip(counts) {
+            entry.visible_pixels = count;
+        }
+        if layers.annotations {
+            let anchors = deepest_pixels(&top, w, legend.len());
+            drop(top);
+            for (entry, anchor) in legend.iter_mut().zip(anchors) {
+                if let Some([x, y]) = anchor {
+                    entry.label_box = planpaint_vision::preview::stamp_number(
+                        &mut image,
+                        f64::from(x) + 0.5,
+                        f64::from(y) + 0.5,
+                        entry.number,
+                        label_scale(dpi),
+                    );
+                }
+            }
+        }
+        Ok(Composition {
+            preview: crate::Preview {
+                revision,
+                image,
+                dpi,
+            },
+            layers,
+            legend,
         })
     }
+}
+
+/// Glyph scale of annotation numbers: about 1.3 mm per font pixel row at
+/// any dpi (two pixels at 150 dpi), never below two pixels.
+fn label_scale(dpi: f64) -> u32 {
+    ((dpi / 75.0).round() as u32).max(2)
+}
+
+/// For each paint index `1..=n` of `top`: its visible pixel farthest from
+/// any other index and from the image edge (chessboard distance, two-pass
+/// transform), or `None` if it shows nowhere. That is the centre of the
+/// largest square inside the visible area, so a label there stays inside
+/// even an L-shaped or two-room area. Ties go to the first pixel in row
+/// order, so the result is deterministic.
+fn deepest_pixels(top: &[u32], width: u32, n: usize) -> Vec<Option<[u32; 2]>> {
+    let w = width as usize;
+    let h = top.len().checked_div(w).unwrap_or(0);
+    let mut d = vec![0u32; top.len()];
+    // Distance through a neighbour: its distance if it has the same index,
+    // 0 if it differs or lies outside the image.
+    let via = |d: &[u32], i: usize, x: isize, y: isize| -> u32 {
+        if x < 0 || y < 0 || x as usize >= w || y as usize >= h {
+            return 0;
+        }
+        let j = y as usize * w + x as usize;
+        if top[j] == top[i] { d[j] } else { 0 }
+    };
+    for y in 0..h as isize {
+        for x in 0..w as isize {
+            let i = y as usize * w + x as usize;
+            if top[i] == 0 {
+                continue;
+            }
+            let m = [(-1, 0), (-1, -1), (0, -1), (1, -1)]
+                .iter()
+                .map(|&(dx, dy)| via(&d, i, x + dx, y + dy))
+                .min()
+                .unwrap_or(0);
+            d[i] = m + 1;
+        }
+    }
+    for y in (0..h as isize).rev() {
+        for x in (0..w as isize).rev() {
+            let i = y as usize * w + x as usize;
+            if top[i] == 0 {
+                continue;
+            }
+            let m = [(1, 0), (1, 1), (0, 1), (-1, 1)]
+                .iter()
+                .map(|&(dx, dy)| via(&d, i, x + dx, y + dy))
+                .min()
+                .unwrap_or(0);
+            d[i] = d[i].min(m + 1);
+        }
+    }
+    let mut best: Vec<Option<(u32, [u32; 2])>> = vec![None; n];
+    for (i, (&t, &dist)) in top.iter().zip(&d).enumerate() {
+        if let Some(b) = (t as usize).checked_sub(1).and_then(|k| best.get_mut(k))
+            && b.is_none_or(|(bd, _)| dist > bd)
+        {
+            *b = Some((dist, [(i % w) as u32, (i / w) as u32]));
+        }
+    }
+    best.into_iter().map(|b| b.map(|(_, p)| p)).collect()
 }
 
 /// A paint resolved for composition, before textures are loaded.
@@ -812,5 +1025,22 @@ mod tests {
         let b = pattern_affine(&m, &seeded, 0.01, 72.0, [0.0, 0.0]);
         assert_eq!(a, b);
         assert!(a[2] != 0.5 && (0.5..100.5).contains(&a[2]));
+    }
+
+    #[test]
+    fn deepest_pixels_stay_inside_their_area() {
+        // 9 x 5: index 1 is an L (a 5 x 5 block plus a one-row arm to the
+        // right), index 2 a single pixel, index 3 absent.
+        #[rustfmt::skip]
+        let top = [
+            1, 1, 1, 1, 1, 0, 0, 0, 2,
+            1, 1, 1, 1, 1, 0, 0, 0, 0,
+            1, 1, 1, 1, 1, 1, 1, 1, 1,
+            1, 1, 1, 1, 1, 0, 0, 0, 0,
+            1, 1, 1, 1, 1, 0, 0, 0, 0,
+        ];
+        let got = deepest_pixels(&top, 9, 3);
+        assert_eq!(got, [Some([2, 2]), Some([8, 0]), None]);
+        assert_eq!(deepest_pixels(&[], 0, 1), [None]);
     }
 }

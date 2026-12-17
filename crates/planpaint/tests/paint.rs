@@ -544,3 +544,201 @@ fn material_paint_follows_scale_and_settings() {
     assert_eq!(e.kind, ErrorKind::Project, "{e}");
     std::fs::remove_dir_all(&work).unwrap();
 }
+
+/// Task 3.8: layer visibility, the legend and its numbers, TIFF export.
+#[test]
+fn layers_legend_and_tiff() {
+    use planpaint::{ExportFormat, Layers, PaintLayer};
+    let Some((engine, work, dir)) = setup("layers") else {
+        return;
+    };
+    let budget = planpaint::DEFAULT_BUDGET_BYTES;
+    let a = engine
+        .analyze(&dir, 0, DPI, &[], BarrierSource::User, budget)
+        .unwrap()
+        .report;
+    let room = a
+        .regions
+        .iter()
+        .filter(|r| r.parent.is_none())
+        .max_by(|x, y| x.area_pt2.total_cmp(&y.area_pt2))
+        .unwrap()
+        .id;
+    let request = planpaint::MaterialRequest {
+        id: "stripes".into(),
+        category: "test".into(),
+        tile_size_m: [0.5, 0.5],
+        origin_url: None,
+        license: None,
+        defaults: planpaint::PatternSettings::default(),
+    };
+    planpaint::define_material(&dir, Actor::User, &stripes(&work), request, None).unwrap();
+    engine
+        .set_scale(
+            &dir,
+            Actor::User,
+            0,
+            planpaint::ratio(50.0, planpaint::RatioSource::Declared).unwrap(),
+            None,
+        )
+        .unwrap();
+    let color = Rgb([200, 120, 40]);
+    let mut first = solid(None, &[room]);
+    first.color = color;
+    let s = engine.paint_solid(&dir, Actor::User, first, None).unwrap();
+    let m = engine
+        .paint_material(
+            &dir,
+            Actor::User,
+            planpaint::MaterialPaint {
+                analysis_revision: None,
+                regions: vec![room],
+                children: ChildPolicy::Include,
+                material: "stripes".into(),
+                settings: None,
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(s.pixels, m.pixels, "same area");
+
+    let profile = planpaint::RenderProfile::new(f64::from(DPI), planpaint::Layout::Whole).unwrap();
+    let base = engine.render(&dir, 0, profile, budget).unwrap();
+    let mask = effective_paints(&dir).unwrap()[0].mask.clone();
+    let compose = |layers: Layers| {
+        engine
+            .compose_layers(&dir, 0, None, layers, budget)
+            .unwrap()
+    };
+
+    // Default: the material replaced the solid paint everywhere.
+    let all = compose(Layers::default());
+    assert_eq!(all.preview, engine.painted(&dir, 0, None, budget).unwrap());
+    assert_eq!(all.legend.len(), 2);
+    assert_eq!(
+        (
+            all.legend[0].number,
+            all.legend[0].layer,
+            all.legend[0].visible_pixels
+        ),
+        (1, PaintLayer::Solid, 0)
+    );
+    assert_eq!(all.legend[0].color.as_deref(), Some("#c87828"));
+    assert_eq!(
+        (all.legend[1].layer, all.legend[1].visible_pixels),
+        (PaintLayer::Material, m.pixels)
+    );
+    assert_eq!(all.legend[1].material.as_deref(), Some("stripes"));
+    assert!(all.legend.iter().all(|e| e.label_box.is_none()));
+
+    // Materials hidden: the solid paint shows again, numbered 1.
+    let solid_only = compose(Layers {
+        material: false,
+        ..Layers::default()
+    });
+    assert_eq!(solid_only.legend.len(), 1);
+    assert_eq!(solid_only.legend[0].visible_pixels, s.pixels);
+    let w = base.width();
+    for (i, (&g, &c)) in base
+        .data()
+        .iter()
+        .zip(solid_only.preview.image.data())
+        .enumerate()
+    {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        let want = if mask.contains(x, y) {
+            color
+                .0
+                .map(|k| planpaint_raster::compose::multiply(g, k, 1.0))
+        } else {
+            [g; 3]
+        };
+        assert_eq!(c, want, "({x}, {y})");
+    }
+
+    // No paint layers: the page itself.
+    let none = compose(Layers {
+        solid: false,
+        material: false,
+        ..Layers::default()
+    });
+    assert!(none.legend.is_empty());
+    assert!(
+        base.data()
+            .iter()
+            .zip(none.preview.image.data())
+            .all(|(&g, &c)| c == [g; 3])
+    );
+
+    // Drawing hidden: the solid colour on white paper, ink not drawn.
+    let paper = compose(Layers {
+        drawing: false,
+        material: false,
+        ..Layers::default()
+    });
+    for (i, &c) in paper.preview.image.data().iter().enumerate() {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        let want = if mask.contains(x, y) {
+            color.0
+        } else {
+            [255; 3]
+        };
+        assert_eq!(c, want, "({x}, {y})");
+    }
+
+    // Annotations: the material paint's number, inside its area; the solid
+    // paint it covers gets none. Only the label box changes.
+    let noted = compose(Layers {
+        annotations: true,
+        ..Layers::default()
+    });
+    assert_eq!(noted.legend[0].label_box, None);
+    let [x0, y0, x1, y1] = noted.legend[1].label_box.expect("label drawn");
+    let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
+    assert!(
+        mask.contains(cx, cy),
+        "label centre ({cx}, {cy}) in the area"
+    );
+    let mut changed = 0;
+    for (i, (a, b)) in all
+        .preview
+        .image
+        .data()
+        .iter()
+        .zip(noted.preview.image.data())
+        .enumerate()
+    {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        if a != b {
+            assert!((x0..x1).contains(&x) && (y0..y1).contains(&y), "({x}, {y})");
+            changed += 1;
+        }
+    }
+    assert!(changed > 0);
+    assert_eq!(
+        noted,
+        compose(Layers {
+            annotations: true,
+            ..Layers::default()
+        }),
+        "deterministic"
+    );
+
+    // TIFF export next to the PNG.
+    let path = noted
+        .preview
+        .export_as(&dir, "layers-page-1", ExportFormat::Tiff)
+        .unwrap();
+    assert_eq!(path, dir.join("exports").join("layers-page-1.tiff"));
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(bytes, noted.preview.encode(ExportFormat::Tiff).unwrap());
+    assert_eq!(&bytes[..4], b"II*\0");
+    // For opening in another reader by hand.
+    if let Some(keep) = std::env::var_os("PLANPAINT_KEEP_EXPORTS") {
+        let keep = PathBuf::from(keep);
+        std::fs::copy(&path, keep.join("layers-page-1.tiff")).unwrap();
+        let png = noted.preview.export(&dir, "layers-page-1").unwrap();
+        std::fs::copy(png, keep.join("layers-page-1.png")).unwrap();
+    }
+    std::fs::remove_dir_all(&work).unwrap();
+}

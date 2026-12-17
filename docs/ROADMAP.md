@@ -63,11 +63,11 @@ Status values: `PLANNED`, `IN_PROGRESS`, `BLOCKED`, `DONE`. Dates are intentiona
 - [x] Texture mapping with pattern settings: angle, scale %, offset, anchor, opacity, tint, blend mode, seed (D-028).
 - [ ] Mask-aware clipping.
 - [ ] Boundary safety and line protection.
-- [ ] Layer composition.
+- [x] Layer composition (visibility of drawing, solid, material and annotation layers).
 - [x] Approval policy enforcement (D-024).
 - [x] Operation history and undo/redo.
 - [ ] Quality validation reports.
-- [ ] PNG/TIFF export as appropriate.
+- [x] PNG/TIFF export as appropriate.
 - [ ] PDF overlay export with reopen and alignment validation (D-018, D-025).
 
 **Exit criteria:** representative plans can be colored with measured boundary and line-preservation quality, and exported to PNG and aligned PDF.
