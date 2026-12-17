@@ -224,7 +224,8 @@ pub struct AnalysisReport {
 /// A preview image (task 2.9) with the resolution it represents.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Preview {
-    /// The analysis revision shown.
+    /// The analysis revision shown; for a painted page, the project
+    /// revision.
     pub revision: u64,
     pub image: Rgb8,
     pub dpi: f64,

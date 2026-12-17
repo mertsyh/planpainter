@@ -5,6 +5,8 @@
 //! raster. All constructors reject empty dimensions and pixel counts
 //! exceeding u32::MAX.
 
+pub mod compose;
+
 use planpaint_domain::Window;
 use std::alloc::Layout;
 use std::fmt;

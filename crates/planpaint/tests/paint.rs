@@ -260,3 +260,68 @@ fn agent_barriers_need_approval() {
         .unwrap();
     std::fs::remove_dir_all(&work).unwrap();
 }
+
+#[test]
+fn painted_page_keeps_ink_and_colours_the_area() {
+    let Some((engine, work, dir)) = setup("compose") else {
+        return;
+    };
+    let a = engine
+        .analyze(
+            &dir,
+            0,
+            DPI,
+            &[],
+            BarrierSource::User,
+            planpaint::DEFAULT_BUDGET_BYTES,
+        )
+        .unwrap()
+        .report;
+    let room = a.regions.iter().find(|r| r.parent.is_none()).unwrap().id;
+    let color = Rgb([200, 120, 40]);
+    let mut paint = solid(None, &[room]);
+    paint.color = color;
+    let p = engine.paint_solid(&dir, Actor::User, paint, None).unwrap();
+
+    let profile = planpaint::RenderProfile::new(f64::from(DPI), planpaint::Layout::Whole).unwrap();
+    let base = engine
+        .render(&dir, 0, profile, planpaint::DEFAULT_BUDGET_BYTES)
+        .unwrap();
+    let out = engine
+        .painted(&dir, 0, None, planpaint::DEFAULT_BUDGET_BYTES)
+        .unwrap();
+    assert_eq!(out.dpi, f64::from(DPI));
+    let mask = &effective_paints(&dir).unwrap()[0].mask;
+    let (mut painted, mut ink_kept) = (0u64, 0u64);
+    for (i, (&g, &c)) in base.data().iter().zip(out.image.data()).enumerate() {
+        let (x, y) = (i as u32 % base.width(), i as u32 / base.width());
+        if mask.contains(x, y) {
+            painted += 1;
+            let want = color
+                .0
+                .map(|k| planpaint_raster::compose::multiply(g, k, 1.0));
+            assert_eq!(c, want, "({x}, {y})");
+        } else {
+            assert_eq!(c, [g; 3], "unpainted pixels keep their grey ({x}, {y})");
+        }
+        if g == 0 {
+            assert_eq!(c, [0; 3], "ink stays black");
+            ink_kept += 1;
+        }
+    }
+    assert_eq!(painted, p.pixels);
+    assert!(ink_kept > 0);
+
+    // At twice the resolution the same area covers about four times the pixels.
+    let hi = engine
+        .painted(&dir, 0, Some(2 * DPI), planpaint::DEFAULT_BUDGET_BYTES)
+        .unwrap();
+    let coloured = hi.image.data().iter().filter(|c| c[0] != c[2]).count() as f64;
+    let ratio = coloured / (4.0 * p.pixels as f64);
+    assert!((0.97..1.03).contains(&ratio), "ratio {ratio}");
+
+    // PNG export lands in exports/.
+    let path = out.export(&dir, "painted-page-1").unwrap();
+    assert_eq!(path, dir.join("exports").join("painted-page-1.png"));
+    std::fs::remove_dir_all(&work).unwrap();
+}

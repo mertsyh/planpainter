@@ -65,7 +65,7 @@ Goal: colour and texture regions while protecting the drawing (ROADMAP Phase 3; 
 **3A — Paint model and history**
 - [x] 3.1 Operation log: `history.jsonl` records (id, parent, type, inputs, targets, parameters, actor, versions, status), replay of the active ancestry, undo/redo by moving the head, single-writer lock and `expected_revision` checks (ADR 0003, D-024 locking).
 - [x] 3.2 Solid colour paint: targets are `(analysis_revision, region_id)` references with a child policy (include, exclude, explicit selection); the effective paint area is derived by replay; approval policy enforced (D-024).
-- [ ] 3.3 Composition and line protection: 8-bit sRGB Multiply reference composition (ADR 0002) so ink stays visible; protected areas take precedence; painted PNG export.
+- [x] 3.3 Composition and line protection: 8-bit sRGB Multiply reference composition (ADR 0002) so ink stays visible; protected areas take precedence; painted PNG export.
 
 **3B — Materials and textures**
 - [ ] 3.4 Drawing scale per page with its source (declared, calibrated from a dimension, manual) (D-023).
@@ -762,6 +762,14 @@ Codex reported 8 High findings for stage 2E, none Critical (`docs/CODEX_2E_REVIE
   - Overlaps between paints are resolved by order at composition (3.3); `effective_paints` reports each paint's own area.
   - The agent-barrier check compares the barrier's pixels with the region's box (grown by one pixel), so it can also ask for approval of a neighbouring room.
   - Provenance is not part of the analysis identity: if the user re-runs an analysis an agent made with the same barriers, the stored barriers stay `agent`, so approval is still needed (conservative).
+
+### 3.3 — Composition and painted PNG (2026-12-17)
+- **Changed:**
+  - `planpaint_raster::compose`: the reference composition (ADR 0002 decision 6). Per channel `out = base·(1−a) + base·colour/255·a`, rounded; each pixel takes the last paint covering it (paints replace, they do not stack). Masks are mapped to the output by pixel centres, so a page can be composed at any dpi.
+  - Facade: `Engine::painted(dir, page, dpi, budget)` renders the page and composes its active paints (default dpi: the newest painted analysis); `Preview::export` writes the PNG.
+- **Line protection:** ink carries label 0 and is never in a paint area; Multiply keeps black black, so lines and text stay visible. There are no user protection operations yet; when they come they take precedence over paints in `effective_paints`.
+- **Tests:** blend arithmetic, replacement order, mask scaling (raster); with PDFium: every painted pixel equals the Multiply of its grey, every other pixel keeps its grey, ink stays black, 300 dpi covers 4× the 150 dpi area within 3 %, PNG lands in `exports/`. Workspace with PDFium: 223 passed. fmt, clippy and check-deps are clean.
+- **Known limitations:** at a dpi other than the analysis dpi, edges follow the analysis pixels (nearest mapping), so they are as coarse as the analysis; anti-aliased line edges are tinted (expected with Multiply). A CLI command comes with 3.11.
 
 ## Rules
 

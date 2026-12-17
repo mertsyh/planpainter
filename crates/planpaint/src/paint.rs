@@ -321,3 +321,47 @@ pub fn effective_paints(dir: &Path) -> Result<Vec<EffectivePaint>> {
     }
     Ok(out)
 }
+
+impl Engine {
+    /// The page with its active paints composed over it (ADR 0002 reference
+    /// composition: 8-bit sRGB Multiply, later paints replace earlier ones,
+    /// ink stays dark). Rendered at `dpi`, or at the resolution of the
+    /// page's newest painted analysis (150 if none). Writes nothing.
+    pub fn painted(
+        &self,
+        dir: &Path,
+        page: usize,
+        dpi: Option<u32>,
+        budget_bytes: u64,
+    ) -> Result<crate::Preview> {
+        let paints: Vec<EffectivePaint> = effective_paints(dir)?
+            .into_iter()
+            .filter(|p| p.page == page)
+            .collect();
+        let dpi = match dpi {
+            Some(d) => f64::from(d),
+            None => paints.last().map_or(150.0, |p| p.dpi),
+        };
+        let profile = crate::RenderProfile::new(dpi, crate::Layout::Whole)
+            .map_err(|e| err(ErrorKind::Input, e))?;
+        let base = self.render(dir, page, profile, budget_bytes)?;
+        let fills: Vec<planpaint_raster::compose::Fill<'_>> = paints
+            .iter()
+            .map(|p| planpaint_raster::compose::Fill {
+                mask: &p.mask,
+                scale: p.dpi / dpi,
+                color: p.color.0,
+                opacity: p.opacity.get(),
+            })
+            .collect();
+        let image = planpaint_raster::compose::compose_multiply(&base, &fills)
+            .map_err(|e| err(ErrorKind::Engine, e))?;
+        Ok(crate::Preview {
+            revision: planpaint_store_fs::read_manifest(dir)
+                .map_err(store_err)?
+                .revision,
+            image,
+            dpi,
+        })
+    }
+}
