@@ -6,6 +6,7 @@
 //! exceeding u32::MAX.
 
 pub mod compose;
+pub mod morph;
 pub mod trace;
 
 use planpaint_domain::Window;

@@ -277,6 +277,7 @@ fn painted_page_keeps_ink_and_colours_the_area() {
         .unwrap();
     assert_eq!(out.dpi, f64::from(DPI));
     let mask = &effective_paints(&dir).unwrap()[0].mask;
+    let labels = planpaint_store_fs::load_analysis(&dir, 1).unwrap().labels;
     let (mut painted, mut ink_kept) = (0u64, 0u64);
     for (i, (&g, &c)) in base.data().iter().zip(out.image.data()).enumerate() {
         let (x, y) = (i as u32 % base.width(), i as u32 / base.width());
@@ -287,8 +288,12 @@ fn painted_page_keeps_ink_and_colours_the_area() {
                 .map(|k| planpaint_raster::compose::multiply(g, k, 1.0));
             assert_eq!(c, want, "({x}, {y})");
         } else if c != [g; 3] {
-            // Paint grows into the ink next to it, never onto paper.
-            assert!(g < 250, "paper outside the area stays unpainted ({x}, {y})");
+            // Paint grows into the ink next to it, and into paper pockets
+            // that belong to no region (task Q1); never onto a region.
+            assert!(
+                g < 250 || labels.get(x, y) == Some(0),
+                "paper of another region stays unpainted ({x}, {y})"
+            );
             let want = color
                 .0
                 .map(|k| planpaint_raster::compose::multiply(g, k, 1.0));
@@ -625,6 +630,11 @@ fn layers_legend_and_tiff() {
     assert_eq!(solid_only.legend.len(), 1);
     assert!(solid_only.legend[0].visible_pixels >= s.pixels);
     let w = base.width();
+    let stored = planpaint_store_fs::list_analyses(&dir).unwrap();
+    let labels = planpaint_store_fs::load_analysis(&dir, stored.last().unwrap().revision)
+        .unwrap()
+        .labels;
+    let pocket = |x: u32, y: u32| labels.get(x, y) == Some(0);
     for (i, (&g, &c)) in base
         .data()
         .iter()
@@ -638,8 +648,12 @@ fn layers_legend_and_tiff() {
         if mask.contains(x, y) {
             assert_eq!(c, painted, "({x}, {y})");
         } else {
-            // Ink next to the area may take the paint; paper never does.
-            assert!(c == [g; 3] || (g < 250 && c == painted), "({x}, {y})");
+            // Ink next to the area may take the paint, and so may paper
+            // pockets of no region (task Q1).
+            assert!(
+                c == [g; 3] || ((g < 250 || pocket(x, y)) && c == painted),
+                "({x}, {y})"
+            );
         }
     }
 

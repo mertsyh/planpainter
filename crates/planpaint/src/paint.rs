@@ -797,27 +797,7 @@ impl Engine {
     ) -> Result<Prepared> {
         let dpi = match dpi {
             Some(d) => f64::from(d),
-            None => {
-                let mut last = None;
-                let dpis: BTreeMap<u64, (usize, f64)> = planpaint_store_fs::list_analyses(dir)
-                    .map_err(store_err)?
-                    .into_iter()
-                    .map(|s| (s.revision, (s.page, s.dpi)))
-                    .collect();
-                for op in history.active() {
-                    if let Some(t) = op.kind.targets().first()
-                        && matches!(
-                            op.kind,
-                            OperationKind::PaintSolid { .. } | OperationKind::PaintMaterial { .. }
-                        )
-                        && let Some(&(p, d)) = dpis.get(&t.analysis_revision)
-                        && p == page
-                    {
-                        last = Some(d);
-                    }
-                }
-                last.unwrap_or(150.0)
-            }
+            None => painted_dpi(dir, history, page)?,
         };
         let profile = crate::RenderProfile::new(dpi, crate::Layout::Whole)
             .map_err(|e| err(ErrorKind::Input, e))?;
@@ -977,6 +957,17 @@ impl Engine {
                 bleed_radius(dpi),
                 INK_BELOW,
             );
+            // Paper slivers too small to be regions (between double lines,
+            // along mask edges drawn at a higher dpi) take the one paint
+            // around them instead of showing as white specks (task Q1).
+            planpaint_raster::compose::fill_pockets(
+                &mut top,
+                &base,
+                (!protected.is_empty()).then_some(protected.as_slice()),
+                INK_BELOW,
+                pocket_max_area(dpi),
+                bleed_radius(dpi) as usize,
+            );
         }
         let mut textures: BTreeMap<[u8; 32], planpaint_raster::Rgb8> = BTreeMap::new();
         for f in &fills {
@@ -1001,9 +992,60 @@ impl Engine {
     }
 }
 
+/// The resolution of the page's newest painted analysis, 150 if none.
+pub(crate) fn painted_dpi(dir: &Path, history: &History, page: usize) -> Result<f64> {
+    let mut last = None;
+    let dpis: BTreeMap<u64, (usize, f64)> = planpaint_store_fs::list_analyses(dir)
+        .map_err(store_err)?
+        .into_iter()
+        .map(|s| (s.revision, (s.page, s.dpi)))
+        .collect();
+    for op in history.active() {
+        if let Some(t) = op.kind.targets().first()
+            && matches!(
+                op.kind,
+                OperationKind::PaintSolid { .. } | OperationKind::PaintMaterial { .. }
+            )
+            && let Some(&(p, d)) = dpis.get(&t.analysis_revision)
+            && p == page
+        {
+            last = Some(d);
+        }
+    }
+    Ok(last.unwrap_or(150.0))
+}
+
+/// Lowest default resolution of an export (task Q1): print quality, so
+/// paint edges drawn from a 150 dpi analysis are refined against the page
+/// rendered at the export resolution instead of being enlarged pixels.
+pub const EXPORT_MIN_DPI: u32 = 300;
+
+/// The resolution an export uses when none is given: the page's painted
+/// analysis resolution, at least [`EXPORT_MIN_DPI`].
+pub(crate) fn export_dpi(dir: &Path, history: &History, page: usize) -> Result<u32> {
+    let d = painted_dpi(dir, history, page)?;
+    Ok((d.ceil() as u32).max(EXPORT_MIN_DPI))
+}
+
+impl Engine {
+    /// The resolution [`Engine::compose_layers`] should use for an export of
+    /// `page` when the caller gives none (see [`EXPORT_MIN_DPI`]).
+    pub fn export_dpi(&self, dir: &Path, page: usize) -> Result<u32> {
+        let (history, _) = planpaint_store_fs::load_history_at(dir).map_err(history_err)?;
+        export_dpi(dir, &history, page)
+    }
+}
+
 /// Pixels darker than this are ink for `bleed_into_ink`: anti-aliased line
 /// edges included, paper (255) and near-white excluded.
 const INK_BELOW: u8 = 250;
+
+/// Largest paper pocket [`fill_pockets`](planpaint_raster::compose::fill_pockets)
+/// fills: 100 pt², the default minimum region area, so a pocket is always
+/// something segmentation could not offer as a region.
+fn pocket_max_area(dpi: f64) -> u64 {
+    (100.0 * (dpi / 72.0) * (dpi / 72.0)) as u64
+}
 
 /// How far paint grows into ink: about 0.35 mm, two pixels at 150 dpi.
 fn bleed_radius(dpi: f64) -> u32 {

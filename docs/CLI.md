@@ -61,7 +61,7 @@ planpaint paint D:\p\roof --region 17 --material oak --rotation 45 --scale-perce
 | `protect` / `unprotect <dir> --region IDS [--children] [--analysis]` | history | as `paint` |
 | `undo` / `redo <dir>` | history head | `head`, `revision` |
 | `history <dir>` | — | `revision`, `head`, `can_undo`, `redo`, `operations[]` (`op`, `parent`, `actor`, `type`, `time_unix_ms`, `active`, `analysis_revision`, `regions`, `summary`) |
-| `export <dir> [--format png\|tiff\|pdf] [--page] [--dpi] [--layers] [--out]` | `exports/` | png/tiff: `path`, `page`, `dpi`, `revision`, `layers`, `legend[]`, `quality`; pdf: `path`, `revision`, `pages[]` (per-class check), `aligned`, `signed_source`, `rasterized_textures` |
+| `export <dir> [--format png\|tiff\|pdf] [--page] [--dpi] [--layers] [--out]` (default dpi: the painted analysis resolution, at least 300) | `exports/` | png/tiff: `path`, `page`, `dpi`, `revision`, `layers`, `legend[]`, `quality`; pdf: `path`, `revision`, `pages[]` (per-class check), `aligned`, `signed_source`, `rasterized_textures` |
 
 `--children` is `include` (default: enclosed regions such as furniture are painted too), `exclude`, or a comma list of enclosed region ids to include.
 

@@ -444,7 +444,12 @@ pub(crate) fn export(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fai
             )));
         }
     };
-    let c = engine.compose_layers(&dir, page, dpi, layers.unwrap_or_default(), budget)?;
+    // Print resolution unless asked otherwise (task Q1).
+    let dpi = match dpi {
+        Some(d) => d,
+        None => engine.export_dpi(&dir, page)?,
+    };
+    let c = engine.compose_layers(&dir, page, Some(dpi), layers.unwrap_or_default(), budget)?;
     let stem = stem.unwrap_or_else(|| {
         format!(
             "painted-{:04}-{}dpi-r{}",

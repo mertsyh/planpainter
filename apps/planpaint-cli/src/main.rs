@@ -59,6 +59,7 @@ commands:
       exports/<STEM>.<ext> (default layers: drawing,solid,material).
       pdf: the source PDF with every page's paint as a vector overlay,
       reopened and checked, to exports/<STEM>.pdf (default STEM painted).
+      Without --dpi, export uses the painted analysis resolution, at least 300.
 
 options:
   --json        machine-readable output

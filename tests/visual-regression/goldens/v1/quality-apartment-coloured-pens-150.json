@@ -1,12 +1,12 @@
 {
   "engine": {
-    "dark_enclosed_painted": 20507,
+    "dark_enclosed_painted": 20528,
     "dark_pixels": 56542,
-    "dark_rim_painted": 5806,
-    "painted_pixels": 1832869
+    "dark_rim_painted": 5785,
+    "painted_pixels": 1832913
   },
   "export": {
-    "core_mean_absolute_error": 14.700373510452838,
+    "core_mean_absolute_error": 14.698427874816115,
     "doorway": {
       "absolute_channel_error": 1158289,
       "failures": 4084,
@@ -79,9 +79,9 @@
     "output_darkness": 55317,
     "radius_px": 2,
     "room_core": {
-      "absolute_channel_error": 94603210,
-      "failures": 346421,
-      "inexact": 346514,
+      "absolute_channel_error": 94590689,
+      "failures": 346377,
+      "inexact": 346470,
       "max_error": 135,
       "total": 2145143
     },
@@ -92,7 +92,7 @@
       "max_error": 135,
       "total": 25884
     },
-    "room_success_rate": 0.8381752046381735,
+    "room_success_rate": 0.8381954715441126,
     "wall_core": {
       "absolute_channel_error": 0,
       "failures": 0,

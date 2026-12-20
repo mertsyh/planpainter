@@ -51,7 +51,7 @@ Transport is stdio, newline-delimited JSON-RPC 2.0 (protocol versions `2025-06-1
 | `get_scale` | `project*`, `page` | `scale` or null |
 | `set_scale` | `project*`, `page`, `ratio` with `source` (`detected`/`manual`) or `calibration` `{from, to, length_m}`, `expected_revision` | the scale |
 | `get_painted_preview` | `project*`, `page`, `layers` | painted image as exported (≤ 1600 px; add `annotations` to number the paints, for checking only), `legend`, `quality` |
-| `export` | `project*`, `stem*`, `format` (`png`/`tiff`/`pdf`), `page` and `layers` (png/tiff only; no `annotations`), `dpi` (≤ 600), `ink` (pdf only: `neutral` turns coloured CAD pens grey, default; `original` keeps them) | `path` (`exports/…`), legend and quality, or the PDF check |
+| `export` | `project*`, `stem*`, `format` (`png`/`tiff`/`pdf`), `page` and `layers` (png/tiff only; no `annotations`), `dpi` (≤ 600; default: the painted analysis resolution, at least 300), `ink` (pdf only: `neutral` turns coloured CAD pens grey, default; `original` keeps them) | `path` (`exports/…`), legend and quality, or the PDF check |
 | `list_inbox` | `project*` | `files[]` (`file`, `bytes`) in `inbox/` |
 | `define_material` | `project*`, `file*`, `id*`, `tile_size_m*` (`[w, h]` metres), `category`, `origin_url`, `license`, `expected_revision` | the material, source `agent` |
 

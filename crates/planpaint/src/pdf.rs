@@ -346,7 +346,8 @@ fn check(
 impl Engine {
     /// Writes `exports/<stem>.pdf`: the source PDF with every page's active
     /// paints as an overlay (see the module docs), composed at `dpi` or,
-    /// per page, at the resolution of its newest painted analysis. The
+    /// per page, at the resolution of its newest painted analysis but at
+    /// least [`crate::EXPORT_MIN_DPI`]. The
     /// output is reopened and compared before it is written; a misaligned
     /// page is reported (`aligned: false`), not refused.
     pub fn export_pdf(
@@ -411,7 +412,11 @@ impl Engine {
         let mut held = 0u64;
         for &page in &painted {
             let left = budget_bytes.saturating_sub(held);
-            let p = self.prepare(dir, &history, page, dpi, layers, extra, left)?;
+            let page_dpi = match dpi {
+                Some(d) => d,
+                None => crate::paint::export_dpi(dir, &history, page)?,
+            };
+            let p = self.prepare(dir, &history, page, Some(page_dpi), layers, extra, left)?;
             let grid = u64::from(p.base.width()) * u64::from(p.base.height()) * (4 + extra);
             let (items, bytes) = items(&p, left.saturating_sub(grid))?;
             held = held.saturating_add(bytes);
@@ -449,7 +454,19 @@ impl Engine {
                             format!("the export changed the geometry of page {}", page + 1),
                         ));
                     }
-                    let p = self.prepare(dir, &history, page, dpi, layers, extra, budget_bytes)?;
+                    let page_dpi = match dpi {
+                        Some(d) => d,
+                        None => crate::paint::export_dpi(dir, &history, page)?,
+                    };
+                    let p = self.prepare(
+                        dir,
+                        &history,
+                        page,
+                        Some(page_dpi),
+                        layers,
+                        extra,
+                        budget_bytes,
+                    )?;
                     let window = Window {
                         x0: 0,
                         y0: 0,

@@ -111,6 +111,81 @@ pub fn bleed_into_ink(top: &mut [u32], base: &Gray8, radius: u32, paper: u8) {
     }
 }
 
+/// Fills paper pockets (task Q1): a 4-connected piece of unpainted paper
+/// (`base >= paper`, not `protected`) that holds no `(2·half + 1)²` square,
+/// has at most `max_area` pixels, does not touch the canvas border and
+/// borders exactly one paint takes that paint.
+///
+/// These are the slivers between double lines (chair and table outlines,
+/// door leaves, hatch) and the hairline gaps a lower-resolution mask leaves
+/// along its edges when drawn at a higher dpi: too small to be regions, so
+/// no paint names them, and paper, so [`bleed_into_ink`] does not reach
+/// them. They showed as white specks and halos around painted furniture. A
+/// roomy pocket (a chair seat too small to be a region) stays white, and so
+/// does a pocket between two different paints.
+pub fn fill_pockets(
+    top: &mut [u32],
+    base: &Gray8,
+    protected: Option<&[u64]>,
+    paper: u8,
+    max_area: u64,
+    half: usize,
+) {
+    let (w, h) = (base.width() as usize, base.height() as usize);
+    if top.len() != w * h || w == 0 || h == 0 {
+        return;
+    }
+    let is_protected =
+        |i: usize| protected.is_some_and(|b| b.get(i / 64).is_some_and(|v| v >> (i % 64) & 1 == 1));
+    let ink = base.data();
+    let mut free: Vec<bool> = (0..w * h)
+        .map(|i| top[i] == 0 && ink[i] >= paper && !is_protected(i))
+        .collect();
+    let roomy = crate::morph::open_square(&free, w, h, half);
+    let mut stack = Vec::new();
+    let mut pixels = Vec::new();
+    for seed in 0..w * h {
+        if !free[seed] {
+            continue;
+        }
+        free[seed] = false;
+        stack.push(seed);
+        pixels.clear();
+        // The one paint around the piece: 0 none yet, u32::MAX several.
+        let mut around = 0u32;
+        let mut ok = true;
+        while let Some(i) = stack.pop() {
+            pixels.push(i);
+            ok &= !roomy[i];
+            let (x, y) = (i % w, i / w);
+            if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                ok = false;
+            }
+            let nbrs = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < w).then(|| i + 1),
+                (y > 0).then(|| i - w),
+                (y + 1 < h).then(|| i + w),
+            ];
+            for j in nbrs.into_iter().flatten() {
+                if free[j] {
+                    free[j] = false;
+                    stack.push(j);
+                } else if top[j] != 0 && top[j] != around {
+                    around = if around == 0 { top[j] } else { u32::MAX };
+                } else if top[j] == 0 && is_protected(j) {
+                    ok = false;
+                }
+            }
+        }
+        if ok && around != 0 && around != u32::MAX && pixels.len() as u64 <= max_area {
+            for &i in &pixels {
+                top[i] = around;
+            }
+        }
+    }
+}
+
 /// Sets (`on`) or clears the bits of `bits` (a `width × height` bitset,
 /// pixel `i` at bit `i % 64` of word `i / 64`) for `mask` drawn at `scale`
 /// mask pixels per output pixel, conservatively for protection (Codex 4A
@@ -344,6 +419,60 @@ mod bleed_tests {
         bleed_into_ink(&mut top, &base, 2, 250);
         assert_eq!(top[2], 2, "the later paint wins a tie");
         assert_eq!(top[5], 0);
+    }
+
+    /// Builds a base and a paint grid from rows: `.` paper painted 1, `,`
+    /// paper painted 2, `#` ink painted 1 (bled), `+` ink unpainted, ` `
+    /// unpainted paper.
+    fn grid(rows: &[&str]) -> (Gray8, Vec<u32>) {
+        let (w, h) = (rows[0].len() as u32, rows.len() as u32);
+        let (mut g, mut t) = (Vec::new(), Vec::new());
+        for r in rows {
+            for c in r.bytes() {
+                g.push(if matches!(c, b'#' | b'+') { 0 } else { 255 });
+                t.push(match c {
+                    b'.' | b'#' => 1,
+                    b',' => 2,
+                    _ => 0,
+                });
+            }
+        }
+        (Gray8::new(w, h, g).unwrap(), t)
+    }
+
+    #[test]
+    fn thin_pockets_take_the_paint_around_them() {
+        let rows = [
+            "..............",
+            ".###.#####.##.",
+            ".# #.#   #.#,.",
+            ".###.#   #.##.",
+            ".....#   #....",
+            ".....#####....",
+            "..............",
+        ];
+        let (base, mut top) = grid(&rows);
+        let before = top.clone();
+        fill_pockets(&mut top, &base, None, 250, 100, 1);
+        let at = |x: usize, y: usize| top[y * 14 + x];
+        assert_eq!(at(2, 2), 1, "a one-pixel pocket inside paint 1");
+        assert_eq!(at(7, 3), 0, "a roomy 3 x 3 pocket stays white");
+        assert_eq!(at(12, 2), 2, "already painted");
+        // Same grid, but the sliver borders paints 1 and 2: left alone.
+        let mut two = before.clone();
+        two[2 * 14 + 3] = 2; // ink right of the sliver, bled by paint 2
+        fill_pockets(&mut two, &base, None, 250, 100, 1);
+        assert_eq!(two[2 * 14 + 2], 0, "two paints around");
+        // Too large, protected, or no paint at all.
+        let mut small = before.clone();
+        fill_pockets(&mut small, &base, None, 250, 0, 1);
+        assert_eq!(small, before);
+        let mut prot = before.clone();
+        let pocket = 2 * 14 + 2; // (2, 2), in the first 64-bit word
+        let mut bits = vec![0u64; (14 * 7usize).div_ceil(64)];
+        bits[0] |= 1 << pocket;
+        fill_pockets(&mut prot, &base, Some(&bits), 250, 100, 1);
+        assert_eq!(prot, before, "a protected pixel is never filled");
     }
 }
 

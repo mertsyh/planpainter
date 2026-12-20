@@ -148,7 +148,8 @@ fn solid_and_texture_paint_export_aligned() {
     };
     assert_eq!(
         (page.page, page.dpi, page.fills, page.images),
-        (1, 150.0, 1, 1)
+        (1, 300.0, 1, 1),
+        "print resolution by default (task Q1)"
     );
     assert!(page.area_core > 10_000);
     assert_eq!(
