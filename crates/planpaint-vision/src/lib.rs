@@ -570,6 +570,7 @@ fn segment_masked(
             kept: true,
             parent: None,
             ink: false,
+            stair: false,
         })
         .collect();
     for y in 0..hu {

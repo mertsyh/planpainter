@@ -184,12 +184,55 @@ impl RegionState {
     }
 }
 
+/// What a region probably is (task Q2); see
+/// `planpaint-vision::confidence::RegionKind`. A hint: the painter decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegionKind {
+    /// Top-level space: room, hall, terrace, corridor.
+    Room,
+    /// A whole stair: treads and landings.
+    Stair,
+    /// Inside another region: furniture, fixture, symbol interior.
+    Furniture,
+    /// Thin top-level region: wall cavity, parapet band, sill, threshold.
+    Strip,
+    /// Cut wall with its hatch, column.
+    Wall,
+    /// Small dense ink symbol (planter, post, figure).
+    Symbol,
+}
+
+impl RegionKind {
+    pub const ALL: [Self; 6] = [
+        Self::Room,
+        Self::Stair,
+        Self::Furniture,
+        Self::Strip,
+        Self::Wall,
+        Self::Symbol,
+    ];
+
+    /// The serialized name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Room => "room",
+            Self::Stair => "stair",
+            Self::Furniture => "furniture",
+            Self::Strip => "strip",
+            Self::Wall => "wall",
+            Self::Symbol => "symbol",
+        }
+    }
+}
+
 /// One assessed region: kept and off the page border. Lengths are points,
 /// coordinates canonical page points (ADR 0001), rounded to 0.01 pt.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RegionReport {
     pub id: u32,
     pub state: RegionState,
+    pub kind: RegionKind,
     /// Enclosing region (holes and islands nest), if any.
     pub parent: Option<u32>,
     /// Area including descendants.
@@ -859,6 +902,14 @@ fn report(
                     confidence::RegionState::Fragment => RegionState::Fragment,
                     confidence::RegionState::Merged => RegionState::Merged,
                     confidence::RegionState::Ink => RegionState::Ink,
+                },
+                kind: match f.kind {
+                    confidence::RegionKind::Room => RegionKind::Room,
+                    confidence::RegionKind::Stair => RegionKind::Stair,
+                    confidence::RegionKind::Furniture => RegionKind::Furniture,
+                    confidence::RegionKind::Strip => RegionKind::Strip,
+                    confidence::RegionKind::Wall => RegionKind::Wall,
+                    confidence::RegionKind::Symbol => RegionKind::Symbol,
                 },
                 parent: r.parent,
                 area_pt2: cpt(f.area_pt2),

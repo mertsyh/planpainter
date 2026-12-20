@@ -140,6 +140,7 @@ mod tests {
             kept: true,
             parent,
             ink: false,
+            stair: false,
         }
     }
 

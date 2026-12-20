@@ -56,6 +56,7 @@ fn region(id: u32, area: u64, bbox: [u32; 4], parent: Option<u32>) -> Region {
         kept: true,
         parent,
         ink: false,
+        stair: false,
     }
 }
 
@@ -203,6 +204,7 @@ fn ink_regions_round_trip() {
     let plain = asset_bytes_of_regions(&dir, &labels, &regions, "plain");
     assert!(!plain.contains("ink"), "{plain}");
     let mut list = regions.into_vec();
+    list[0].stair = true;
     let mut wall = region(4, 2, [0, 0, 2, 1], None);
     wall.touches_border = true;
     wall.ink = true;
@@ -214,9 +216,15 @@ fn ink_regions_round_trip() {
     let regions = Regions::new(W, H, list).unwrap();
     let text = asset_bytes_of_regions(&dir, &labels, &regions, "ink");
     assert_eq!(text.matches("\"ink\":true").count(), 1, "{text}");
+    assert_eq!(text.matches("\"stair\":true").count(), 1, "{text}");
+    assert!(
+        !text.contains("\"ink\":false") && !text.contains("\"stair\":false"),
+        "flags are written only when set"
+    );
     let loaded = load_analysis(&dir, 2).unwrap();
     assert_eq!(loaded.regions, regions);
     assert!(loaded.regions.get(4).unwrap().ink);
+    assert!(loaded.regions.get(1).unwrap().stair);
     fs::remove_dir_all(&dir).unwrap();
 }
 

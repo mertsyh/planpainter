@@ -37,7 +37,7 @@ Transport is stdio, newline-delimited JSON-RPC 2.0 (protocol versions `2025-06-1
 | `list_projects` | — | `projects[]` (`project`, `name`, `revision`), `truncated` |
 | `inspect_project` | `project*` | pages (1-based) with size in points, rotation, UserUnit |
 | `analyze_page` | `project*`, `page`, `dpi` (≤ 600), `barriers` (lines `[x0,y0,x1,y1]`), `min_area_pt2` (4–10 000, default 100; lower it so stair treads and chairs become regions) | analysis header, counts, `proposals` (approve one by passing its barrier back) |
-| `list_regions` | `project*`, `revision`, `states` (candidate, fragment, merged, ink; default all), `offset`, `limit` (≤ 500) | paged regions: `id`, `state`, `parent`, `area_pt2`, `bbox_pt`, `anchor_pt`, `words` |
+| `list_regions` | `project*`, `revision`, `states` (candidate, fragment, merged, ink; default all), `kinds` (room, stair, furniture, strip, wall, symbol; default all), `offset`, `limit` (≤ 500) | paged regions: `id`, `state`, `kind`, `parent`, `area_pt2`, `bbox_pt`, `anchor_pt`, `words` |
 | `get_overview` | `project*`, `revision` | annotated image (≤ 1600 px) |
 | `get_region_preview` | `project*`, `region*`, `revision` | one region highlighted (≤ 512 px) |
 | `get_detail_view` | `project*`, `bbox*` (`[x0,y0,x1,y1]` page points), `revision` | close-up (≤ 1600 px, up to 4× enlarged): every region in the box, children and fragments included, tinted with its id; `bbox` shown, `px_per_pt` |
@@ -51,7 +51,7 @@ Transport is stdio, newline-delimited JSON-RPC 2.0 (protocol versions `2025-06-1
 | `get_scale` | `project*`, `page` | `scale` or null |
 | `set_scale` | `project*`, `page`, `ratio` with `source` (`detected`/`manual`) or `calibration` `{from, to, length_m}`, `expected_revision` | the scale |
 | `get_painted_preview` | `project*`, `page`, `layers` | painted image as exported (≤ 1600 px; add `annotations` to number the paints, for checking only), `legend`, `quality` |
-| `export` | `project*`, `stem*`, `format` (`png`/`tiff`/`pdf`), `page` and `layers` (png/tiff only; no `annotations`), `dpi` (≤ 600; default: the painted analysis resolution, at least 300), `ink` (pdf only: `neutral` turns coloured CAD pens grey, default; `original` keeps them) | `path` (`exports/…`), legend and quality, or the PDF check |
+| `export` | `project*`, `stem*`, `format` (`png`/`tiff`/`pdf`), `page` and `layers` (png/tiff only; no `annotations`), `dpi` (≤ 600; default: 300, lowered to fit the memory budget (about 260 for A1), never below the analysis resolution), `ink` (pdf only: `neutral` turns coloured CAD pens grey, default; `original` keeps them) | `path` (`exports/…`), legend and quality, or the PDF check |
 | `list_inbox` | `project*` | `files[]` (`file`, `bytes`) in `inbox/` |
 | `define_material` | `project*`, `file*`, `id*`, `tile_size_m*` (`[w, h]` metres), `category`, `origin_url`, `license`, `expected_revision` | the material, source `agent` |
 

@@ -610,7 +610,7 @@ impl Server {
         // Print resolution unless asked otherwise (task Q1).
         let dpi = match dpi {
             Some(d) => d,
-            None => engine.export_dpi(dir, page)?,
+            None => engine.export_dpi(dir, page, DEFAULT_BUDGET_BYTES)?,
         };
         let c = engine.compose_layers(
             dir,

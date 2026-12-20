@@ -139,6 +139,7 @@ pub(crate) fn add_ink_regions(
             kept: true,
             parent: None,
             ink: true,
+            stair: false,
         });
     }
     Ok(())
@@ -219,6 +220,7 @@ mod tests {
             kept: true,
             parent: None,
             ink: false,
+            stair: false,
         }]
     }
 

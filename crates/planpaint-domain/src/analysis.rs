@@ -31,6 +31,10 @@ pub struct Region {
     /// cut wall with its hatch or a column (task 4.12). Ink regions have no
     /// parent, are never a parent and are never rooms.
     pub ink: bool,
+    /// The region is a stair: its treads, and landings between flights,
+    /// merged into one (task V.1); a hint for painting (task Q2). Never set
+    /// together with `ink`.
+    pub stair: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +63,10 @@ pub enum RegionError {
         id: u32,
     },
     TooManyRegions,
+    /// A region flagged both ink and stair.
+    BadKind {
+        id: u32,
+    },
 }
 
 impl fmt::Display for RegionError {
@@ -72,6 +80,7 @@ impl fmt::Display for RegionError {
             Self::BadBorder { id } => write!(f, "region {id} has a wrong border flag"),
             Self::BadArea { id } => write!(f, "region {id} has an invalid area"),
             Self::TooManyRegions => write!(f, "more regions than u32 ids"),
+            Self::BadKind { id } => write!(f, "region {id} is both ink and a stair"),
         }
     }
 }
@@ -116,6 +125,9 @@ impl Regions {
             let edge = r.area > 0 && (x0 == 0 || y0 == 0 || x1 == width || y1 == height);
             if r.touches_border != edge {
                 return Err(RegionError::BadBorder { id: r.id });
+            }
+            if r.ink && r.stair {
+                return Err(RegionError::BadKind { id: r.id });
             }
         }
         // Parent eligibility, as produced by containment: both regions kept and
@@ -491,6 +503,7 @@ mod tests {
             kept: true,
             parent,
             ink: false,
+            stair: false,
         }
     }
 

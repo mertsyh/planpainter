@@ -16,7 +16,7 @@ use planpaint_domain::{Barrier, BarrierSource, Page, Point, Raster, RasterGrid, 
 use planpaint_raster::{Exterior, LabelMap};
 use std::collections::VecDeque;
 
-pub const CONFIDENCE_VERSION: &str = "planpaint-vision/confidence/3";
+pub const CONFIDENCE_VERSION: &str = "planpaint-vision/confidence/4";
 
 /// Thresholds in 1/100 pt (exact, like [`crate::Profile`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +54,45 @@ pub enum RegionState {
     Ink,
 }
 
+/// What a region probably is (task Q2): a hint for painting, from the
+/// segmentation flags, the containment hierarchy and the features. Like
+/// the state it is not a claim; the painter decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionKind {
+    /// A top-level space: room, hall, terrace, corridor.
+    Room,
+    /// Treads, and landings between flights, merged into one stair.
+    Stair,
+    /// A region inside another: furniture, a fixture, a symbol's interior.
+    Furniture,
+    /// A thin top-level region: hollow wall interior, parapet band, sill,
+    /// threshold, hatch strip.
+    Strip,
+    /// A large or solid ink region: cut wall with its hatch, column.
+    Wall,
+    /// A small ink region that is not a solid block: a dense symbol
+    /// (planter, post, figure).
+    Symbol,
+}
+
+/// Whether a word names a stair or a landing (Turkish or English).
+fn names_stair(word: &str) -> bool {
+    let w = word.to_lowercase();
+    ["merdiven", "sahanl", "stair", "landing"]
+        .iter()
+        .any(|k| w.contains(k))
+}
+
+/// Ink regions at least this large (pt²) are walls whatever their shape.
+pub const WALL_MIN_PT2: f64 = 500.0;
+/// Smaller ink regions are walls (columns) when at least this large and
+/// filling their box this much.
+pub const COLUMN_MIN_PT2: f64 = 150.0;
+pub const COLUMN_MIN_FILL: f64 = 0.9;
+/// ... and at least this thick (pt; 14 cm at 1:50), so handrails, sills
+/// and thresholds drawn as solid bars stay symbols.
+pub const COLUMN_MIN_SIDE_PT: f64 = 8.0;
+
 /// Features of one kept region that does not touch the page border,
 /// measured on its filled area (its pixels and everything it encloses).
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +115,7 @@ pub struct RegionFeatures {
     /// Verified gap proposals inside this region.
     pub proposals: u32,
     pub state: RegionState,
+    pub kind: RegionKind,
 }
 
 /// A suggested virtual wall across a narrow neck of one region.
@@ -335,10 +375,32 @@ fn assess_within(
             } else {
                 RegionState::Candidate
             };
+            let area_pt2 = cell_area[r.id as usize] as f64 / (scale * scale);
+            let bbox_fill = cell_area[r.id as usize] as f64 / box_area as f64;
+            let kind = if r.ink {
+                if area_pt2 >= WALL_MIN_PT2
+                    || (area_pt2 >= COLUMN_MIN_PT2
+                        && bbox_fill >= COLUMN_MIN_FILL
+                        && f64::from((r.bbox[2] - r.bbox[0]).min(r.bbox[3] - r.bbox[1])) / scale
+                            >= COLUMN_MIN_SIDE_PT)
+                {
+                    RegionKind::Wall
+                } else {
+                    RegionKind::Symbol
+                }
+            } else if r.stair {
+                RegionKind::Stair
+            } else if r.parent.is_some() {
+                RegionKind::Furniture
+            } else if state == RegionState::Fragment {
+                RegionKind::Strip
+            } else {
+                RegionKind::Room
+            };
             features.push(RegionFeatures {
                 region: r.id,
-                area_pt2: cell_area[r.id as usize] as f64 / (scale * scale),
-                bbox_fill: cell_area[r.id as usize] as f64 / box_area as f64,
+                area_pt2,
+                bbox_fill,
                 inscribed_pt: (max_d2 as f64).sqrt() / scale,
                 anchor: {
                     let (x, y) = win.xy(anchor_i);
@@ -349,6 +411,7 @@ fn assess_within(
                 words: Vec::new(),
                 proposals: found.len() as u32,
                 state,
+                kind,
             });
         }
         proposals.extend(found);
@@ -358,6 +421,13 @@ fn assess_within(
             && let Ok(i) = features.binary_search_by_key(id, |f| f.region)
         {
             features[i].words.push(words[k].text.clone());
+        }
+    }
+    // A room labelled as a stair or landing is a stair (task Q2): escape
+    // stairs whose treads did not merge still read as one.
+    for f in &mut features {
+        if f.kind == RegionKind::Room && f.words.iter().any(|w| names_stair(w)) {
+            f.kind = RegionKind::Stair;
         }
     }
     Ok(Assessment {
@@ -1096,6 +1166,7 @@ mod tests {
             kept: true,
             parent,
             ink: false,
+            stair: false,
         };
         let mut list = vec![Region {
             touches_border: true,

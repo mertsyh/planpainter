@@ -134,6 +134,9 @@ struct RegionDto {
     /// keep their bytes and older records read as free space.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     ink: bool,
+    /// Task Q2; written only when true, like `ink`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stair: bool,
 }
 
 fn invalid(m: impl Into<String>) -> Error {
@@ -349,6 +352,7 @@ fn encode_regions(regions: &Regions) -> Result<Vec<u8>> {
                 kept: r.kept,
                 parent: r.parent,
                 ink: r.ink,
+                stair: r.stair,
             })
             .collect(),
     };
@@ -374,6 +378,7 @@ fn decode_regions(bytes: &[u8]) -> Result<Regions> {
             kept: r.kept,
             parent: r.parent,
             ink: r.ink,
+            stair: r.stair,
         })
         .collect();
     Regions::new(dto.width, dto.height, list).map_err(|e| invalid(format!("regions: {e}")))

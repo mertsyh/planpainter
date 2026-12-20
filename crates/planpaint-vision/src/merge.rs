@@ -393,6 +393,8 @@ pub(crate) fn merge_fragments(
         .iter()
         .flat_map(|(_, s)| s.iter().copied())
         .collect();
+    // Treads of accepted stairs, flagged as stairs after grouping (task Q2).
+    let mut stair_cells: Vec<u32> = Vec::new();
     for (&k, v) in &runs {
         let s = stairs_uf.find(k);
         if !(evident(&s) || attached.contains(&s)) {
@@ -402,6 +404,7 @@ pub(crate) fn merge_fragments(
             uf.union(c, k);
         }
         uf.union(k, s);
+        stair_cells.extend(v);
     }
     for (n, stairs) in &landings {
         // All or nothing: a landing that cannot join one of its stairs (a
@@ -429,6 +432,9 @@ pub(crate) fn merge_fragments(
         for &m in members {
             map[m as usize] = keep;
         }
+    }
+    for &c in &stair_cells {
+        regions[map[c as usize] as usize - 1].stair = true;
     }
     if !any {
         return;
@@ -561,6 +567,13 @@ mod tests {
             "a room larger than the stair is never swallowed"
         );
         assert_eq!(seg.region(stair).bbox, [101, 31, 151, 65]);
+        assert!(seg.region(stair).stair, "flagged as a stair (task Q2)");
+        assert!(!seg.region(room).stair, "the room is not");
+        assert_eq!(
+            seg.regions.as_slice().iter().filter(|r| r.stair).count(),
+            1,
+            "only the merged stair is flagged"
+        );
         // Merged-away regions keep their ids with no pixels.
         assert!(
             seg.regions

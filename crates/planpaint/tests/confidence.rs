@@ -262,6 +262,12 @@ fn states_words_and_proposals_on_fixtures() {
                 "{name}: {}",
                 room.name
             );
+            assert_eq!(
+                holders[0].kind,
+                planpaint_vision::confidence::RegionKind::Room,
+                "{name}: {} is a room (task Q2)",
+                room.name
+            );
         }
         let _ = &r.seg;
     }

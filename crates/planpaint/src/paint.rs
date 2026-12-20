@@ -992,13 +992,17 @@ impl Engine {
     }
 }
 
-/// The resolution of the page's newest painted analysis, 150 if none.
-pub(crate) fn painted_dpi(dir: &Path, history: &History, page: usize) -> Result<f64> {
+/// The resolution of the page's newest painted analysis (150 if none), and
+/// its canvas size in pixels.
+pub(crate) fn painted_grid(dir: &Path, history: &History, page: usize) -> Result<(f64, u64)> {
     let mut last = None;
-    let dpis: BTreeMap<u64, (usize, f64)> = planpaint_store_fs::list_analyses(dir)
+    let grids: BTreeMap<u64, (usize, f64, u64)> = planpaint_store_fs::list_analyses(dir)
         .map_err(store_err)?
         .into_iter()
-        .map(|s| (s.revision, (s.page, s.dpi)))
+        .map(|s| {
+            let px = u64::from(s.width) * u64::from(s.height);
+            (s.revision, (s.page, s.dpi, px))
+        })
         .collect();
     for op in history.active() {
         if let Some(t) = op.kind.targets().first()
@@ -1006,33 +1010,57 @@ pub(crate) fn painted_dpi(dir: &Path, history: &History, page: usize) -> Result<
                 op.kind,
                 OperationKind::PaintSolid { .. } | OperationKind::PaintMaterial { .. }
             )
-            && let Some(&(p, d)) = dpis.get(&t.analysis_revision)
+            && let Some(&(p, d, px)) = grids.get(&t.analysis_revision)
             && p == page
         {
-            last = Some(d);
+            last = Some((d, px));
         }
     }
-    Ok(last.unwrap_or(150.0))
+    Ok(last.unwrap_or((150.0, 0)))
 }
 
-/// Lowest default resolution of an export (task Q1): print quality, so
+/// The resolution of the page's newest painted analysis, 150 if none.
+pub(crate) fn painted_dpi(dir: &Path, history: &History, page: usize) -> Result<f64> {
+    Ok(painted_grid(dir, history, page)?.0)
+}
+
+/// Preferred default resolution of an export (task Q1): print quality, so
 /// paint edges drawn from a 150 dpi analysis are refined against the page
 /// rendered at the export resolution instead of being enlarged pixels.
 pub const EXPORT_MIN_DPI: u32 = 300;
 
-/// The resolution an export uses when none is given: the page's painted
-/// analysis resolution, at least [`EXPORT_MIN_DPI`].
-pub(crate) fn export_dpi(dir: &Path, history: &History, page: usize) -> Result<u32> {
-    let d = painted_dpi(dir, history, page)?;
-    Ok((d.ceil() as u32).max(EXPORT_MIN_DPI))
+/// Bytes per pixel an export default is sized for: the largest composition
+/// (the PDF export's grid, page and overlay buffers) needs about 19.
+const EXPORT_BYTES_PER_PIXEL: u64 = 20;
+
+/// The resolution an export uses when none is given: [`EXPORT_MIN_DPI`],
+/// lowered so the page fits `budget_bytes` (an A1 sheet in the default
+/// budget gets about 290 dpi), but never below the painted analysis
+/// resolution.
+pub(crate) fn export_dpi(
+    dir: &Path,
+    history: &History,
+    page: usize,
+    budget_bytes: u64,
+) -> Result<u32> {
+    let (d, px) = painted_grid(dir, history, page)?;
+    let analysis = d.ceil() as u32;
+    let mut want = EXPORT_MIN_DPI.max(analysis);
+    if px > 0 {
+        // Pixels grow with the square of the dpi.
+        let fits = (budget_bytes / EXPORT_BYTES_PER_PIXEL) as f64 / px as f64;
+        let cap = (d * fits.sqrt()).floor() as u32;
+        want = want.min(cap.max(analysis));
+    }
+    Ok(want)
 }
 
 impl Engine {
     /// The resolution [`Engine::compose_layers`] should use for an export of
     /// `page` when the caller gives none (see [`EXPORT_MIN_DPI`]).
-    pub fn export_dpi(&self, dir: &Path, page: usize) -> Result<u32> {
+    pub fn export_dpi(&self, dir: &Path, page: usize, budget_bytes: u64) -> Result<u32> {
         let (history, _) = planpaint_store_fs::load_history_at(dir).map_err(history_err)?;
-        export_dpi(dir, &history, page)
+        export_dpi(dir, &history, page, budget_bytes)
     }
 }
 

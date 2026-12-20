@@ -59,7 +59,8 @@ commands:
       exports/<STEM>.<ext> (default layers: drawing,solid,material).
       pdf: the source PDF with every page's paint as a vector overlay,
       reopened and checked, to exports/<STEM>.pdf (default STEM painted).
-      Without --dpi, export uses the painted analysis resolution, at least 300.
+      Without --dpi, export uses 300 dpi, lowered to fit the memory budget
+      (about 260 for A1) but never below the analysis resolution.
 
 options:
   --json        machine-readable output
@@ -404,9 +405,10 @@ fn summary(r: &AnalysisReport) -> String {
     {
         text.push_str(&format!(
             "
-  region {:>5}: {:<9} {:>10.1} pt2  bbox {:?}  words {:?}",
+  region {:>5}: {:<9} {:<9} {:>10.1} pt2  bbox {:?}  words {:?}",
             f.id,
             format!("{:?}", f.state).to_lowercase(),
+            f.kind.name(),
             f.area_pt2,
             f.bbox_pt,
             f.words

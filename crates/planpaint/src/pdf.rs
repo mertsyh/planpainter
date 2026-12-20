@@ -414,7 +414,7 @@ impl Engine {
             let left = budget_bytes.saturating_sub(held);
             let page_dpi = match dpi {
                 Some(d) => d,
-                None => crate::paint::export_dpi(dir, &history, page)?,
+                None => crate::paint::export_dpi(dir, &history, page, budget_bytes)?,
             };
             let p = self.prepare(dir, &history, page, Some(page_dpi), layers, extra, left)?;
             let grid = u64::from(p.base.width()) * u64::from(p.base.height()) * (4 + extra);
@@ -456,7 +456,7 @@ impl Engine {
                     }
                     let page_dpi = match dpi {
                         Some(d) => d,
-                        None => crate::paint::export_dpi(dir, &history, page)?,
+                        None => crate::paint::export_dpi(dir, &history, page, budget_bytes)?,
                     };
                     let p = self.prepare(
                         dir,
