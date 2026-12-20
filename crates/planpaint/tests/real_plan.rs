@@ -232,8 +232,9 @@ fn real_plan_matches_its_labelled_truth() {
         assert!(result.passed(), "{PLAN}: {:#?}", result.differences);
     }
 
-    // Known failures found by the maintainer's labels, asserted so the
-    // baseline cannot silently mean something else.
+    // The maintainer's labels, asserted so the baseline cannot silently mean
+    // something else. Task V.1: door swings and stair treads no longer split
+    // rooms; 398 (a fixture against the wall of 397) is still its own region.
     let room = |name: &str| {
         let i = names.iter().position(|n| n == name).unwrap();
         report
@@ -243,14 +244,11 @@ fn real_plan_matches_its_labelled_truth() {
             .find(|r| usize::from(r.label - LABEL_FIRST_ROOM) == i)
             .unwrap()
     };
-    assert!(
-        room("banyo").fragments >= 1,
-        "the door swing splits the bathroom"
-    );
-    assert!(
-        room("merdiven").fragments >= 30,
-        "stair treads shatter the stair"
-    );
+    for name in ["banyo", "merdiven", "oda-171", "ic-alan-17"] {
+        assert_eq!(room(name).fragments, 0, "{name} is whole");
+        assert!(room(name).iou > 0.99, "{name} is whole");
+    }
+    assert_eq!(report.regions.merged_rooms, 0, "no rooms merged together");
     assert!(
         room("teras").iou > 0.9,
         "furniture stays inside the terrace"

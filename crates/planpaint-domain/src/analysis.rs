@@ -15,7 +15,8 @@ use std::fmt;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Region {
     pub id: u32,
-    /// Pixels of the region as segmented. For a dropped region
+    /// Pixels of the region as segmented; 0 for a region merged into another
+    /// (door swing, stair tread; task V.1). For a dropped region
     /// (`kept == false`) those pixels carry label 0 in the label map.
     pub area: u64,
     /// `[x0, y0, x1, y1)` in canvas pixels; all zero when `area` is 0.

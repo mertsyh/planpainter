@@ -16,7 +16,7 @@ use planpaint_domain::{Barrier, BarrierSource, Page, Point, Raster, RasterGrid, 
 use planpaint_raster::{Exterior, LabelMap};
 use std::collections::VecDeque;
 
-pub const CONFIDENCE_VERSION: &str = "planpaint-vision/confidence/1";
+pub const CONFIDENCE_VERSION: &str = "planpaint-vision/confidence/2";
 
 /// Thresholds in 1/100 pt (exact, like [`crate::Profile`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,6 +309,7 @@ fn assess_within(
 
         let found = if t.beyond_gap(max_d2) {
             gaps(
+                labels,
                 r.id,
                 r.touches_border,
                 &win,
@@ -453,6 +454,7 @@ fn components(win: &Window, set: &[bool]) -> (Vec<u32>, Vec<u64>, Vec<usize>) {
 ///    by two doors) nothing is proposed.
 #[allow(clippy::too_many_arguments)]
 fn gaps(
+    labels: &LabelMap,
     region: u32,
     open: bool,
     win: &Window,
@@ -538,6 +540,9 @@ fn gaps(
         if (to.0 - from.0).hypot(to.1 - from.1) > 2.0 * r + 4.0 {
             continue;
         }
+        if !square_ends(labels, region, from, to, r) {
+            continue;
+        }
         let from = to_page.apply(Point::<Raster>::new(from.0, from.1));
         let to = to_page.apply(Point::<Raster>::new(to.0, to.1));
         let Ok(barrier) = Barrier::new(from, to, BarrierSource::Agent) else {
@@ -558,6 +563,43 @@ fn gaps(
         });
     }
     Ok(out)
+}
+
+/// Whether the cut meets the ink square at both ends (task V.2): a door
+/// opening runs from wall end to wall end, or square to a wall face, so the
+/// region continues on both sides of the cut at each end. On the region's
+/// own pixels (not its filled area, which can hold whole rooms it
+/// surrounds): from the first region pixel at each end (at most 4 px in from the end), every step of
+/// 1..=s pixels perpendicular to the cut, both ways, must stay in the region,
+/// with s = max(2, round(r / 8)). A cut that slants across a wall face, as
+/// across an open-plan neck between two offset walls, hits the face within a
+/// few pixels and is not proposed.
+fn square_ends(labels: &LabelMap, region: u32, from: (f64, f64), to: (f64, f64), r: f64) -> bool {
+    let len = (to.0 - from.0).hypot(to.1 - from.1);
+    if len == 0.0 {
+        return false;
+    }
+    let u = ((to.0 - from.0) / len, (to.1 - from.1) / len);
+    let n = (-u.1, u.0);
+    let steps = (r / 8.0).round().max(2.0) as i32;
+    let at = |x: f64, y: f64| -> bool {
+        if !(x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0) {
+            return false;
+        }
+        labels.get(x.floor() as u32, y.floor() as u32) == Some(region)
+    };
+    [(from, 1.0), (to, -1.0)].into_iter().all(|(e, dir)| {
+        let Some(p) = (0..=4).map(f64::from).find_map(|t| {
+            let p = (e.0 + dir * u.0 * t, e.1 + dir * u.1 * t);
+            at(p.0, p.1).then_some(p)
+        }) else {
+            return false;
+        };
+        (1..=steps).all(|s| {
+            let s = f64::from(s);
+            at(p.0 + n.0 * s, p.1 + n.1 * s) && at(p.0 - n.0 * s, p.1 - n.1 * s)
+        })
+    })
 }
 
 /// Principal axis of the seam pixel centres, from end to end, extended by
@@ -659,6 +701,8 @@ mod tests {
             ink_threshold: 128,
             close_radius: 0,
             min_area: 20,
+            separator: 0,
+            tread_max: 0,
         }
     }
 
@@ -899,7 +943,14 @@ mod tests {
             height: h as u32,
         };
         let t = Thresholds::new(&ConfidenceProfile::DEFAULT, 72.0).unwrap();
+        let labels = LabelMap::new(
+            w as u32,
+            h as u32,
+            inside.iter().map(|&v| u32::from(v)).collect(),
+        )
+        .unwrap();
         gaps(
+            &labels,
             1,
             false,
             &win,
@@ -911,6 +962,28 @@ mod tests {
             &mut Budget(u64::MAX),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn slanted_necks_between_offset_walls_are_not_proposed() {
+        // Task V.2 (`ezgi-cati` region 17): two open-plan areas overlapping
+        // in an offset neck, whose narrowest crossing slants across a wall
+        // face. Before V.2 both were proposed (44.4 pt wide).
+        for (ox, oy) in [(20, 35), (35, 20)] {
+            let found = gaps_on(
+                260,
+                260,
+                &[[1, 100, 120, 259], [120 - ox, 1, 259, 100 + oy]],
+            );
+            assert!(found.is_empty(), "{ox} {oy}: {found:?}");
+        }
+        // A square neck (a doorway between two wall ends) is still proposed.
+        let door = gaps_on(
+            260,
+            260,
+            &[[1, 1, 120, 259], [140, 1, 259, 259], [119, 100, 141, 130]],
+        );
+        assert_eq!(door.len(), 1, "{door:?}");
     }
 
     #[test]

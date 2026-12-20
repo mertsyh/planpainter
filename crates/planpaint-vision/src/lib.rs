@@ -6,7 +6,8 @@
 //! optional closing by exact Euclidean dilation of radius `r` → 4-connected
 //! labelling of free space → regrow into the dilation ring without crossing
 //! original ink → regions touching the canvas border are "outside" → small
-//! regions dropped → containment hierarchy (a region enclosed by another
+//! regions dropped → door swings and stair treads merged into whole regions
+//! ([`merge`], task V.1) → containment hierarchy (a region enclosed by another
 //! region's outer boundary is its child).
 //!
 //! Deterministic: decisions use integers only (the distance transform is exact),
@@ -19,11 +20,12 @@ use std::fmt;
 
 pub mod confidence;
 pub mod edit;
+mod merge;
 pub mod paint;
 pub mod preview;
 
 /// Version of this algorithm; part of the analysis identity (task 2.3).
-pub const ALGORITHM_VERSION: &str = "planpaint-vision/segment/1";
+pub const ALGORITHM_VERSION: &str = "planpaint-vision/segment/2";
 
 /// Largest dpi accepted for analysis.
 pub const MAX_DPI: u32 = 10_000;
@@ -42,7 +44,22 @@ pub struct Params {
     pub close_radius: u32,
     /// Regions smaller than this many pixels are dropped (noise, hatch cells).
     pub min_area: u32,
+    /// Thickest ink run, in pixels, that counts as a thin line between two
+    /// regions when merging door swings and stair treads (task V.1); 0 turns
+    /// merging off.
+    pub separator: u32,
+    /// Widest strip, in pixels, that can be a stair tread (task V.1).
+    pub tread_max: u32,
 }
+
+/// Thin-line thickness for fragment merging, in 1/100 pt: 1.5 pt (about
+/// 0.5 mm), so hairlines and single CAD pens count and wall pairs do not.
+/// Part of the algorithm (version `segment/2`), not of the profile.
+pub const SEPARATOR_CPT: u32 = 150;
+
+/// Widest stair tread on paper, in 1/100 pt: 18 pt (6.35 mm), a 30 cm tread
+/// at 1:50 or coarser scales, narrower than any room drawn at those scales.
+pub const TREAD_MAX_CPT: u32 = 1800;
 
 /// Preprocessing profile in page units, independent of the render resolution
 /// (task 2.2). Lengths are integers so the profile has one exact byte form for
@@ -89,6 +106,10 @@ impl Profile {
             ink_threshold: self.ink_threshold,
             close_radius: u32::try_from(radius).map_err(|_| VisionError::InvalidDpi)?,
             min_area: u32::try_from(area).map_err(|_| VisionError::InvalidDpi)?,
+            separator: u32::try_from((2 * u128::from(SEPARATOR_CPT) * dpi + 7200) / 14400)
+                .map_err(|_| VisionError::InvalidDpi)?,
+            tread_max: u32::try_from((2 * u128::from(TREAD_MAX_CPT) * dpi + 7200) / 14400)
+                .map_err(|_| VisionError::InvalidDpi)?,
         })
     }
 
@@ -387,8 +408,42 @@ fn edt_1d(f: &[u64], d: &mut [u64]) {
     }
 }
 
+/// Draws `barriers` into `image` (see [`apply_barriers`]) and segments it;
+/// fragment merging never crosses a barrier line.
+pub fn segment_with_barriers(
+    image: &mut Gray8,
+    grid: &RasterGrid,
+    barriers: &[Barrier],
+    p: Params,
+) -> Result<Segmentation, VisionError> {
+    apply_barriers(image, grid, barriers)?;
+    if barriers.is_empty() {
+        return segment_masked(image, p, None);
+    }
+    let w = image.width() as usize;
+    let mut blocked = vec![false; w * image.height() as usize];
+    for b in barriers {
+        for (x, y) in barrier_cells(grid, b) {
+            if x < image.width() && y < image.height() {
+                blocked[y as usize * w + x as usize] = true;
+            }
+        }
+    }
+    segment_masked(image, p, Some(&blocked))
+}
+
 /// Segments the free space of `image` (intensity, 0 = black).
 pub fn segment(image: &Gray8, p: Params) -> Result<Segmentation, VisionError> {
+    segment_masked(image, p, None)
+}
+
+/// [`segment`] where `blocked` pixels (barrier lines) are never a thin line
+/// for fragment merging.
+fn segment_masked(
+    image: &Gray8,
+    p: Params,
+    blocked: Option<&[bool]>,
+) -> Result<Segmentation, VisionError> {
     if p.ink_threshold == 0 {
         return Err(VisionError::ZeroInkThreshold);
     }
@@ -532,6 +587,15 @@ pub fn segment(image: &Gray8, p: Params) -> Result<Segmentation, VisionError> {
             *l = 0;
         }
     }
+    merge::merge_fragments(
+        &mut labels,
+        wu,
+        hu,
+        &mut regions,
+        p.separator,
+        p.tread_max,
+        blocked,
+    );
 
     let labels = LabelMap::new(w, h, labels).map_err(|e| VisionError::Raster(format!("{e:?}")))?;
     let canvas = u64::from(w) * u64::from(h);
@@ -697,6 +761,8 @@ mod tests {
                 ink_threshold: 128,
                 close_radius: 0,
                 min_area: 4,
+                separator: 0,
+                tread_max: 0,
             },
         )
         .unwrap();
@@ -742,6 +808,8 @@ mod tests {
             ink_threshold: 128,
             close_radius: r,
             min_area: 4,
+            separator: 0,
+            tread_max: 0,
         };
         let leak = segment(&image(&cov, w, h), p(1)).unwrap();
         assert_eq!(leak.rooms().len(), 1, "gap of 4 px is not sealed by r=1");
@@ -766,7 +834,9 @@ mod tests {
             Params {
                 ink_threshold: 128,
                 close_radius: 3,
-                min_area: 434
+                min_area: 434,
+                separator: 3,
+                tread_max: 38
             }
         );
         assert_eq!(
@@ -826,6 +896,8 @@ mod tests {
             ink_threshold: 0,
             close_radius: 0,
             min_area: 1,
+            separator: 0,
+            tread_max: 0,
         };
         assert_eq!(segment(&img, p), Err(VisionError::ZeroInkThreshold));
         // A white canvas is one free region touching the border: no rooms.
@@ -904,6 +976,8 @@ mod tests {
             ink_threshold: 128,
             close_radius: r,
             min_area: 4,
+            separator: 0,
+            tread_max: 0,
         };
         let base = image(&cov, w, h);
         assert_eq!(segment(&base, p(0)).unwrap().rooms().len(), 1, "gap merges");
@@ -1006,6 +1080,8 @@ mod tests {
             ink_threshold: 128,
             close_radius: 0,
             min_area: 1,
+            separator: 0,
+            tread_max: 0,
         };
         let start = std::time::Instant::now();
         let seg = segment(&dots(1790), p).unwrap();
@@ -1042,6 +1118,8 @@ mod tests {
             ink_threshold: 128,
             close_radius: 0,
             min_area: 1,
+            separator: 0,
+            tread_max: 0,
         };
         let seg = segment(&image(&cov, w, h), p).unwrap();
         let regions = seg.regions.as_slice();

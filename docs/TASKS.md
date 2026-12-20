@@ -108,12 +108,11 @@ Goal: an MCP client completes a sample colouring workflow without touching pixel
 ## Vision follow-ups (after Phase 4)
 
 Agreed with the maintainer on 2026-12-17: the room-splitting errors found in 2.11 are fixed after Phase 4, measured against the maintainer's labelled truth for `ezgi-cati.pdf` and the fixture goldens.
-- [ ] V.1 Door-swing arcs and stair treads must not split rooms: the stair one region (today 32 fragments, IoU 0.44), the bathroom and rooms 171, 17 and 397 whole; no regression on the fixtures.
-- [ ] V.2 Gap proposals checked against real plans: the false barrier in region 17 must go.
+- [x] V.1 Door-swing arcs and stair treads no longer split rooms (`planpaint-vision/segment/2`, `crates/planpaint-vision/src/merge.rs`): after small regions are dropped, a quarter-disc region joins the larger, off-border neighbour it shares the longest thin line (≤ 1.5 pt) with; runs of ≥ 3 equal strip cells no wider than a tread (18 pt) form a stair, merged only with evidence (two runs of ≥ 4 cells, a run of ≥ 8, or a landing joining two flights); a landing or well that ends two runs which do not touch each other joins them when it is no larger than the stair. Pairs a barrier separates are never grouped, directly or through other regions; merged-away ids stay with area 0. `ezgi-cati`: mean IoU 0.931 -> 0.993, fragments 37 -> 1, no merges; banyo, merdiven, oda-171 and ic-alan-17 whole. Fixture goldens unchanged except the version string. Codex review (`docs/CODEX_V1_REVIEW.md`): 4 High and 3 more from the fix check, fixed; one barrier edge case (L-shaped seal) in the backlog. Still open: 398 (a fixture against the wall of 397) is its own region; the synthetic apartment fixture keeps its 58-fragment room.
+- [x] V.2 Gap proposals must meet the ink square at both ends (`planpaint-vision/confidence/2`, `square_ends`): stepping a few pixels perpendicular to the cut from each end must stay on the region's own pixels, so a cut that slants across a wall face (an open-plan neck between offset walls) is dropped. The false barrier in `ezgi-cati` region 17 is gone (region 17 is a candidate, 0 proposals); doorways between wall ends are still proposed. Corner-to-corner 45° necks are still proposed (ambiguous).
 
 **Backlog from Phase 2**
-- Door-swing arcs and stair treads split rooms (task 2.11); until fixed, a paint target may list several regions.
-- The gap proposal in a real plan was a false positive (task 2.11).
+- Codex V.1 partial item: a barrier sealing an L-shaped opening that no scan line crosses is not recorded as separating the two regions.
 - Codex 2E partial items: link swaps during a tool call; segmentation buffers before the component cap (before public beta).
 
 ## Task reporting format

@@ -507,8 +507,8 @@ impl Engine {
                 "render size differs from its canvas",
             ));
         }
-        planpaint_vision::apply_barriers(&mut image, &grid, &barriers).map_err(vision_err)?;
-        let seg = planpaint_vision::segment(&image, seg_params).map_err(vision_err)?;
+        let seg = planpaint_vision::segment_with_barriers(&mut image, &grid, &barriers, seg_params)
+            .map_err(vision_err)?;
         // Assess and draw before publishing, so a failure leaves no revision
         // behind (Codex 2E review).
         let assessment = assess(&seg.labels, &seg.regions, &grid, &words)?;

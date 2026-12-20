@@ -533,6 +533,8 @@ mod tests {
             ink_threshold: 128,
             close_radius: 0,
             min_area: 20,
+            separator: 0,
+            tread_max: 0,
         };
         let seg = segment(&image, p).unwrap();
         let a = assess(
