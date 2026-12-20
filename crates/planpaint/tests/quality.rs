@@ -63,7 +63,9 @@ fn painting_all_rooms_is_measured_against_truth() {
         let targets: Vec<u32> = a
             .regions
             .iter()
-            .filter(|r| r.parent.is_none() && r.state != RegionState::Fragment)
+            .filter(|r| {
+                r.parent.is_none() && !matches!(r.state, RegionState::Fragment | RegionState::Ink)
+            })
             .map(|r| r.id)
             .collect();
         engine

@@ -130,6 +130,10 @@ struct RegionDto {
     touches_border: bool,
     kept: bool,
     parent: Option<u32>,
+    /// Task 4.12; written only when true, so records without ink regions
+    /// keep their bytes and older records read as free space.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ink: bool,
 }
 
 fn invalid(m: impl Into<String>) -> Error {
@@ -344,6 +348,7 @@ fn encode_regions(regions: &Regions) -> Result<Vec<u8>> {
                 touches_border: r.touches_border,
                 kept: r.kept,
                 parent: r.parent,
+                ink: r.ink,
             })
             .collect(),
     };
@@ -368,6 +373,7 @@ fn decode_regions(bytes: &[u8]) -> Result<Regions> {
             touches_border: r.touches_border,
             kept: r.kept,
             parent: r.parent,
+            ink: r.ink,
         })
         .collect();
     Regions::new(dto.width, dto.height, list).map_err(|e| invalid(format!("regions: {e}")))

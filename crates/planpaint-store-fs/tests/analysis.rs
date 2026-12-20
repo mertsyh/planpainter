@@ -55,6 +55,7 @@ fn region(id: u32, area: u64, bbox: [u32; 4], parent: Option<u32>) -> Region {
         touches_border: false,
         kept: true,
         parent,
+        ink: false,
     }
 }
 
@@ -191,6 +192,46 @@ fn round_trip_dedupe_and_immutability() {
     assert_eq!(list[1].region_count, 3);
     assert_eq!(list[1].source, source(&dir));
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Task 4.12: the ink flag round-trips and is written only when set, so
+/// records without ink regions keep their bytes.
+#[test]
+fn ink_regions_round_trip() {
+    let dir = project("ink");
+    let (mut labels, regions) = sample();
+    let plain = asset_bytes_of_regions(&dir, &labels, &regions, "plain");
+    assert!(!plain.contains("ink"), "{plain}");
+    let mut list = regions.into_vec();
+    let mut wall = region(4, 2, [0, 0, 2, 1], None);
+    wall.touches_border = true;
+    wall.ink = true;
+    list.push(wall);
+    let mut data = labels.into_data();
+    data[0] = 4;
+    data[1] = 4;
+    labels = LabelMap::new(W, H, data).unwrap();
+    let regions = Regions::new(W, H, list).unwrap();
+    let text = asset_bytes_of_regions(&dir, &labels, &regions, "ink");
+    assert_eq!(text.matches("\"ink\":true").count(), 1, "{text}");
+    let loaded = load_analysis(&dir, 2).unwrap();
+    assert_eq!(loaded.regions, regions);
+    assert!(loaded.regions.get(4).unwrap().ink);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Saves an analysis with parameters `params` and returns its regions asset.
+fn asset_bytes_of_regions(
+    dir: &Path,
+    labels: &LabelMap,
+    regions: &Regions,
+    params: &str,
+) -> String {
+    let rev = save_analysis(dir, &identity(dir, params), labels, regions).unwrap();
+    let record = fs::read_to_string(dir.join("analyses").join(format!("{rev}.json"))).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&record).unwrap();
+    let sha = v["regions_sha256"].as_str().unwrap();
+    fs::read_to_string(dir.join("assets").join(format!("{sha}.json"))).unwrap()
 }
 
 #[test]

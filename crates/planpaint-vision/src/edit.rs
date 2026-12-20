@@ -356,6 +356,7 @@ mod tests {
             touches_border: false,
             kept: true,
             parent,
+            ink: false,
         }
     }
 

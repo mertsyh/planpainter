@@ -473,6 +473,7 @@ mod tests {
             min_area: 20,
             separator,
             tread_max: 20,
+            ink_min: 0,
         }
     }
 

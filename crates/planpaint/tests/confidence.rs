@@ -124,12 +124,13 @@ fn export_overview(work: &std::path::Path, name: &str, r: &Run) {
     }
 }
 
-fn states(a: &Assessment) -> [usize; 3] {
+fn states(a: &Assessment) -> [usize; 4] {
     let n = |s| a.regions.iter().filter(|f| f.state == s).count();
     [
         n(RegionState::Candidate),
         n(RegionState::Fragment),
         n(RegionState::Merged),
+        n(RegionState::Ink),
     ]
 }
 
@@ -206,7 +207,7 @@ fn states_words_and_proposals_on_fixtures() {
         export_overview(&work, name, &r);
         let a = &r.assessment;
         let owner = majority(&r);
-        let mut by_truth: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
+        let mut by_truth: BTreeMap<&str, [usize; 4]> = BTreeMap::new();
         for f in &a.regions {
             let t = owner[&f.region];
             let key = if t == LABEL_WALL {
@@ -222,11 +223,12 @@ fn states_words_and_proposals_on_fixtures() {
                 RegionState::Candidate => 0,
                 RegionState::Fragment => 1,
                 RegionState::Merged => 2,
+                RegionState::Ink => 3,
             };
             by_truth.entry(key).or_default()[k] += 1;
         }
         eprintln!(
-            "{name}: states [cand, frag, merged] {:?}; by truth {:?}; proposals {}",
+            "{name}: states [cand, frag, merged, ink] {:?}; by truth {:?}; proposals {}",
             states(a),
             by_truth,
             a.proposals.len()

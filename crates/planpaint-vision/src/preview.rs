@@ -535,6 +535,7 @@ mod tests {
             min_area: 20,
             separator: 0,
             tread_max: 0,
+            ink_min: 0,
         };
         let seg = segment(&image, p).unwrap();
         let a = assess(

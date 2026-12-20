@@ -85,7 +85,11 @@ fn analyze_approve_and_list() {
     assert_eq!(first["revision"], 1);
     assert_eq!(first["page"], 1, "1-based like the command line");
     assert_eq!(first["dpi"], 150.0);
-    assert_eq!(states(&first), ["merged"]);
+    assert_eq!(
+        states(&first),
+        ["merged", "ink"],
+        "the walls are one ink region"
+    );
     assert_eq!(
         first["regions"][0]["words"],
         serde_json::json!(["LEFT", "RIGHT"])
@@ -119,7 +123,7 @@ fn analyze_approve_and_list() {
         .join(",");
     let second = ok(&["analyze", p, "--barrier", &arg, "--json"]);
     assert_eq!(second["revision"], 2);
-    assert_eq!(states(&second), ["candidate", "candidate"]);
+    assert_eq!(states(&second), ["candidate", "candidate", "ink"]);
     assert_eq!(second["proposals"], serde_json::json!([]));
     assert_eq!(second["barriers"], serde_json::json!([barrier]));
     let words: Vec<&Value> = second["regions"]
@@ -130,7 +134,11 @@ fn analyze_approve_and_list() {
         .collect();
     assert_eq!(
         words,
-        [&serde_json::json!(["LEFT"]), &serde_json::json!(["RIGHT"])]
+        [
+            &serde_json::json!(["LEFT"]),
+            &serde_json::json!(["RIGHT"]),
+            &serde_json::json!([])
+        ]
     );
 
     // The same barrier reversed and given twice is the same analysis, and

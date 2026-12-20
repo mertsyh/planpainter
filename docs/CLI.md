@@ -53,7 +53,7 @@ planpaint paint D:\p\roof --region 17 --material oak --rotation 45 --scale-perce
 | `inspect <dir>` | — | as `create` |
 | `render <dir> [--page] [--dpi] [--tile]` | render cache | `page`, `dpi`, `width`, `height` |
 | `export-png <dir> [--page] [--dpi] [--tile] [--out]` | `exports/` | `path`, `page`, `dpi` |
-| `analyze <dir> [--page] [--dpi] [--barrier X0,Y0,X1,Y1]...` | analysis revision, overview PNG | analysis report: `revision`, `page`, `dpi`, `regions[]` (`id`, `state` candidate/fragment/merged, `parent`, `area_pt2`, `bbox_pt`, `anchor_pt`, `words`), `proposals[]` (`barrier`), `overview` |
+| `analyze <dir> [--page] [--dpi] [--barrier X0,Y0,X1,Y1]...` | analysis revision, overview PNG | analysis report: `revision`, `page`, `dpi`, `regions[]` (`id`, `state` candidate/fragment/merged/ink, `parent`, `area_pt2`, `bbox_pt`, `anchor_pt`, `words`), `proposals[]` (`barrier`), `overview` |
 | `regions <dir> [--revision R] [--preview ID]` | preview PNG with `--preview` | analysis report, or `path` |
 | `scale <dir> [--page] [--ratio N [--source declared\|manual] \| --calibrate X0,Y0,X1,Y1 --length-m L]` | with a setter | `scale` (or the set scale: `op`, `source`, `denominator`, `meters_per_point`) |
 | `material <dir> [--id --texture --tile-m W,H [--category] [--license]]` | with `--id` | `materials[]`, or the defined material (`op`, `id`, `texture_sha256`, `texture_px`, `tile_size_m`, `source`, `license`, `defaults`) |

@@ -360,6 +360,7 @@ impl Server {
                 RegionState::Candidate,
                 RegionState::Fragment,
                 RegionState::Merged,
+                RegionState::Ink,
             ],
             Some(Value::Array(list)) => list
                 .iter()
@@ -367,7 +368,8 @@ impl Server {
                     Some("candidate") => Ok(RegionState::Candidate),
                     Some("fragment") => Ok(RegionState::Fragment),
                     Some("merged") => Ok(RegionState::Merged),
-                    _ => Err(input("states may hold candidate, fragment and merged")),
+                    Some("ink") => Ok(RegionState::Ink),
+                    _ => Err(input("states may hold candidate, fragment, merged and ink")),
                 })
                 .collect::<Result<_, _>>()?,
             _ => return Err(input("states must be an array")),
@@ -485,6 +487,7 @@ fn header(project: &str, r: &AnalysisReport) -> Value {
             "candidate": count(RegionState::Candidate),
             "fragment": count(RegionState::Fragment),
             "merged": count(RegionState::Merged),
+            "ink": count(RegionState::Ink),
         },
     })
 }
@@ -539,8 +542,8 @@ fn analysis_tools(project: &Value, revision: &Value) -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "project": project,
                 "revision": revision,
-                "states": {"type": "array", "items": {"enum": ["candidate", "fragment", "merged"]},
-                    "default": ["candidate", "fragment", "merged"]},
+                "states": {"type": "array", "items": {"enum": ["candidate", "fragment", "merged", "ink"]},
+                    "default": ["candidate", "fragment", "merged", "ink"]},
                 "offset": {"type": "integer", "minimum": 0, "default": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": DEFAULT_LIMIT}
             }, "required": ["project"], "additionalProperties": false}
@@ -572,7 +575,7 @@ fn analysis_tools(project: &Value, revision: &Value) -> Value {
 }
 
 /// How an agent should work with PlanPaint (D-024 amendment, 2026-12-18).
-const INSTRUCTIONS: &str = "PlanPaint finds the enclosed shapes of architectural plan PDFs and paints them. You are the designer: look at the plan, decide what every region is (room, terrace, stair, landing, door swing, furniture, fixture, planter, shaft) and paint the whole plan consistently, as you would in an image editor. Region states (candidate, fragment, merged) are only hints from the segmenter; you may paint any region. Workflow: list_projects; analyze_page; get_overview for the whole page, then get_detail_view on each part to read the ids of small regions (stair treads, chairs, tables, counters, fixtures); if small shapes stay white and unnumbered there, analyze_page again with a lower min_area_pt2 (for example 20); list_regions for areas and parents. Paint floors and stairs together with their fragments so a space reads as one surface; a stair is painted as a whole, tread by tread. Furniture and fixtures are children of the floor they stand on: paint them deliberately (exclude them with children to keep them white, or give them their own colour). paint_batch paints many targets in one revision; undo with count reverses a whole batch. Materials need set_scale; to add one, save a texture into the project's inbox/ with your own tools, then define_material. Check get_painted_preview's quality report, then export. Style (docs/PAINTING_STYLE.md): the user's instructions, approved references and the project's last approved palette come first; otherwise use Style 3, a coloured presentation with photo textures at real scale (greyscale only when the user chooses it). Style 3 targets (sRGB): terraces, corridors and halls light marble in an 80 x 80 cm checker of 232,232,229 and 211,211,208; closed rooms marble 222,222,219 (60 cm); WC marble 214,214,212 in 30 cm tiles; kitchens 208,208,205 in 30 cm tiles; service rooms concrete 176-182; tables light oak 150,133,108; bar bodies and counters warm oak 186,166,134; shelves and dark benches dark wood 84,74,60; stone counter tops 240,240,238; chairs dark navy 52,56,64; interior walls 52,54,54; columns and concrete walls 48,48,48 with the hatch visible; exterior walls and parapets 69,69,69; lift cars 96,99,101 and shafts 150,152,153; glazing light blue 200,216,226 at 85 % opacity; sanitary fixtures stay white. Every stair (treads, landings, side strips) is one flat light grey 226,227,226. A door swing takes the floor of the room it opens into. Keep the texture colour (do not convert textures to grey), use CC0 sources such as ambientCG and record origin_url and license. Dark fills hide lines under them by design; check that the lines of floors stay readable. Deliverables are PlanPaint's own exports only. Never add text, titles, labels, legends, scale bars, logos or extra sheets to a drawing, and never make your own copy or presentation of the plan with other tools: the drawing stays exactly as drawn, only painted. Pass expected_revision on writes. Coordinates are page points (origin top-left of the crop box, y down). Accept a gap proposal by passing its barrier back to analyze_page. Protected regions are the user's and are never painted.";
+const INSTRUCTIONS: &str = "PlanPaint finds the enclosed shapes of architectural plan PDFs and paints them. You are the designer: look at the plan, decide what every region is (room, terrace, stair, landing, door swing, furniture, fixture, planter, shaft) and paint the whole plan consistently, as you would in an image editor. Region states (candidate, fragment, merged, ink) are only hints from the segmenter; you may paint any region. An ink region is thick drawing ink, not free space: cut walls with their hatch and columns (paint them 48,48,48; the hatch stays visible), but also dense symbols such as planters, bar posts or people figures, which you usually leave alone. Workflow: list_projects; analyze_page; get_overview for the whole page, then get_detail_view on each part to read the ids of small regions (stair treads, chairs, tables, counters, fixtures); if small shapes stay white and unnumbered there, analyze_page again with a lower min_area_pt2 (for example 20); list_regions for areas and parents. Paint floors and stairs together with their fragments so a space reads as one surface; a stair is painted as a whole, tread by tread. Furniture and fixtures are children of the floor they stand on: paint them deliberately (exclude them with children to keep them white, or give them their own colour). paint_batch paints many targets in one revision; undo with count reverses a whole batch. Materials need set_scale; to add one, save a texture into the project's inbox/ with your own tools, then define_material. Check get_painted_preview's quality report, then export. Style (docs/PAINTING_STYLE.md): the user's instructions, approved references and the project's last approved palette come first; otherwise use Style 3, a coloured presentation with photo textures at real scale (greyscale only when the user chooses it). Style 3 targets (sRGB): terraces, corridors and halls light marble in an 80 x 80 cm checker of 232,232,229 and 211,211,208; closed rooms marble 222,222,219 (60 cm); WC marble 214,214,212 in 30 cm tiles; kitchens 208,208,205 in 30 cm tiles; service rooms concrete 176-182; tables light oak 150,133,108; bar bodies and counters warm oak 186,166,134; shelves and dark benches dark wood 84,74,60; stone counter tops 240,240,238; chairs dark navy 52,56,64; interior walls 52,54,54; columns and concrete walls 48,48,48 with the hatch visible (their ink regions); exterior walls and parapets 69,69,69; lift cars 96,99,101 and shafts 150,152,153; glazing light blue 200,216,226 at 85 % opacity; sanitary fixtures stay white. Every stair (treads, landings, side strips) is one flat light grey 226,227,226. A door swing takes the floor of the room it opens into. Keep the texture colour (do not convert textures to grey), use CC0 sources such as ambientCG and record origin_url and license. Dark fills hide lines under them by design; check that the lines of floors stay readable. Deliverables are PlanPaint's own exports only. Never add text, titles, labels, legends, scale bars, logos or extra sheets to a drawing, and never make your own copy or presentation of the plan with other tools: the drawing stays exactly as drawn, only painted. Pass expected_revision on writes. Coordinates are page points (origin top-left of the crop box, y down). Accept a gap proposal by passing its barrier back to analyze_page. Protected regions are the user's and are never painted.";
 
 fn rpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}})

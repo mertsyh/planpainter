@@ -167,6 +167,9 @@ pub enum RegionState {
     Fragment,
     /// Holds two or more room-sized parts joined by narrow necks.
     Merged,
+    /// Thick drawing ink, not free space: a cut wall with its hatch, a
+    /// column (task 4.12). Paint it like any region; the hatch stays visible.
+    Ink,
 }
 
 impl RegionState {
@@ -176,6 +179,7 @@ impl RegionState {
             Self::Candidate => "candidate",
             Self::Fragment => "fragment",
             Self::Merged => "merged",
+            Self::Ink => "ink",
         }
     }
 }
@@ -854,6 +858,7 @@ fn report(
                     confidence::RegionState::Candidate => RegionState::Candidate,
                     confidence::RegionState::Fragment => RegionState::Fragment,
                     confidence::RegionState::Merged => RegionState::Merged,
+                    confidence::RegionState::Ink => RegionState::Ink,
                 },
                 parent: r.parent,
                 area_pt2: cpt(f.area_pt2),

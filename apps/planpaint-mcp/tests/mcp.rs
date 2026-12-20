@@ -282,13 +282,13 @@ fn analyze_list_and_preview_workflow() {
     assert_eq!(first["page"], 1);
     assert_eq!(
         first["counts"],
-        json!({"candidate": 0, "fragment": 0, "merged": 1})
+        json!({"candidate": 0, "fragment": 0, "merged": 1, "ink": 1})
     );
     assert!(first.get("overview").is_none(), "MCP writes no overview");
     assert_eq!(first["proposals_total"], 1);
     let barrier = first["proposals"][0]["barrier"].clone();
     let listed = ok(&r, 5);
-    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["total"], 2, "the room and the walls (ink)");
     assert_eq!(listed["regions"][0]["words"], json!(["LEFT", "RIGHT"]));
     assert_eq!(listed["next_offset"], Value::Null);
     let overview = &r["6"]["result"]["content"][1];
@@ -312,11 +312,15 @@ fn analyze_list_and_preview_workflow() {
                 "analyze_page",
                 json!({"project": "plan", "barriers": [barrier]}),
             ),
-            call(2, "list_regions", json!({"project": "plan", "limit": 1})),
+            call(
+                2,
+                "list_regions",
+                json!({"project": "plan", "states": ["candidate"], "limit": 1}),
+            ),
             call(
                 3,
                 "list_regions",
-                json!({"project": "plan", "limit": 1, "offset": 1}),
+                json!({"project": "plan", "states": ["candidate"], "limit": 1, "offset": 1}),
             ),
             call(
                 4,
@@ -335,7 +339,7 @@ fn analyze_list_and_preview_workflow() {
     assert_eq!(second["revision"], 2);
     assert_eq!(
         second["counts"],
-        json!({"candidate": 2, "fragment": 0, "merged": 0})
+        json!({"candidate": 2, "fragment": 0, "merged": 0, "ink": 1})
     );
     assert_eq!(second["barriers"], json!([barrier]));
     let page1 = ok(&r, 2);

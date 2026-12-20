@@ -37,7 +37,7 @@ Transport is stdio, newline-delimited JSON-RPC 2.0 (protocol versions `2025-06-1
 | `list_projects` | — | `projects[]` (`project`, `name`, `revision`), `truncated` |
 | `inspect_project` | `project*` | pages (1-based) with size in points, rotation, UserUnit |
 | `analyze_page` | `project*`, `page`, `dpi` (≤ 600), `barriers` (lines `[x0,y0,x1,y1]`), `min_area_pt2` (4–10 000, default 100; lower it so stair treads and chairs become regions) | analysis header, counts, `proposals` (approve one by passing its barrier back) |
-| `list_regions` | `project*`, `revision`, `states` (default all), `offset`, `limit` (≤ 500) | paged regions: `id`, `state`, `parent`, `area_pt2`, `bbox_pt`, `anchor_pt`, `words` |
+| `list_regions` | `project*`, `revision`, `states` (candidate, fragment, merged, ink; default all), `offset`, `limit` (≤ 500) | paged regions: `id`, `state`, `parent`, `area_pt2`, `bbox_pt`, `anchor_pt`, `words` |
 | `get_overview` | `project*`, `revision` | annotated image (≤ 1600 px) |
 | `get_region_preview` | `project*`, `region*`, `revision` | one region highlighted (≤ 512 px) |
 | `get_detail_view` | `project*`, `bbox*` (`[x0,y0,x1,y1]` page points), `revision` | close-up (≤ 1600 px, up to 4× enlarged): every region in the box, children and fragments included, tinted with its id; `bbox` shown, `px_per_pt` |

@@ -13,7 +13,7 @@ Version 2.0, 2026-12-18. Replaces the greyscale house style of version 1, which 
 ## 2. Rules for every profile
 
 - The drawing stays on top and untouched: lines, text, hatching, dimensions, levels and symbols stay visible. Nothing is added: no title, legend, numbers, logo, notes or scale bar. Analysis numbers appear in check images only.
-- Columns, embedded columns and concrete walls are **48,48,48** with the hatch visible; never gold.
+- Columns, embedded columns and concrete walls are **48,48,48** with the hatch visible; never gold. They are the regions with state `ink` (task 4.12); not every ink region is a wall (planters, posts, figures).
 - Exterior walls and parapets are **69,69,69**. Glazing niches, openings, tables and counters are not merged into the facade wall.
 - Every stair (treads, landings, side strips) is one flat light grey **226,227,226**. No per-tread colours or checker; the stair well is not a tread.
 - A door swing and threshold take the floor of the room the door opens into; tile direction, joints and wood grain continue across.
@@ -91,6 +91,5 @@ Column and facade colours come from section 2.
 
 ## What PlanPaint cannot do yet
 
-- Filling hatched cut walls, whose hatch cells are below the region size (task 4.12).
 - Shadows and ambient occlusion.
 - Splitting a region that holds two surfaces (for example a parapet strip that widens into a roof area).

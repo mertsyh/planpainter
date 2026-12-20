@@ -20,12 +20,13 @@ use std::fmt;
 
 pub mod confidence;
 pub mod edit;
+mod ink;
 mod merge;
 pub mod paint;
 pub mod preview;
 
 /// Version of this algorithm; part of the analysis identity (task 2.3).
-pub const ALGORITHM_VERSION: &str = "planpaint-vision/segment/2";
+pub const ALGORITHM_VERSION: &str = "planpaint-vision/segment/3";
 
 /// Largest dpi accepted for analysis.
 pub const MAX_DPI: u32 = 10_000;
@@ -50,6 +51,9 @@ pub struct Params {
     pub separator: u32,
     /// Widest strip, in pixels, that can be a stair tread (task V.1).
     pub tread_max: u32,
+    /// Thinnest ink mass, in pixels, that becomes an ink region (cut wall,
+    /// column; task 4.12); below 2 turns ink regions off.
+    pub ink_min: u32,
 }
 
 /// Thin-line thickness for fragment merging, in 1/100 pt: 1.5 pt (about
@@ -60,6 +64,11 @@ pub const SEPARATOR_CPT: u32 = 150;
 /// Widest stair tread on paper, in 1/100 pt: 18 pt (6.35 mm), a 30 cm tread
 /// at 1:50 or coarser scales, narrower than any room drawn at those scales.
 pub const TREAD_MAX_CPT: u32 = 1800;
+
+/// Thinnest ink mass that becomes an ink region, in 1/100 pt: 3 pt (about
+/// 1 mm on paper, a 5 cm wall at 1:50), twice the thin-line limit, so lines,
+/// text and symbol strokes stay ink. Part of the algorithm (`segment/3`).
+pub const INK_MIN_CPT: u32 = 400;
 
 /// Preprocessing profile in page units, independent of the render resolution
 /// (task 2.2). Lengths are integers so the profile has one exact byte form for
@@ -109,6 +118,8 @@ impl Profile {
             separator: u32::try_from((2 * u128::from(SEPARATOR_CPT) * dpi + 7200) / 14400)
                 .map_err(|_| VisionError::InvalidDpi)?,
             tread_max: u32::try_from((2 * u128::from(TREAD_MAX_CPT) * dpi + 7200) / 14400)
+                .map_err(|_| VisionError::InvalidDpi)?,
+            ink_min: u32::try_from((2 * u128::from(INK_MIN_CPT) * dpi + 7200) / 14400)
                 .map_err(|_| VisionError::InvalidDpi)?,
         })
     }
@@ -558,6 +569,7 @@ fn segment_masked(
             touches_border: false,
             kept: true,
             parent: None,
+            ink: false,
         })
         .collect();
     for y in 0..hu {
@@ -608,6 +620,18 @@ fn segment_masked(
     for (r, parent) in regions.iter_mut().zip(parents) {
         r.parent = parent;
     }
+    // Ink regions come after containment: they are never parents or children.
+    let mut labels = labels.into_data();
+    ink::add_ink_regions(
+        &mut labels,
+        &ink,
+        wu,
+        hu,
+        &mut regions,
+        p.ink_min / 2,
+        p.min_area,
+    )?;
+    let labels = LabelMap::new(w, h, labels).map_err(|e| VisionError::Raster(format!("{e:?}")))?;
     let regions = Regions::new(w, h, regions).map_err(VisionError::Region)?;
     Ok(Segmentation { labels, regions })
 }
@@ -763,6 +787,7 @@ mod tests {
                 min_area: 4,
                 separator: 0,
                 tread_max: 0,
+                ink_min: 0,
             },
         )
         .unwrap();
@@ -810,6 +835,7 @@ mod tests {
             min_area: 4,
             separator: 0,
             tread_max: 0,
+            ink_min: 0,
         };
         let leak = segment(&image(&cov, w, h), p(1)).unwrap();
         assert_eq!(leak.rooms().len(), 1, "gap of 4 px is not sealed by r=1");
@@ -836,7 +862,8 @@ mod tests {
                 close_radius: 3,
                 min_area: 434,
                 separator: 3,
-                tread_max: 38
+                tread_max: 38,
+                ink_min: 8
             }
         );
         assert_eq!(
@@ -898,6 +925,7 @@ mod tests {
             min_area: 1,
             separator: 0,
             tread_max: 0,
+            ink_min: 0,
         };
         assert_eq!(segment(&img, p), Err(VisionError::ZeroInkThreshold));
         // A white canvas is one free region touching the border: no rooms.
@@ -978,6 +1006,7 @@ mod tests {
             min_area: 4,
             separator: 0,
             tread_max: 0,
+            ink_min: 0,
         };
         let base = image(&cov, w, h);
         assert_eq!(segment(&base, p(0)).unwrap().rooms().len(), 1, "gap merges");
@@ -1082,6 +1111,7 @@ mod tests {
             min_area: 1,
             separator: 0,
             tread_max: 0,
+            ink_min: 0,
         };
         let start = std::time::Instant::now();
         let seg = segment(&dots(1790), p).unwrap();
@@ -1120,6 +1150,7 @@ mod tests {
             min_area: 1,
             separator: 0,
             tread_max: 0,
+            ink_min: 0,
         };
         let seg = segment(&image(&cov, w, h), p).unwrap();
         let regions = seg.regions.as_slice();

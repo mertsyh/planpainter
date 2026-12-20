@@ -27,6 +27,10 @@ pub struct Region {
     pub kept: bool,
     /// Enclosing region (containment hierarchy), if any.
     pub parent: Option<u32>,
+    /// The region is drawing ink, not free space: a thick ink mass such as a
+    /// cut wall with its hatch or a column (task 4.12). Ink regions have no
+    /// parent, are never a parent and are never rooms.
+    pub ink: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +133,8 @@ impl Regions {
             let [px0, py0, px1, py1] = q.bbox;
             let eligible = r.kept
                 && q.kept
+                && !r.ink
+                && !q.ink
                 && !r.touches_border
                 && !q.touches_border
                 && r.area > 0
@@ -180,11 +186,12 @@ impl Regions {
         id
     }
 
-    /// Candidate rooms: kept top-level regions not touching the canvas border.
+    /// Candidate rooms: kept top-level free-space regions not touching the
+    /// canvas border.
     pub fn rooms(&self) -> Vec<u32> {
         self.regions
             .iter()
-            .filter(|r| r.kept && r.parent.is_none() && !r.touches_border)
+            .filter(|r| r.kept && r.parent.is_none() && !r.touches_border && !r.ink)
             .map(|r| r.id)
             .collect()
     }
@@ -483,6 +490,7 @@ mod tests {
             touches_border: false,
             kept: true,
             parent,
+            ink: false,
         }
     }
 
@@ -499,6 +507,8 @@ mod tests {
         border.touches_border = true;
         let mut dropped = region(4, 0, [0; 4], None);
         dropped.kept = false;
+        let mut wall = region(5, 6, [1, 1, 9, 2], None);
+        wall.ink = true;
         let r = Regions::new(
             10,
             10,
@@ -507,13 +517,14 @@ mod tests {
                 region(2, 20, [2, 2, 8, 8], None),
                 region(3, 4, [3, 3, 5, 5], Some(2)),
                 dropped,
+                wall,
             ],
         )
         .unwrap();
-        assert_eq!(r.rooms(), vec![2]);
+        assert_eq!(r.rooms(), vec![2], "ink regions are never rooms");
         assert_eq!(r.root(3), 2);
         assert_eq!(r.get(0), None);
-        assert_eq!(r.get(5), None);
+        assert_eq!(r.get(6), None);
         assert_eq!(r.get(3).unwrap().parent, Some(2));
     }
 
@@ -528,6 +539,10 @@ mod tests {
         edge_parent.touches_border = true;
         let mut lying = r(1, 4, [1, 1, 3, 3], None);
         lying.touches_border = true;
+        let mut ink = big(1);
+        ink.ink = true;
+        let mut ink_child = r(2, 4, [3, 3, 5, 5], Some(1));
+        ink_child.ink = true;
         let cases: Vec<(Vec<Region>, RegionError)> = vec![
             (vec![big(2)], RegionError::IdNotDense { index: 0 }),
             (vec![big(1), big(1)], RegionError::IdNotDense { index: 1 }),
@@ -564,6 +579,12 @@ mod tests {
                 vec![big(1), r(2, 4, [7, 7, 9, 9], Some(1))],
                 RegionError::BadParent { id: 2 },
             ),
+            // Ink regions are outside the containment hierarchy.
+            (
+                vec![ink.clone(), r(2, 4, [3, 3, 5, 5], Some(1))],
+                RegionError::BadParent { id: 2 },
+            ),
+            (vec![big(1), ink_child], RegionError::BadParent { id: 2 }),
             // Border flag must match the box, in both directions.
             (vec![lying], RegionError::BadBorder { id: 1 }),
             (

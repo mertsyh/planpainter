@@ -16,7 +16,7 @@ use planpaint_domain::{Barrier, BarrierSource, Page, Point, Raster, RasterGrid, 
 use planpaint_raster::{Exterior, LabelMap};
 use std::collections::VecDeque;
 
-pub const CONFIDENCE_VERSION: &str = "planpaint-vision/confidence/2";
+pub const CONFIDENCE_VERSION: &str = "planpaint-vision/confidence/3";
 
 /// Thresholds in 1/100 pt (exact, like [`crate::Profile`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +50,8 @@ pub enum RegionState {
     /// Contains at least one verified gap proposal: probably several rooms
     /// joined through an opening.
     Merged,
+    /// An ink region (task 4.12): a cut wall, column or other thick ink mass.
+    Ink,
 }
 
 /// Features of one kept region that does not touch the page border,
@@ -307,7 +309,7 @@ fn assess_within(
             }
         }
 
-        let found = if t.beyond_gap(max_d2) {
+        let found = if t.beyond_gap(max_d2) && !r.ink {
             gaps(
                 labels,
                 r.id,
@@ -324,7 +326,9 @@ fn assess_within(
             Vec::new()
         };
         if !r.touches_border {
-            let state = if t.thin(max_d2) {
+            let state = if r.ink {
+                RegionState::Ink
+            } else if t.thin(max_d2) {
                 RegionState::Fragment
             } else if !found.is_empty() {
                 RegionState::Merged
@@ -703,6 +707,7 @@ mod tests {
             min_area: 20,
             separator: 0,
             tread_max: 0,
+            ink_min: 0,
         }
     }
 
@@ -1090,6 +1095,7 @@ mod tests {
             touches_border: false,
             kept: true,
             parent,
+            ink: false,
         };
         let mut list = vec![Region {
             touches_border: true,
