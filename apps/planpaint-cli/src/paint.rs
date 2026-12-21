@@ -5,6 +5,7 @@ use crate::{Args, Failure, usage};
 use planpaint::{
     Actor, BlendMode, ChildPolicy, DEFAULT_BUDGET_BYTES, Engine, ExportFormat, Layers,
     MaterialPaint, MaterialRequest, Opacity, PatternSettings, RatioSource, Rgb, SolidPaint,
+    StyleRequest,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -178,14 +179,27 @@ pub(crate) fn paint(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fail
             BlendMode::parse(&b).ok_or_else(|| usage(format!("--blend: invalid value {b:?}")))?,
         ),
     };
+    let tone = match args.take("tone") {
+        None => None,
+        Some(t) => Some(
+            Rgb::from_hex(&t).ok_or_else(|| usage(format!("--tone needs #RRGGBB, got {t:?}")))?,
+        ),
+    };
+    let grain = args.take("grain").is_some();
     let expected = args.expected_revision()?;
     args.finish(1).map_err(usage)?;
     let engine = engine()?;
     let r = match (color, material) {
         (Some(c), None) => {
-            if rotation.is_some() || scale_percent.is_some() || blend.is_some() {
+            if rotation.is_some()
+                || scale_percent.is_some()
+                || blend.is_some()
+                || tone.is_some()
+                || grain
+            {
                 return Err(usage(
-                    "--rotation, --scale-percent and --blend need --material".into(),
+                    "--rotation, --scale-percent, --blend, --tone and --grain need --material"
+                        .into(),
                 ));
             }
             let color = Rgb::from_hex(&c)
@@ -207,7 +221,9 @@ pub(crate) fn paint(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fail
             let overrides = opacity.is_some()
                 || rotation.is_some()
                 || scale_percent.is_some()
-                || blend.is_some();
+                || blend.is_some()
+                || tone.is_some()
+                || grain;
             // Overrides apply to the material's defaults, read at the
             // revision the paint must still find.
             let (settings, expected) = if overrides {
@@ -221,6 +237,8 @@ pub(crate) fn paint(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fail
                     rotation_degrees: rotation.unwrap_or(defaults.rotation_degrees),
                     scale_percent: scale_percent.unwrap_or(defaults.scale_percent),
                     blend: blend.unwrap_or(defaults.blend),
+                    tone: tone.or(defaults.tone),
+                    grain: grain || defaults.grain,
                     ..defaults
                 };
                 (Some(settings), Some(expected))
@@ -498,4 +516,132 @@ pub(crate) fn export(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fai
         }),
         text,
     ))
+}
+
+pub(crate) fn styles(args: Args) -> Outcome {
+    args.finish(0).map_err(usage)?;
+    let mut text = String::new();
+    for p in planpaint::PROFILES {
+        text.push_str(&format!("{} v{}: {}\n", p.id, p.version, p.description));
+        for s in p.surfaces {
+            let [r, g, b] = s.tone;
+            text.push_str(&format!(
+                "  {:<14} {:<13} {r:>3},{g:>3},{b:>3}{}{}  {}\n",
+                s.id,
+                s.texture.unwrap_or("flat"),
+                s.tile_m.map_or(String::new(), |t| format!("  {t} m")),
+                if s.grain { "  grain" } else { "" },
+                s.use_for
+            ));
+        }
+        let kinds: Vec<String> = p
+            .kinds
+            .iter()
+            .map(|(k, s)| format!("{}={s}", k.name()))
+            .collect();
+        text.push_str(&format!("  kinds: {}\n", kinds.join(", ")));
+    }
+    Ok((
+        json!({"profiles": planpaint::PROFILES}),
+        text.trim_end().into(),
+    ))
+}
+
+/// `KEY=VALUE`, with `none` as no value.
+fn pair(v: &str, what: &str) -> Result<(String, Option<String>), Failure> {
+    let (k, val) = v
+        .split_once('=')
+        .filter(|(k, val)| !k.is_empty() && !val.is_empty())
+        .ok_or_else(|| usage(format!("--{what} needs KEY=VALUE, got {v:?}")))?;
+    Ok((k.into(), (val != "none").then(|| val.to_string())))
+}
+
+pub(crate) fn style(mut args: Args, engine: impl FnOnce() -> Result<Engine, Failure>) -> Outcome {
+    let dir = args.dir(0, "project-dir").map_err(usage)?;
+    let mut request = StyleRequest {
+        profile: args.take("profile"),
+        analysis_revision: args.optional("analysis")?,
+        dry_run: args.take("dry-run").is_some(),
+        ..Default::default()
+    };
+    while let Some(v) = args.take("kind") {
+        let (k, s) = pair(&v, "kind")?;
+        request.kinds.insert(k, s);
+    }
+    while let Some(v) = args.take("region") {
+        let (k, s) = pair(&v, "region")?;
+        let id = k
+            .parse::<u32>()
+            .map_err(|_| usage(format!("--region: {k:?} is not a region id")))?;
+        request.regions.insert(id, s);
+    }
+    while let Some(v) = args.take("material") {
+        let (k, s) = pair(&v, "material")?;
+        let s = s.ok_or_else(|| usage("--material needs ASSET=ID".into()))?;
+        request.materials.insert(k, s);
+    }
+    let expected = args.expected_revision()?;
+    args.finish(1).map_err(usage)?;
+    let r = engine()?.apply_style(&dir, Actor::User, request, expected)?;
+    let mut text = format!(
+        "{} {} v{} on analysis {}: {} paint(s), project revision {}",
+        if r.dry_run { "planned" } else { "painted" },
+        r.profile,
+        r.version,
+        r.analysis_revision,
+        r.paints.len(),
+        r.project_revision
+    );
+    for p in &r.paints {
+        text.push_str(&format!(
+            "\n  {:<14} {} {:?} {}",
+            p.surface,
+            p.material.as_deref().unwrap_or("flat"),
+            p.regions,
+            p.op.as_deref().unwrap_or("")
+        ));
+    }
+    for m in &r.missing {
+        text.push_str(&format!(
+            "\n  missing: {} ({}, material id {}) painted flat",
+            m.texture, m.surface, m.material
+        ));
+    }
+    for (kind, ids) in &r.unassigned {
+        text.push_str(&format!("\n  unassigned {kind}: {ids:?}"));
+    }
+    Ok((json!(r), text))
+}
+
+pub(crate) fn check(mut args: Args, engine: impl FnOnce() -> Result<Engine, Failure>) -> Outcome {
+    let dir = args.dir(0, "project-dir").map_err(usage)?;
+    let page = args.page()?;
+    let budget = args.budget()?;
+    args.finish(1).map_err(usage)?;
+    let r = engine()?.delivery_check(&dir, page, budget)?;
+    let mut text = format!(
+        "page {} analysis {}: {} of {} regions painted, {} protected; {}",
+        r.page,
+        r.analysis_revision,
+        r.painted_regions,
+        r.regions,
+        r.protected_regions,
+        if r.ok { "ok" } else { "NOT ok" }
+    );
+    for w in &r.warnings {
+        text.push_str(&format!(
+            "
+  {w}"
+        ));
+    }
+    for k in &r.kinds {
+        for f in &k.fills {
+            text.push_str(&format!(
+                "
+  {:<9} {:<22} {:?}",
+                k.kind, f.fill, f.regions
+            ));
+        }
+    }
+    Ok((json!(r), text))
 }

@@ -266,9 +266,74 @@ pub struct Pattern<'a> {
     pub affine: [f64; 6],
     /// Multiplied into the texture.
     pub tint: Option<[u8; 3]>,
+    /// Applied after the tint (task Q3).
+    pub tone: Option<Tone>,
     /// In `[0, 1]`.
     pub opacity: f64,
     pub blend: PatternBlend,
+}
+
+/// Moves a texture's mean colour to a target tone while keeping its local
+/// variation (task Q3): `out = target + (in − mean) · s` per channel, one
+/// `s ≤ 1` for all channels so hue variation is kept, lowered only so that
+/// the 1st to 99th percentiles of every channel stay within `0..=255`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tone {
+    pub mean: [f64; 3],
+    pub target: [f64; 3],
+    pub spread: f64,
+}
+
+impl Tone {
+    /// The tone for `texture` (as tinted by `tint`) and the target colour.
+    pub fn fit(texture: &Rgb8, tint: Option<[u8; 3]>, target: [u8; 3]) -> Self {
+        let tinted = |v: u8, k: usize| match tint {
+            Some(t) => (f64::from(v) * f64::from(t[k]) / 255.0).round() as usize,
+            None => usize::from(v),
+        };
+        let mut hist = [[0u64; 256]; 3];
+        let mut sum = [0f64; 3];
+        for px in texture.data() {
+            for k in 0..3 {
+                let v = tinted(px[k], k);
+                hist[k][v] += 1;
+                sum[k] += v as f64;
+            }
+        }
+        let n = texture.data().len().max(1) as f64;
+        let mean = sum.map(|v| v / n);
+        let target = target.map(f64::from);
+        let percentile = |h: &[u64; 256], q: f64| {
+            let want = (q * n).ceil().max(1.0) as u64;
+            let mut seen = 0;
+            for (v, &c) in h.iter().enumerate() {
+                seen += c;
+                if seen >= want {
+                    return v as f64;
+                }
+            }
+            255.0
+        };
+        let mut spread: f64 = 1.0;
+        for k in 0..3 {
+            let (lo, hi) = (percentile(&hist[k], 0.01), percentile(&hist[k], 0.99));
+            if hi > mean[k] {
+                spread = spread.min((255.0 - target[k]) / (hi - mean[k]));
+            }
+            if mean[k] > lo {
+                spread = spread.min(target[k] / (mean[k] - lo));
+            }
+        }
+        Self {
+            mean,
+            target,
+            spread: spread.max(0.0),
+        }
+    }
+
+    fn apply(&self, v: f64, k: usize) -> f64 {
+        self.target[k] + (v - self.mean[k]) * self.spread
+    }
 }
 
 impl Pattern<'_> {
@@ -300,6 +365,9 @@ impl Pattern<'_> {
             let mut val = top * (1.0 - fv) + bottom * fv;
             if let Some(t) = self.tint {
                 val = val * f64::from(t[k]) / 255.0;
+            }
+            if let Some(tone) = &self.tone {
+                val = tone.apply(val, k);
             }
             out[k] = val.round().clamp(0.0, 255.0) as u8;
         }
@@ -570,9 +638,35 @@ mod pattern_tests {
             texture: t,
             affine,
             tint: None,
+            tone: None,
             opacity: 1.0,
             blend,
         }
+    }
+
+    #[test]
+    fn tone_moves_the_mean_and_keeps_the_variation() {
+        // A dark wood-like texture: mean 100, variation ±20.
+        let data = (0..100u8)
+            .map(|i| [80 + i % 41, 70 + i % 41, 60 + i % 41])
+            .collect();
+        let t = Rgb8::new(10, 10, data).unwrap();
+        let tone = Tone::fit(&t, None, [150, 133, 108]);
+        assert_eq!(tone.spread, 1.0, "no clipping at this target");
+        let mut p = pattern(&t, [1.0, 0.0, 0.5, 0.0, 1.0, 0.5], PatternBlend::Multiply);
+        p.tone = Some(tone);
+        let out: Vec<[u8; 3]> = (0..100).map(|i| p.sample(i % 10, i / 10)).collect();
+        for k in 0..3 {
+            let mean = out.iter().map(|c| f64::from(c[k])).sum::<f64>() / 100.0;
+            assert!((mean - [150.0, 133.0, 108.0][k]).abs() < 1.0, "{k}: {mean}");
+        }
+        let range = |k: usize| {
+            out.iter().map(|c| c[k]).max().unwrap() - out.iter().map(|c| c[k]).min().unwrap()
+        };
+        assert_eq!(range(0), 40, "variation kept");
+        // Near white the variation shrinks instead of clipping.
+        let light = Tone::fit(&t, None, [240, 240, 238]);
+        assert!(light.spread < 1.0 && light.spread > 0.5, "{}", light.spread);
     }
 
     #[test]

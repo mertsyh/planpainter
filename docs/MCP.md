@@ -42,10 +42,13 @@ Transport is stdio, newline-delimited JSON-RPC 2.0 (protocol versions `2025-06-1
 | `get_region_preview` | `project*`, `region*`, `revision` | one region highlighted (≤ 512 px) |
 | `get_detail_view` | `project*`, `bbox*` (`[x0,y0,x1,y1]` page points), `revision` | close-up (≤ 1600 px, up to 4× enlarged): every region in the box, children and fragments included, tinted with its id; `bbox` shown, `px_per_pt` |
 | `paint_solid` | `project*`, `regions*`, `color*` (`#RRGGBB`), `opacity`, `children`, `analysis_revision`, `expected_revision` | `op`, `revision`, `analysis_revision`, `pixels`, `area_pt2` |
-| `paint_material` | `project*`, `regions*`, `material*`, `opacity`, `rotation_degrees`, `scale_percent`, `blend` (`multiply`/`normal`), `children`, `analysis_revision`, `expected_revision` | as `paint_solid` |
+| `paint_material` | `project*`, `regions*`, `material*`, `opacity`, `rotation_degrees`, `scale_percent`, `blend` (`multiply`/`normal`), `tone` (`#RRGGBB`: the texture's mean colour moves to it, grain kept), `grain` (texture width along the area's long side), `children`, `analysis_revision`, `expected_revision` | as `paint_solid` |
 | `paint_batch` | `project*`, `paints*` (1–100 items: `paint_solid`/`paint_material` arguments plus `type` `solid`/`material`, without `project`/`expected_revision`), `expected_revision` | `revision`, `paints[]`; all or nothing, errors name the item |
+| `list_styles` | `project*` | `profiles[]` (`style-3` default, `style-2`): `surfaces[]` (`id`, `use_for`, `texture`, `tone`, `tile_m`, `opacity`, `grain`) and `kinds` (room → floor-room, stair → stair, wall → column) |
+| `apply_style` | `project*`, `profile`, `kinds` (kind → surface or null), `regions` (`"id"` → surface or null; wins over the kind), `materials` (texture asset → material id; default the asset name in lower case), `dry_run`, `analysis_revision`, `expected_revision` | `profile`, `version`, `analysis_revision`, `revision`, `paints[]` (`surface`, `regions`, `material` or null for flat, `tone`, `op`, `pixels`), `missing[]` (textures painted flat), `unassigned` (region ids by kind); up to 500 paints in one write, regions inside a painted region keep their own surface, a grain surface is one paint per region |
+| `check_delivery` | `project*`, `page` | `ok`, `unpainted[]` (`id`, `kind`, `area_pt2`, `painted`), `white_islands[]` (`bbox_pt`, `area_pt2`; at most 50, `white_islands_total`), `kinds[]` (fills per kind with their regions), `warnings[]` |
 | `protect` | `project*`, `regions*`, `children`, `analysis_revision`, `expected_revision` | as `paint_solid` |
-| `undo` / `redo` | `project*`, `count` (1–100, default 1; a batch's length reverses the whole batch), `expected_revision` | `head`, `revision`, `count` |
+| `undo` / `redo` | `project*`, `count` (1–500, default 1; a batch's length reverses the whole batch), `expected_revision` | `head`, `revision`, `count` |
 | `get_history` | `project*` | `revision`, `head`, `can_undo`, `redo`, `operations[]` |
 | `list_materials` | `project*` | `materials[]` with tile size, provenance and default pattern settings |
 | `get_scale` | `project*`, `page` | `scale` or null |

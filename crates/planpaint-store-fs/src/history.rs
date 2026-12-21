@@ -177,6 +177,11 @@ pub(crate) struct SettingsDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tint: Option<String>,
     seed: u64,
+    /// Task Q3; written only when set, so older records read unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tone: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    grain: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -202,6 +207,8 @@ impl SettingsDto {
             blend_mode: s.blend.name().into(),
             tint: s.tint.map(Rgb::to_hex),
             seed: s.seed,
+            tone: s.tone.map(Rgb::to_hex),
+            grain: s.grain,
         }
     }
 
@@ -224,6 +231,11 @@ impl SettingsDto {
                 Some(t) => Some(Rgb::from_hex(t).ok_or_else(|| bad(format!("bad tint {t:?}")))?),
             },
             seed: self.seed,
+            tone: match &self.tone {
+                None => None,
+                Some(t) => Some(Rgb::from_hex(t).ok_or_else(|| bad(format!("bad tone {t:?}")))?),
+            },
+            grain: self.grain,
         };
         s.validate().map_err(|e| bad(e.to_string()))?;
         Ok(s)

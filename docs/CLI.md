@@ -53,11 +53,14 @@ planpaint paint D:\p\roof --region 17 --material oak --rotation 45 --scale-perce
 | `inspect <dir>` | — | as `create` |
 | `render <dir> [--page] [--dpi] [--tile]` | render cache | `page`, `dpi`, `width`, `height` |
 | `export-png <dir> [--page] [--dpi] [--tile] [--out]` | `exports/` | `path`, `page`, `dpi` |
-| `analyze <dir> [--page] [--dpi] [--barrier X0,Y0,X1,Y1]...` | analysis revision, overview PNG | analysis report: `revision`, `page`, `dpi`, `regions[]` (`id`, `state` candidate/fragment/merged/ink, `kind` room/stair/furniture/strip/wall/symbol, `parent`, `area_pt2`, `bbox_pt`, `anchor_pt`, `words`), `proposals[]` (`barrier`), `overview` |
+| `analyze <dir> [--page] [--dpi] [--barrier X0,Y0,X1,Y1]... [--min-area A]` | analysis revision, overview PNG | analysis report: `revision`, `page`, `dpi`, `regions[]` (`id`, `state` candidate/fragment/merged/ink, `kind` room/stair/furniture/strip/wall/symbol, `parent`, `area_pt2`, `bbox_pt`, `anchor_pt`, `words`), `proposals[]` (`barrier`), `overview` |
 | `regions <dir> [--revision R] [--preview ID]` | preview PNG with `--preview` | analysis report, or `path` |
 | `scale <dir> [--page] [--ratio N [--source declared\|manual] \| --calibrate X0,Y0,X1,Y1 --length-m L]` | with a setter | `scale` (or the set scale: `op`, `source`, `denominator`, `meters_per_point`) |
 | `material <dir> [--id --texture --tile-m W,H [--category] [--license]]` | with `--id` | `materials[]`, or the defined material (`op`, `id`, `texture_sha256`, `texture_px`, `tile_size_m`, `source`, `license`, `defaults`) |
-| `paint <dir> --region IDS (--color \| --material) [...]` | history | `op`, `project_revision`, `analysis_revision`, `pixels`, `area_pt2` |
+| `paint <dir> --region IDS (--color \| --material) [...] [--tone #RRGGBB] [--grain]` | history | `op`, `project_revision`, `analysis_revision`, `pixels`, `area_pt2` |
+| `styles` | — | `profiles[]` (surfaces with texture, tone, tile, grain; kind mapping) |
+| `style <dir> [--profile] [--kind KIND=SURFACE\|none]... [--region ID=SURFACE\|none]... [--material ASSET=ID]... [--analysis] [--dry-run]` | history (one write) | as `apply_style` in MCP.md: `paints[]`, `missing[]`, `unassigned` |
+| `check <dir> [--page]` | — | as `check_delivery` in MCP.md |
 | `protect` / `unprotect <dir> --region IDS [--children] [--analysis]` | history | as `paint` |
 | `undo` / `redo <dir>` | history head | `head`, `revision` |
 | `history <dir>` | — | `revision`, `head`, `can_undo`, `redo`, `operations[]` (`op`, `parent`, `actor`, `type`, `time_unix_ms`, `active`, `analysis_revision`, `regions`, `summary`) |

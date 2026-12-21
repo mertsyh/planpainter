@@ -545,6 +545,7 @@ mod tests {
             fills: vec![Fill::Solid([200, 100, 50], 1.0)],
             textures: BTreeMap::new(),
             legend: Vec::new(),
+            protected: Vec::new(),
         };
         let white = planpaint_raster::Rgb8::filled(w, h, [255; 3]).unwrap();
         let missing = check(0, &p, &white, &white, 1, 0).unwrap();

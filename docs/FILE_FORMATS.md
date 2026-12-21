@@ -117,7 +117,7 @@ As stored since task 3.5, a material is the `parameters` of a `define_material` 
 ```
 
 - The texture is `assets/<texture_sha256>.png`: the imported PNG or JPEG normalized to 8-bit RGB without metadata.
-- `anchor` is `"page"`, `"region"` or `{"point": [x, y]}` (canonical page points); `blend_mode` is `multiply` or `normal`; `tint` (`#RRGGBB`) and `origin_url` are optional.
+- `anchor` is `"page"`, `"region"` or `{"point": [x, y]}` (canonical page points); `blend_mode` is `multiply` or `normal`; `tint` (`#RRGGBB`) and `origin_url` are optional. Since task Q3 the settings may also hold `tone` (`#RRGGBB`: the texture's mean colour is moved to it at composition, keeping its variation) and `grain: true` (the texture's width axis follows the long axis of the painted area); both are written only when set, so older records read unchanged.
 - Ids and categories are 1 to 64 of `a-z`, `0-9`, `-`. Tile sides are 1 mm to 1 km; scale 1 % to 10 000 %; rotation within ±360°.
 
 ## 6. Operation history example

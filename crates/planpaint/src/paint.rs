@@ -12,7 +12,7 @@ use planpaint_domain::{
     PatternSettings, RegionRef, Rgb, Sha256,
 };
 use planpaint_raster::CropMask;
-use planpaint_raster::compose::{Paint, Pattern, PatternBlend};
+use planpaint_raster::compose::{Paint, Pattern, PatternBlend, Tone};
 use planpaint_store_fs::StoredAnalysis;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -190,10 +190,22 @@ impl Engine {
         paints: Vec<PaintRequest>,
         expected_revision: Option<u64>,
     ) -> Result<Vec<OpReport>> {
-        if paints.is_empty() || paints.len() > MAX_BATCH {
+        self.record_paints(dir, actor, paints, expected_revision, MAX_BATCH)
+    }
+
+    /// [`Self::paint_batch`] with another size limit.
+    pub(crate) fn record_paints(
+        &self,
+        dir: &Path,
+        actor: Actor,
+        paints: Vec<PaintRequest>,
+        expected_revision: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<OpReport>> {
+        if paints.is_empty() || paints.len() > limit {
             return Err(err(
                 ErrorKind::Input,
-                format!("a batch holds 1 to {MAX_BATCH} paints"),
+                format!("a batch holds 1 to {limit} paints"),
             ));
         }
         // The revision first: everything read below (defaults, scale,
@@ -330,7 +342,7 @@ impl Engine {
 }
 
 /// The active definition of material `id`.
-fn active_material(dir: &Path, id: &str) -> Result<Material> {
+pub(crate) fn active_material(dir: &Path, id: &str) -> Result<Material> {
     let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
     history
         .active()
@@ -723,6 +735,7 @@ impl Engine {
             fills,
             textures,
             mut legend,
+            ..
         } = self.prepare(dir, &history, page, dpi, layers, extra, budget_bytes)?;
         let w = base.width();
         let paints = paints(&fills, &textures);
@@ -909,11 +922,16 @@ impl Engine {
                         }
                         slot.insert((tw, th));
                     }
-                    let affine = pattern_affine(m, &settings, mpp, dpi, region_origin);
+                    let mut turned = settings;
+                    if settings.grain {
+                        turned.rotation_degrees += long_axis_degrees(&p.mask);
+                    }
+                    let affine = pattern_affine(m, &turned, mpp, dpi, region_origin);
                     Fill::Pattern {
                         texture: m.texture,
                         affine,
                         tint: settings.tint.map(|t| t.0),
+                        tone: settings.tone.map(|t| t.0),
                         opacity: settings.opacity.get(),
                         blend: match settings.blend {
                             BlendMode::Multiply => PatternBlend::Multiply,
@@ -988,6 +1006,7 @@ impl Engine {
             fills,
             textures,
             legend,
+            protected,
         })
     }
 }
@@ -1153,6 +1172,9 @@ pub(crate) struct Prepared {
     pub(crate) fills: Vec<Fill>,
     pub(crate) textures: BTreeMap<[u8; 32], planpaint_raster::Rgb8>,
     pub(crate) legend: Vec<LegendEntry>,
+    /// One bit a pixel, set where the final protection holds; empty when
+    /// nothing is protected.
+    pub(crate) protected: Vec<u64>,
 }
 
 /// The raster paints for `fills`, borrowing the loaded textures.
@@ -1168,15 +1190,20 @@ pub(crate) fn paints<'a>(
                 texture,
                 affine,
                 tint,
+                tone,
                 opacity,
                 blend,
-            } => Paint::Pattern(Pattern {
-                texture: &textures[&texture.0],
-                affine,
-                tint,
-                opacity,
-                blend,
-            }),
+            } => {
+                let texture = &textures[&texture.0];
+                Paint::Pattern(Pattern {
+                    texture,
+                    affine,
+                    tint,
+                    tone: tone.map(|t| Tone::fit(texture, tint, t)),
+                    opacity,
+                    blend,
+                })
+            }
         })
         .collect()
 }
@@ -1188,13 +1215,53 @@ pub(crate) enum Fill {
         texture: Sha256,
         affine: [f64; 6],
         tint: Option<[u8; 3]>,
+        tone: Option<[u8; 3]>,
         opacity: f64,
         blend: PatternBlend,
     },
 }
 
+/// The page rotation, counter-clockwise in degrees within `(−90, 90]`, that
+/// turns the x axis onto the long axis of `mask` (its principal axis from
+/// second moments). Near-round areas, whose axis is not defined well, keep
+/// the axis of their longer bounding-box side.
+pub(crate) fn long_axis_degrees(mask: &CropMask) -> f64 {
+    let [x0, y0, x1, y1] = mask.bbox();
+    let (mut n, mut sx, mut sy) = (0f64, 0f64, 0f64);
+    let (mut sxx, mut syy, mut sxy) = (0f64, 0f64, 0f64);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if mask.contains(x, y) {
+                let (fx, fy) = (f64::from(x - x0), f64::from(y - y0));
+                n += 1.0;
+                sx += fx;
+                sy += fy;
+                sxx += fx * fx;
+                syy += fy * fy;
+                sxy += fx * fy;
+            }
+        }
+    }
+    if n < 2.0 {
+        return 0.0;
+    }
+    let (mx, my) = (sx / n, sy / n);
+    let (a, b, c) = (sxx / n - mx * mx, syy / n - my * my, sxy / n - mx * my);
+    // Eigenvalues of [[a, c], [c, b]].
+    let d = ((a - b) * (a - b) / 4.0 + c * c).sqrt();
+    let (big, small) = ((a + b) / 2.0 + d, (a + b) / 2.0 - d);
+    if big <= small.max(0.0) * 1.2 {
+        return if y1 - y0 > x1 - x0 { 90.0 } else { 0.0 };
+    }
+    // Image angle (y down, clockwise positive) of the principal axis; the
+    // page rotation is counter-clockwise, so it is negated.
+    let theta = 0.5 * (2.0 * c).atan2(a - b);
+    let r = -theta.to_degrees();
+    if r <= -90.0 { r + 180.0 } else { r }
+}
+
 /// The active materials by id.
-fn active_materials(history: &History) -> BTreeMap<String, Material> {
+pub(crate) fn active_materials(history: &History) -> BTreeMap<String, Material> {
     let mut out = BTreeMap::new();
     for op in history.active() {
         if let OperationKind::DefineMaterial(m) = &op.kind {
@@ -1333,6 +1400,23 @@ mod tests {
         let b = pattern_affine(&m, &seeded, 0.01, 72.0, [0.0, 0.0]);
         assert_eq!(a, b);
         assert!(a[2] != 0.5 && (0.5..100.5).contains(&a[2]));
+    }
+
+    #[test]
+    fn long_axis_follows_the_area() {
+        use planpaint_raster::Mask;
+        let mask = |w: u32, h: u32, on: &dyn Fn(u32, u32) -> bool| {
+            let data = (0..w * h).map(|i| u8::from(on(i % w, i / w))).collect();
+            CropMask::new(5, 7, Mask::new(w, h, data).unwrap()).unwrap()
+        };
+        assert_eq!(long_axis_degrees(&mask(40, 8, &|_, _| true)), 0.0);
+        assert_eq!(long_axis_degrees(&mask(8, 40, &|_, _| true)), 90.0);
+        // A bar from top-left to bottom-right (y down) falls to the right:
+        // on the page that is a clockwise turn, a negative rotation.
+        let diag = mask(60, 60, &|x, y| x.abs_diff(y) <= 3);
+        assert!((long_axis_degrees(&diag) + 45.0).abs() < 0.5);
+        let anti = mask(60, 60, &|x, y| (x + y).abs_diff(59) <= 3);
+        assert!((long_axis_degrees(&anti) - 45.0).abs() < 0.5);
     }
 
     #[test]

@@ -117,6 +117,14 @@ pub struct PatternSettings {
     pub tint: Option<Rgb>,
     /// For any random variation; equal seeds give equal output.
     pub seed: u64,
+    /// Target tone (task Q3): the texture's mean colour is moved to this
+    /// sRGB colour at composition while its local variation (grain,
+    /// veining) is kept, scaled down only where it would clip.
+    pub tone: Option<Rgb>,
+    /// Grain along the long side (task Q3): the texture's width axis is
+    /// turned to the long axis of the painted area; `rotation_degrees` is
+    /// added on top.
+    pub grain: bool,
 }
 
 impl Default for PatternSettings {
@@ -130,6 +138,8 @@ impl Default for PatternSettings {
             blend: BlendMode::Multiply,
             tint: None,
             seed: 0,
+            tone: None,
+            grain: false,
         }
     }
 }

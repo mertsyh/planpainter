@@ -386,6 +386,8 @@ fn materials_round_trip_and_provenance_is_checked() {
             blend: BlendMode::Normal,
             tint: Some(Rgb([0xD8, 0xC2, 0xA3])),
             seed: 42,
+            tone: Some(Rgb([150, 133, 108])),
+            grain: true,
         },
     };
     let agent = OperationKind::DefineMaterial(Box::new(material(SourceKind::Agent)));

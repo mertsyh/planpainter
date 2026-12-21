@@ -26,10 +26,13 @@ commands:
       Render a page into the project's cache.
   export-png <project-dir> [--page N] [--dpi D] [--tile CORE] [--budget-mib M] [--out STEM]
       Render a page and write exports/<STEM>.png (default page-NNNN-<dpi>dpi).
-  analyze <project-dir> [--page N] [--dpi D] [--barrier X0,Y0,X1,Y1]... [--budget-mib M]
+  analyze <project-dir> [--page N] [--dpi D] [--barrier X0,Y0,X1,Y1]... [--min-area A]
+          [--budget-mib M]
       Segment a page into regions, store the analysis as a new revision and
       write exports/analysis-<REV>-overview.png. Barriers are lines in page
-      points (copy a proposal's barrier to approve it).
+      points (copy a proposal's barrier to approve it). --min-area (pt2,
+      default 100) lower, for example 20, makes stair treads and stools
+      regions.
   regions <project-dir> [--revision R] [--preview ID] [--budget-mib M]
       List the regions of an analysis (default: the latest); --preview writes
       exports/analysis-<REV>-region-<ID>.png.
@@ -42,9 +45,25 @@ commands:
   paint <project-dir> --region ID[,ID...] (--color #RRGGBB | --material ID)
         [--opacity O] [--children include|exclude|ID,...] [--analysis REV]
         [--rotation DEG] [--scale-percent P] [--blend multiply|normal]
+        [--tone #RRGGBB] [--grain]
       Paint regions of an analysis (default: the latest). Enclosed regions
       (furniture) are painted too unless --children says otherwise.
-      --rotation, --scale-percent and --blend override a material's defaults.
+      --rotation, --scale-percent, --blend, --tone (move the texture's mean
+      colour to this tone, keeping its grain) and --grain (texture width
+      along the area's long side) override a material's defaults.
+  styles
+      List the built-in painting profiles and their surfaces.
+  check <project-dir> [--page N] [--budget-mib M]
+      Delivery check against the newest analysis: unpainted rooms, stairs,
+      walls and furniture, and kinds painted with several fills where one
+      is expected (stairs). Exit code 0 either way; see ok.
+  style <project-dir> [--profile style-3|style-2] [--kind KIND=SURFACE|none]...
+        [--region ID=SURFACE|none]... [--material ASSET=ID]... [--analysis REV]
+        [--dry-run]
+      Paint an analysis in a style profile in one batch: rooms, stairs and
+      walls by kind, other regions as assigned. A texture not defined as a
+      material (id: the asset name in lower case, or --material) is painted
+      in its flat target colour and reported as missing.
   protect <project-dir> --region ID[,ID...] [--children ...] [--analysis REV]
   unprotect <project-dir> --region ID[,ID...] [--children ...] [--analysis REV]
       Protect regions from every paint, earlier or later (stairs, wet
@@ -70,7 +89,8 @@ options:
   --pdfium P    absolute path to pdfium.dll (default: PLANPAINT_PDFIUM_DLL)
   --budget-mib M          memory budget (default 1024)
   --expect-revision R     refuse a write unless the project is at revision R
-                          (scale, material, paint, protect, undo, redo)";
+                          (scale, material, paint, style, protect,
+                          undo, redo)";
 
 /// Parsed command line. Options are `--key value` except the flag `--json`.
 struct Args {
@@ -88,6 +108,8 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
     while let Some(a) = it.next() {
         if a == "--json" {
             json = true;
+        } else if a == "--dry-run" || a == "--grain" {
+            options.push((a[2..].to_string(), "true".into()));
         } else if a == "--help" || a == "-h" {
             return Err(String::new());
         } else if let Some(key) = a.strip_prefix("--") {
@@ -286,13 +308,21 @@ fn run(mut args: Args, pdfium: Option<PathBuf>) -> Result<(Value, String), Failu
             while let Some(v) = args.take("barrier") {
                 barriers.push(parse_barrier(&v).map_err(usage)?);
             }
+            let min_area: Option<u32> = match args.take("min-area") {
+                None => None,
+                Some(v) => Some(
+                    v.parse()
+                        .map_err(|_| usage(format!("--min-area: invalid value {v:?}")))?,
+                ),
+            };
             args.finish(1).map_err(usage)?;
-            let analysis = start(pdfium)?.analyze(
+            let analysis = start(pdfium)?.analyze_with(
                 &dir,
                 page - 1,
                 dpi,
                 &barriers,
                 BarrierSource::User,
+                min_area,
                 budget_mib.saturating_mul(1 << 20),
             )?;
             let report = analysis.report;
@@ -355,6 +385,9 @@ fn run(mut args: Args, pdfium: Option<PathBuf>) -> Result<(Value, String), Failu
         "scale" => paint::scale(args, || start(pdfium)),
         "material" => paint::material(args),
         "paint" => paint::paint(args, || start(pdfium)),
+        "styles" => paint::styles(args),
+        "check" => paint::check(args, || start(pdfium)),
+        "style" => paint::style(args, || start(pdfium)),
         "protect" => paint::protect(args, true),
         "unprotect" => paint::protect(args, false),
         "undo" => paint::undo_redo(args, false),

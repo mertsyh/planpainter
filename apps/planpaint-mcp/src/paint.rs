@@ -5,7 +5,8 @@
 use crate::{Args, CONTRACT, Server, ToolError, ToolResult, input};
 use planpaint::{
     Actor, BlendMode, ChildPolicy, DEFAULT_BUDGET_BYTES, ExportFormat, Layers, MAX_BATCH,
-    MaterialPaint, Opacity, PaintRequest, PatternSettings, RatioSource, Rgb, SolidPaint,
+    MAX_STYLE_PAINTS, MaterialPaint, Opacity, PaintRequest, PatternSettings, RatioSource, Rgb,
+    SolidPaint, StyleRequest,
 };
 use serde_json::{Map, Value, json};
 
@@ -36,6 +37,16 @@ impl Args<'_> {
                 .as_str()
                 .map(Some)
                 .ok_or_else(|| input(format!("{key} must be a string"))),
+        }
+    }
+
+    fn flag(&self, key: &str) -> Result<Option<bool>, ToolError> {
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_bool()
+                .map(Some)
+                .ok_or_else(|| input(format!("{key} must be true or false"))),
         }
     }
 
@@ -127,6 +138,8 @@ const MATERIAL_KEYS: &[&str] = &[
     "rotation_degrees",
     "scale_percent",
     "blend",
+    "tone",
+    "grain",
     "children",
     "analysis_revision",
     "expected_revision",
@@ -179,6 +192,11 @@ fn material(
         .string("blend")?
         .map(|b| BlendMode::parse(b).ok_or_else(|| input("blend must be multiply or normal")))
         .transpose()?;
+    let tone = args
+        .string("tone")?
+        .map(|t| Rgb::from_hex(t).ok_or_else(|| input("tone must be \"#RRGGBB\"")))
+        .transpose()?;
+    let grain = args.flag("grain")?;
     let regions = args.ids("regions")?;
     let children = args.children()?;
     let analysis_revision = args.uint("analysis_revision", None, 1, u64::MAX)?;
@@ -188,7 +206,12 @@ fn material(
     {
         return Err(input("expected_revision differs from the batch's"));
     }
-    let settings = if opacity.is_some() || rotation.is_some() || scale.is_some() || blend.is_some()
+    let settings = if opacity.is_some()
+        || rotation.is_some()
+        || scale.is_some()
+        || blend.is_some()
+        || tone.is_some()
+        || grain.is_some()
     {
         if expected.is_none() {
             *expected = Some(planpaint::history(dir)?.revision);
@@ -199,6 +222,8 @@ fn material(
             rotation_degrees: rotation.unwrap_or(d.rotation_degrees),
             scale_percent: scale.unwrap_or(d.scale_percent),
             blend: blend.unwrap_or(d.blend),
+            tone: tone.or(d.tone),
+            grain: grain.unwrap_or(d.grain),
             ..d
         })
     } else {
@@ -298,6 +323,104 @@ impl Server {
         ))
     }
 
+    /// The built-in style profiles (task Q3).
+    pub(crate) fn list_styles(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(arguments, &["project"])?;
+        let name = args.project()?;
+        self.locate(name)?;
+        Ok((
+            json!({"contract": CONTRACT, "project": name, "profiles": planpaint::PROFILES}),
+            None,
+        ))
+    }
+
+    /// Delivery check of a painted page (task Q4).
+    pub(crate) fn check_delivery(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(arguments, &["project", "page"])?;
+        let name = args.project()?;
+        let page = args.page()?;
+        let dir = self.dir(name)?;
+        let r = self
+            .engine()?
+            .delivery_check(&dir, page, DEFAULT_BUDGET_BYTES)?;
+        let mut v = json!(r);
+        if let Some(o) = v.as_object_mut() {
+            o.insert("contract".into(), json!(CONTRACT));
+            o.insert("project".into(), json!(name));
+        }
+        Ok((v, None))
+    }
+
+    /// Paints an analysis in a style profile in one batch (task Q3).
+    pub(crate) fn apply_style(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(
+            arguments,
+            &[
+                "project",
+                "profile",
+                "kinds",
+                "regions",
+                "materials",
+                "dry_run",
+                "analysis_revision",
+                "expected_revision",
+            ],
+        )?;
+        let name = args.project()?;
+        let map = |key: &str| -> Result<Vec<(String, Option<String>)>, ToolError> {
+            let err = || input(format!("{key} must be an object of strings or nulls"));
+            match args.0.get(key) {
+                None | Some(Value::Null) => Ok(Vec::new()),
+                Some(Value::Object(o)) => o
+                    .iter()
+                    .map(|(k, v)| match v {
+                        Value::Null => Ok((k.clone(), None)),
+                        Value::String(s) => Ok((k.clone(), Some(s.clone()))),
+                        _ => Err(err()),
+                    })
+                    .collect(),
+                Some(_) => Err(err()),
+            }
+        };
+        let regions = map("regions")?
+            .into_iter()
+            .map(|(k, v)| {
+                k.parse::<u32>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .map(|n| (n, v))
+                    .ok_or_else(|| input(format!("regions: {k:?} is not a region id")))
+            })
+            .collect::<Result<_, _>>()?;
+        let materials = map("materials")?
+            .into_iter()
+            .map(|(k, v)| {
+                v.map(|v| (k, v))
+                    .ok_or_else(|| input("materials values are material ids"))
+            })
+            .collect::<Result<_, _>>()?;
+        let request = StyleRequest {
+            profile: args.string("profile")?.map(str::to_string),
+            analysis_revision: args.uint("analysis_revision", None, 1, u64::MAX)?,
+            kinds: map("kinds")?.into_iter().collect(),
+            regions,
+            materials,
+            dry_run: args.flag("dry_run")?.unwrap_or(false),
+        };
+        let expected = args.expected()?;
+        let dir = self.dir(name)?;
+        let r = self
+            .engine()?
+            .apply_style(&dir, Actor::Agent, request, expected)?;
+        let mut v = json!(r);
+        if let Some(o) = v.as_object_mut() {
+            o.insert("contract".into(), json!(CONTRACT));
+            o.insert("project".into(), json!(name));
+            o.insert("revision".into(), json!(r.project_revision));
+        }
+        Ok((v, None))
+    }
+
     /// Protects regions from paint (task 4.4). Agents may protect any
     /// region; lifting protection is the user's.
     pub(crate) fn protect(&mut self, arguments: &Value) -> ToolResult {
@@ -331,7 +454,7 @@ impl Server {
         let args = Args::new(arguments, &["project", "count", "expected_revision"])?;
         let name = args.project()?;
         let count = args
-            .uint("count", Some(1), 1, MAX_BATCH as u64)?
+            .uint("count", Some(1), 1, MAX_STYLE_PAINTS as u64)?
             .unwrap_or(1);
         let mut expected = args.expected()?;
         let dir = self.dir(name)?;
@@ -676,6 +799,8 @@ pub(crate) fn tools(project: &Value) -> Vec<Value> {
                 "opacity": {"type": "number", "minimum": 0, "maximum": 1},
                 "rotation_degrees": {"type": "number"}, "scale_percent": {"type": "number"},
                 "blend": {"enum": ["multiply", "normal"]},
+                "tone": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "Target colour: the texture's mean colour is moved to it, its grain and veining kept."},
+                "grain": {"type": "boolean", "description": "Turn the texture's width axis along the long side of the painted area (wood grain along a table); rotation_degrees is added on top."},
                 "children": children, "analysis_revision": analysis, "expected_revision": expected}),
             &["regions", "material"],
         ),
@@ -689,6 +814,32 @@ pub(crate) fn tools(project: &Value) -> Vec<Value> {
             &["paints"],
         ),
         obj(
+            "list_styles",
+            "The built-in painting profiles (style-3 default, style-2): each surface with its use, texture asset, target tone, tile size and grain, and which region kinds map to which surface.",
+            json!({}),
+            &[],
+        ),
+        obj(
+            "apply_style",
+            "Paint the analysis in a style profile in one batch: rooms, stairs and walls by their kind (room -> floor-room, stair -> stair, wall -> column unless kinds says otherwise), other regions by the surfaces you assign in regions. A surface's texture is the project material named like its asset in lower case (marble019, wood068) or as mapped in materials; textures are shown in the surface's tone and tile size, wood along each area's long side. A texture not defined is painted in the flat target colour and listed under missing. Regions inside a painted region keep their own surface; unassigned regions are listed by kind. dry_run plans without painting. undo with count = the number of paints reverses it.",
+            json!({"profile": {"type": "string", "default": "style-3"},
+                "kinds": {"type": "object", "description": "Region kind -> surface id, or null to leave that kind unpainted.",
+                    "additionalProperties": {"type": ["string", "null"]}},
+                "regions": {"type": "object", "description": "Region id (as a string key) -> surface id, or null to leave it unpainted; wins over its kind.",
+                    "additionalProperties": {"type": ["string", "null"]}},
+                "materials": {"type": "object", "description": "Texture asset (for example Wood068) -> project material id.",
+                    "additionalProperties": {"type": "string"}},
+                "dry_run": {"type": "boolean", "default": false},
+                "analysis_revision": analysis, "expected_revision": expected}),
+            &[],
+        ),
+        obj(
+            "check_delivery",
+            "Before export: per region of the page's newest analysis, the rooms, stairs, walls (of at least 200 pt2) and furniture that are neither painted nor protected, and stairs painted in more than one fill; plus the fills each kind uses, to compare rooms of one kind. ok is true when nothing is reported.",
+            json!({"page": page}),
+            &[],
+        ),
+        obj(
             "protect",
             "Protect regions from every paint, earlier or later (stairs, wet areas, details the user wants untouched). Only the user can lift protection.",
             json!({"regions": regions, "children": children, "analysis_revision": analysis,
@@ -698,14 +849,14 @@ pub(crate) fn tools(project: &Value) -> Vec<Value> {
         obj(
             "undo",
             "Undo the newest count active operations (default 1), if an agent recorded them (the user's operations are the user's to undo).",
-            json!({"count": {"type": "integer", "minimum": 1, "maximum": MAX_BATCH, "default": 1},
+            json!({"count": {"type": "integer", "minimum": 1, "maximum": MAX_STYLE_PAINTS, "default": 1},
                 "expected_revision": expected}),
             &[],
         ),
         obj(
             "redo",
             "Redo the newest count undone operations (default 1), if an agent recorded them.",
-            json!({"count": {"type": "integer", "minimum": 1, "maximum": MAX_BATCH, "default": 1},
+            json!({"count": {"type": "integer", "minimum": 1, "maximum": MAX_STYLE_PAINTS, "default": 1},
                 "expected_revision": expected}),
             &[],
         ),

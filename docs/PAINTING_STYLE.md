@@ -17,7 +17,7 @@ Version 2.0, 2026-12-18. Replaces the greyscale house style of version 1, which 
 - Exterior walls and parapets are **69,69,69**. Glazing niches, openings, tables and counters are not merged into the facade wall.
 - Every stair (treads, landings, side strips) is one flat light grey **226,227,226**. No per-tread colours or checker; the stair well is not a tread.
 - A door swing and threshold take the floor of the room the door opens into; tile direction, joints and wood grain continue across.
-- Sanitary fixtures are white. Glazing may be light blue. Galleries and real slab openings stay white.
+- Sanitary fixtures (WC pans, basins) are white, never dark grey, even when the segmenter makes them ink regions. Lift shafts and cars are dark grey or unpainted, never wood. Glazing may be light blue. Galleries and real slab openings stay white.
 - Tables, counters, shelves, chairs and fixed furniture get their own material, not the floor's. A long thin shape is not a wall because of its shape alone; check for a table in front of a row of chairs.
 - Do not hide misclassified areas by filling every gap with one colour. Keep deliberate white, protected, uncertain and missing areas apart.
 
@@ -39,7 +39,7 @@ sRGB targets; a photo texture is not expected to hit them pixel by pixel.
 | Chair, upholstery | flat or faint fabric | 52,56,64 | dark navy |
 | Interior wall | flat anthracite | 52,54,54 | |
 | Stair | flat | 226,227,226 | one tone for the whole stair |
-| Lift car / shaft | fine concrete | 96,99,101 / 150,152,153 | car and shaft apart |
+| Lift car / shaft | flat dark grey | 96,99,101 | always dark grey (or left unpainted), never wood or floor (maintainer, 2026-12-21) |
 | Glazing | translucent light blue | 200,216,226 | 85 % opacity |
 | Sanitary fixture | flat white | 246,246,244 | |
 
@@ -58,10 +58,14 @@ Terrace example: hall and terrace share the checker, the bar counter is warm oak
 | Kitchen | Marble020 | 200,194,184 | warm grey stone |
 | Plant room | Concrete034 | 176,177,176 | concrete |
 | Stair | flat | 226,227,226 | |
-| Lift | Concrete031 | 121,125,130 | cool grey |
+| Lift | flat dark grey | 96,99,101 | always dark grey or unpainted |
 | Glazing | translucent light blue | 196,214,224 | 85 % opacity |
 
 Column and facade colours come from section 2.
+
+## 4a. Profiles in the engine (task Q3)
+
+Style 3 and Style 2 are built into PlanPaint as data (`planpaint styles`, MCP `list_styles`); `apply_style` / `planpaint style` paints a whole analysis in one write: rooms, stairs and walls by kind, every other region by the surface assigned to it. A texture surface uses the project material named like its asset in lower case (`marble019`, `wood068`), shown in the surface's target tone (mean moved to the target, grain and veining kept) and tile size; wood turns along each area's long side (the texture's grain must run along its width, as ambientCG woods do). A texture that is not defined is painted in the flat target colour and reported as missing. The Marble005 two-tone checker of section 3 is not generated yet: the hall floor is one tone.
 
 ## 5. Textures
 

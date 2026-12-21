@@ -15,13 +15,18 @@ use serde::Serialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod delivery;
 mod history;
 mod material;
 mod paint;
 mod pdf;
 mod quality;
 pub(crate) mod scale;
+mod style;
 
+pub use delivery::{
+    DELIVERY_VERSION, DeliveryReport, FillUse, KindFills, UNPAINTED_MIN_PT2, UnpaintedRegion,
+};
 pub use history::{HistoryEntry, HistoryReport, history};
 pub use material::{
     BlendMode, MaterialReport, MaterialRequest, SettingsReport, define_material, materials,
@@ -42,6 +47,10 @@ pub use planpaint_raster::CropMask;
 pub use planpaint_raster::{Gray8, Rgb8};
 pub use quality::{CONTRAST_MIN, CONTRAST_WARN, PaintQuality, QualityReport};
 pub use scale::{ScaleHint, ScaleReport, calibration, page_scale, ratio};
+pub use style::{
+    MAX_STYLE_PAINTS, MissingTexture, PROFILES, Profile, StylePaint, StyleReport, StyleRequest,
+    Surface, profile,
+};
 
 /// Default memory budget for one render window: 1 GiB.
 pub const DEFAULT_BUDGET_BYTES: u64 = 1 << 30;

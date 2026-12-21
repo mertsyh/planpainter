@@ -233,6 +233,33 @@ fn agent_colours_a_plan_end_to_end() {
     );
     assert_eq!(batch["paints"].as_array().unwrap().len(), 3);
 
+    // A style profile planned in one call (task Q3): nothing recorded.
+    let styles = agent.ok("list_styles", json!({"project": p}));
+    assert_eq!(styles["profiles"][0]["id"], "style-3");
+    let plan = agent.ok(
+        "apply_style",
+        json!({"project": p, "dry_run": true, "kinds": {"wall": null},
+            "regions": {living.to_string(): "table"}, "materials": {"Wood068": "oak"}}),
+    );
+    assert_eq!(plan["dry_run"], true);
+    let table = plan["paints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["surface"] == "table")
+        .unwrap();
+    assert_eq!(table["material"], "oak");
+    assert_eq!(table["regions"], json!([living]));
+    assert_eq!(
+        agent.ok("get_history", json!({"project": p}))["revision"],
+        batch["revision"]
+    );
+    let (bad, _) = agent.tool(
+        "apply_style",
+        json!({"project": p, "dry_run": true, "regions": {"x": "table"}}),
+    );
+    assert_eq!(bad.unwrap_err(), "input");
+
     // 6. Check the result before exporting.
     let (preview, image) = agent.tool("get_painted_preview", json!({"project": p}));
     let preview = preview.unwrap();
