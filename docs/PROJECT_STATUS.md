@@ -1,6 +1,6 @@
 # Project Status
 
-**Current stage:** Painting quality phases Q1–Q5 (Phase 5 on hold); Q1–Q5 done (Q5.1–Q5.4, 2026-12-21); remaining segmentation items are backlog; desktop GUI plan (`docs/DESKTOP_GUI_PLAN.md`) proposed, not started  
+**Current stage:** Painting quality phases Q1–Q5 (Phase 5 on hold); Q1–Q5 done (Q5.1–Q5.4, 2026-12-21); remaining segmentation items are backlog; desktop GUI (Phase 6) started 2026-12-21 before Phase 5 (D-025 amendment): G0 engine readiness done except budgeting label-map decode (G0.4 partly); next G1 viewport prototype and the D-009 decision  
 **Current phase:** Phase 2 complete (tasks 2.1–2.12, 2026-12-17)  
 **Implementation status:** Production workspace skeleton exists (ADR 0005 crates, xtask dependency check, Windows CI); typed geometry in `planpaint-domain`; PDFium adapter with a single worker thread (`planpaint-pdf-pdfium`); project format v1 (`planpaint-store-fs`). Dev-only fixture generator (`crates/planpaint-testkit`) and three throwaway spikes (`spikes/pdfium-render`, `spikes/coordinates`, `spikes/vision`) exist.
 

@@ -315,23 +315,44 @@ fn decode_labels(png_bytes: &[u8], width: u32, height: u32) -> Result<LabelMap> 
     {
         return Err(invalid("label map is not RGBA8 of the recorded size"));
     }
+    // Row by row into the label buffer (task G0.4, Codex 4A #7): the peak is
+    // the labels plus one row, not a second full RGBA copy.
     let oom = |_| invalid("label map: out of memory");
-    let mut buf = Vec::new();
-    buf.try_reserve_exact(need).map_err(oom)?;
-    buf.resize(need, 0);
-    let frame = reader.next_frame(&mut buf).map_err(bad)?;
-    if frame.buffer_size() != need {
-        return Err(invalid("label map has an unexpected row layout"));
-    }
     let mut data: Vec<u32> = Vec::new();
     data.try_reserve_exact(pixels as usize).map_err(oom)?;
-    data.extend(
-        buf.as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| u32::from_le_bytes(*c)),
-    );
-    drop(buf);
+    if reader.info().interlaced {
+        // Not written by PlanPaint, but valid PNG: interlaced passes give
+        // partial rows, so decode the whole frame (8 bytes a pixel at peak).
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(need).map_err(oom)?;
+        buf.resize(need, 0);
+        let frame = reader.next_frame(&mut buf).map_err(bad)?;
+        if frame.buffer_size() != need {
+            return Err(invalid("label map has an unexpected row layout"));
+        }
+        data.extend(
+            buf.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_le_bytes(*c)),
+        );
+        return LabelMap::new(width, height, data).map_err(|e| invalid(format!("label map: {e}")));
+    }
+    while let Some(row) = reader.next_row().map_err(bad)? {
+        let row = row.data();
+        if row.len() != width as usize * 4 {
+            return Err(invalid("label map has an unexpected row layout"));
+        }
+        data.extend(
+            row.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_le_bytes(*c)),
+        );
+    }
+    if data.len() as u64 != pixels {
+        return Err(invalid("label map has an unexpected row layout"));
+    }
     LabelMap::new(width, height, data).map_err(|e| invalid(format!("label map: {e}")))
 }
 

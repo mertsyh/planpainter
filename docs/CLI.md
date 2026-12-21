@@ -17,7 +17,7 @@ Contract version: the JSON output below is stable within `planpaint.v1` (task 4.
 
 - Pages are 1-based. Coordinates are canonical page points (origin top-left of the crop box, y down, rotation applied).
 - Every command accepts `--json`: one JSON object on stdout. On failure: `{"error": {"kind", "message"}}`.
-- Exit codes: `0` success, `1` failure (`kind` is `engine`, `pdf`, `project`, `input`, `io`, `conflict` or `approval`), `2` usage error (`kind` `usage`).
+- Exit codes: `0` success, `1` failure (`kind` is `engine`, `pdf`, `project`, `input`, `io`, `conflict`, `approval` or `cancelled`, the last only for library clients that cancel a job), `2` usage error (`kind` `usage`).
 - Writes take `--expect-revision R` and fail with `conflict` if the project is at another revision. The project revision is in `inspect`, `history` and every write's result.
 - Files are written only under `<project>/exports/`; stems are letters, digits, `-`, `_`, `.`. An existing export with the same stem is replaced (the MCP server never replaces).
 - `--budget-mib M` bounds memory for rendering and composition (default 1024); too small a budget is an `input` error and writes nothing.
@@ -57,7 +57,7 @@ planpaint paint D:\p\roof --region 17 --material oak --rotation 45 --scale-perce
 | `regions <dir> [--revision R] [--preview ID]` | preview PNG with `--preview` | analysis report, or `path` |
 | `scale <dir> [--page] [--ratio N [--source declared\|manual] \| --calibrate X0,Y0,X1,Y1 --length-m L]` | with a setter | `scale` (or the set scale: `op`, `source`, `denominator`, `meters_per_point`) |
 | `material <dir> [--id --texture --tile-m W,H [--category] [--license]]` | with `--id` | `materials[]`, or the defined material (`op`, `id`, `texture_sha256`, `texture_px`, `tile_size_m`, `source`, `license`, `defaults`) |
-| `paint <dir> --region IDS (--color \| --material) [...] [--tone #RRGGBB] [--grain]` | history | `op`, `project_revision`, `analysis_revision`, `pixels`, `area_pt2` |
+| `paint <dir> --region IDS (--color \| --material) [...] [--tone #RRGGBB] [--grain] [--offset DX,DY]` | history | `op`, `project_revision`, `analysis_revision`, `pixels`, `area_pt2` |
 | `styles` | — | `profiles[]` (surfaces with texture, tone, tile, grain; kind mapping) |
 | `style <dir> [--profile] [--kind KIND=SURFACE\|none]... [--region ID=SURFACE\|none]... [--material ASSET=ID]... [--analysis] [--dry-run]` | history (one write) | as `apply_style` in MCP.md: `paints[]`, `missing[]`, `unassigned` |
 | `check <dir> [--page]` | — | as `check_delivery` in MCP.md |

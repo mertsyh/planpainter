@@ -140,6 +140,7 @@ const MATERIAL_KEYS: &[&str] = &[
     "blend",
     "tone",
     "grain",
+    "offset_m",
     "children",
     "analysis_revision",
     "expected_revision",
@@ -197,6 +198,18 @@ fn material(
         .map(|t| Rgb::from_hex(t).ok_or_else(|| input("tone must be \"#RRGGBB\"")))
         .transpose()?;
     let grain = args.flag("grain")?;
+    let offset = match args.0.get("offset_m") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v
+            .as_array()
+            .map(|a| a.iter().map(Value::as_f64).collect::<Vec<_>>())
+        {
+            Some(a) if a.len() == 2 && a.iter().all(|x| x.is_some_and(f64::is_finite)) => {
+                Some([a[0].unwrap(), a[1].unwrap()])
+            }
+            _ => return Err(input("offset_m must be [dx, dy] in metres")),
+        },
+    };
     let regions = args.ids("regions")?;
     let children = args.children()?;
     let analysis_revision = args.uint("analysis_revision", None, 1, u64::MAX)?;
@@ -212,6 +225,7 @@ fn material(
         || blend.is_some()
         || tone.is_some()
         || grain.is_some()
+        || offset.is_some()
     {
         if expected.is_none() {
             *expected = Some(planpaint::history(dir)?.revision);
@@ -224,6 +238,7 @@ fn material(
             blend: blend.unwrap_or(d.blend),
             tone: tone.or(d.tone),
             grain: grain.unwrap_or(d.grain),
+            offset_m: offset.unwrap_or(d.offset_m),
             ..d
         })
     } else {
@@ -801,6 +816,7 @@ pub(crate) fn tools(project: &Value) -> Vec<Value> {
                 "blend": {"enum": ["multiply", "normal"]},
                 "tone": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "Target colour: the texture's mean colour is moved to it, its grain and veining kept."},
                 "grain": {"type": "boolean", "description": "Turn the texture's width axis along the long side of the painted area (wood grain along a table); rotation_degrees is added on top."},
+                "offset_m": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "Shift of the pattern [dx, dy] in metres, to line tiles up with a wall or a doorway."},
                 "children": children, "analysis_revision": analysis, "expected_revision": expected}),
             &["regions", "material"],
         ),

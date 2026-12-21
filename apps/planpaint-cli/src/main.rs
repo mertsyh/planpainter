@@ -45,12 +45,13 @@ commands:
   paint <project-dir> --region ID[,ID...] (--color #RRGGBB | --material ID)
         [--opacity O] [--children include|exclude|ID,...] [--analysis REV]
         [--rotation DEG] [--scale-percent P] [--blend multiply|normal]
-        [--tone #RRGGBB] [--grain]
+        [--tone #RRGGBB] [--grain] [--offset DX,DY]
       Paint regions of an analysis (default: the latest). Enclosed regions
       (furniture) are painted too unless --children says otherwise.
       --rotation, --scale-percent, --blend, --tone (move the texture's mean
       colour to this tone, keeping its grain) and --grain (texture width
-      along the area's long side) override a material's defaults.
+      along the area's long side) and --offset (shift of the pattern in
+      metres) override a material's defaults.
   styles
       List the built-in painting profiles and their surfaces.
   check <project-dir> [--page N] [--budget-mib M]
@@ -203,6 +204,7 @@ impl From<planpaint::Error> for Failure {
             ErrorKind::Io => "io",
             ErrorKind::Conflict => "conflict",
             ErrorKind::Approval => "approval",
+            ErrorKind::Cancelled => "cancelled",
         };
         let message = match e.page_out_of_range {
             Some((page, count)) => {

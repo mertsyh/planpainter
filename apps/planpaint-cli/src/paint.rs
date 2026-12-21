@@ -186,8 +186,41 @@ pub(crate) fn paint(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fail
         ),
     };
     let grain = args.take("grain").is_some();
+    let offset = match args.take("offset") {
+        None => None,
+        Some(v) => {
+            let parts: Vec<Option<f64>> = v.split(',').map(|p| p.trim().parse().ok()).collect();
+            match parts[..] {
+                [Some(x), Some(y)] if x.is_finite() && y.is_finite() => Some([x, y]),
+                _ => return Err(usage(format!("--offset needs DX,DY in metres, got {v:?}"))),
+            }
+        }
+    };
     let expected = args.expected_revision()?;
     args.finish(1).map_err(usage)?;
+    // Every usage error before PDFium starts (task G0.6): the checks below
+    // repeat these, after the engine is running.
+    match (&color, &material) {
+        (Some(c), None) => {
+            if Rgb::from_hex(c).is_none() {
+                return Err(usage(format!("--color needs #RRGGBB, got {c:?}")));
+            }
+            if rotation.is_some()
+                || scale_percent.is_some()
+                || blend.is_some()
+                || tone.is_some()
+                || grain
+                || offset.is_some()
+            {
+                return Err(usage(
+                    "--rotation, --scale-percent, --blend, --tone, --grain and --offset need --material"
+                        .into(),
+                ));
+            }
+        }
+        (None, Some(_)) => {}
+        _ => return Err(usage("use either --color #RRGGBB or --material ID".into())),
+    }
     let engine = engine()?;
     let r = match (color, material) {
         (Some(c), None) => {
@@ -196,9 +229,10 @@ pub(crate) fn paint(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fail
                 || blend.is_some()
                 || tone.is_some()
                 || grain
+                || offset.is_some()
             {
                 return Err(usage(
-                    "--rotation, --scale-percent, --blend, --tone and --grain need --material"
+                    "--rotation, --scale-percent, --blend, --tone, --grain and --offset need --material"
                         .into(),
                 ));
             }
@@ -223,7 +257,8 @@ pub(crate) fn paint(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fail
                 || scale_percent.is_some()
                 || blend.is_some()
                 || tone.is_some()
-                || grain;
+                || grain
+                || offset.is_some();
             // Overrides apply to the material's defaults, read at the
             // revision the paint must still find.
             let (settings, expected) = if overrides {
@@ -239,6 +274,7 @@ pub(crate) fn paint(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fail
                     blend: blend.unwrap_or(defaults.blend),
                     tone: tone.or(defaults.tone),
                     grain: grain || defaults.grain,
+                    offset_m: offset.unwrap_or(defaults.offset_m),
                     ..defaults
                 };
                 (Some(settings), Some(expected))
@@ -415,6 +451,11 @@ pub(crate) fn export(mut args: Args, engine: impl FnOnce() -> Result<Engine, Fai
             "pdf exports every painted page with its drawing; --page and --layers apply to png and tiff"
                 .into(),
         ));
+    }
+    if !matches!(format.as_str(), "png" | "tiff" | "pdf") {
+        return Err(usage(format!(
+            "--format must be png, tiff or pdf, got {format:?}"
+        )));
     }
     let engine = engine()?;
     let image = match format.as_str() {

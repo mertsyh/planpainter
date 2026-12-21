@@ -67,6 +67,7 @@ impl From<planpaint::Error> for ToolError {
             ErrorKind::Io => "io",
             ErrorKind::Conflict => "conflict",
             ErrorKind::Approval => "approval",
+            ErrorKind::Cancelled => "cancelled",
         };
         let message = match e.page_out_of_range {
             Some((page, count)) => format!(

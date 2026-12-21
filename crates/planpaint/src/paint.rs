@@ -811,6 +811,7 @@ impl Engine {
         extra_bytes_per_pixel: u64,
         budget_bytes: u64,
     ) -> Result<Prepared> {
+        crate::job::stage(crate::Stage::Composing)?;
         let dpi = match dpi {
             Some(d) => f64::from(d),
             None => painted_dpi(dir, history, page)?,

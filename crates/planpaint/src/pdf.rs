@@ -255,7 +255,7 @@ fn items(p: &Prepared, limit: u64) -> Result<(Vec<Item>, u64)> {
 /// What the neutral-ink fill does to the source render: every pixel
 /// becomes the grey of its luminosity (`/Saturation` with a grey source;
 /// PDF 32000-1 §11.3.5.3, `Lum = 0.3 r + 0.59 g + 0.11 b`).
-fn neutralize(image: planpaint_raster::Rgb8) -> Result<planpaint_raster::Rgb8> {
+pub(crate) fn neutralize(image: planpaint_raster::Rgb8) -> Result<planpaint_raster::Rgb8> {
     let (w, h) = (image.width(), image.height());
     let mut data = image.into_data();
     for px in &mut data {
@@ -422,6 +422,7 @@ impl Engine {
         // The resolution each page was composed at, reused by the check.
         let mut page_dpis: BTreeMap<usize, u32> = BTreeMap::new();
         for &page in &painted {
+            crate::job::stage(crate::Stage::Exporting)?;
             let left = budget_bytes.saturating_sub(held);
             let mut page_dpi = match dpi {
                 Some(d) => d,
@@ -468,6 +469,7 @@ impl Engine {
 
         // Reopen: PDFium and lopdf must agree on the pages, and the pages
         // must keep their geometry; then compare each painted page.
+        crate::job::stage(crate::Stage::Checking)?;
         let checks = self.with_doc(source.clone(), |src| {
             self.with_doc(written.bytes.clone(), |doc| {
                 let count = self.worker.page_count(doc).map_err(pdf_err)?;
@@ -515,6 +517,8 @@ impl Engine {
                 Ok(out)
             })
         })?;
+        // The last checkpoint: a cancelled export writes no file.
+        crate::job::check()?;
         let path = planpaint_store_fs::export_bytes(dir, stem, "pdf", &written.bytes)
             .map_err(store_err)?;
         Ok(PdfExport {

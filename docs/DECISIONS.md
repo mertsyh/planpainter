@@ -120,6 +120,8 @@ Policy settled with the maintainer (2026-12-17; task 3.2):
 **Status:** ACCEPTED (A-12; ROADMAP updated)  
 PDF overlay export is scheduled in Phase 3. A thin MCP slice (open/inspect/list regions) is added at the end of Phase 2. See TR-10a, TR-10c.
 
+**Amendment (maintainer, 2026-12-21):** the desktop GUI (Roadmap Phase 6, plan in `docs/DESKTOP_GUI_PLAN.md`, phases G0–G7) starts now, before Phase 5 (beta packaging), which stays on hold; its packaging items move into G7. D-009 stays open until the G1 prototype.
+
 ### D-026 — Analysis resolution separate from output resolution
 **Status:** PROPOSED — direction approved (A-14); finalize with Phase 0 memory and vision measurements  
 Region analysis may run at a lower DPI than final compositing; geometry is carried in canonical page space between them. See TR-15.

@@ -37,6 +37,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("planpaint", ENGINE),
     ("planpaint-cli", &["planpaint"]),
     ("planpaint-mcp", &["planpaint"]),
+    // Desktop GUI (Phase 6, DESKTOP_GUI_PLAN G0): a client of the facade only.
+    ("planpaint-desktop", &["planpaint"]),
     ("planpaint-testkit", &[]),
 ];
 

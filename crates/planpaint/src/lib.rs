@@ -17,17 +17,21 @@ use std::path::{Path, PathBuf};
 
 mod delivery;
 mod history;
+mod job;
 mod material;
 mod paint;
 mod pdf;
 mod quality;
 pub(crate) mod scale;
 mod style;
+mod tiles;
+mod view;
 
 pub use delivery::{
     DELIVERY_VERSION, DeliveryReport, FillUse, KindFills, UNPAINTED_MIN_PT2, UnpaintedRegion,
 };
 pub use history::{HistoryEntry, HistoryReport, history};
+pub use job::{Job, Stage};
 pub use material::{
     BlendMode, MaterialReport, MaterialRequest, SettingsReport, define_material, materials,
 };
@@ -41,7 +45,8 @@ pub use planpaint_domain::BarrierSource;
 pub use planpaint_domain::{Actor, ChildPolicy, DrawingScale, Opacity, RatioSource, Rgb};
 pub use planpaint_domain::{Anchor, PatternSettings};
 pub use planpaint_domain::{
-    Layout, PageEvidence, Project, RenderProfile, Rotation, Stroke, TextChar, VectorPath, Word,
+    Layout, PageEvidence, Project, RenderProfile, Rotation, Stroke, TextChar, VectorPath, Window,
+    Word,
 };
 pub use planpaint_raster::CropMask;
 pub use planpaint_raster::{Gray8, Rgb8};
@@ -51,6 +56,8 @@ pub use style::{
     MAX_STYLE_PAINTS, MissingTexture, PROFILES, Profile, StylePaint, StyleReport, StyleRequest,
     Surface, profile,
 };
+pub use tiles::{MAX_TILE_SIDE, PageSource};
+pub use view::{BoxSelect, MAX_OUTLINE_EDGES, RegionView, region_view};
 
 /// Default memory budget for one render window: 1 GiB.
 pub const DEFAULT_BUDGET_BYTES: u64 = 1 << 30;
@@ -86,6 +93,8 @@ pub enum ErrorKind {
     /// The agent attempted something only the user may do (D-024): lift
     /// protection, or undo or redo the user's operations.
     Approval,
+    /// The caller cancelled the job (task G0.2); nothing was published.
+    Cancelled,
 }
 
 impl fmt::Display for Error {
@@ -334,6 +343,7 @@ impl Preview {
     /// Writes `exports/<stem>.<png|tiff>`, replacing an existing export of
     /// that name, and returns its path.
     pub fn export_as(&self, dir: &Path, stem: &str, format: ExportFormat) -> Result<PathBuf> {
+        job::stage(Stage::Exporting)?;
         planpaint_store_fs::export_image(dir, stem, ExportImage::Rgb(&self.image), self.dpi, format)
             .map_err(store_err)
     }
@@ -372,8 +382,20 @@ impl Engine {
 
     /// Runs `f` with the document open, closing it afterwards in every case.
     fn with_doc<T>(&self, bytes: Vec<u8>, f: impl FnOnce(DocId) -> Result<T>) -> Result<T> {
+        /// Closes the document even if `f` panics (a job's event callback
+        /// may; Codex G0 review).
+        struct Open<'w>(&'w Worker, Option<DocId>);
+        impl Drop for Open<'_> {
+            fn drop(&mut self) {
+                if let Some(doc) = self.1.take() {
+                    let _ = self.0.close(doc);
+                }
+            }
+        }
         let doc = self.worker.open(bytes).map_err(pdf_err)?;
+        let mut guard = Open(&self.worker, Some(doc));
         let out = f(doc);
+        guard.1 = None;
         let closed = self.worker.close(doc).map_err(pdf_err);
         let out = out?;
         closed?;
@@ -445,6 +467,7 @@ impl Engine {
         profile: RenderProfile,
         budget_bytes: u64,
     ) -> Result<Gray8> {
+        job::stage(Stage::Rendering)?;
         let (project, bytes) = open_with_source(dir)?;
         self.with_doc(bytes, |doc| {
             let renderer = PdfiumRenderer::new(&self.worker, doc);
@@ -456,7 +479,7 @@ impl Engine {
                 page,
                 profile,
                 budget_bytes,
-                || false,
+                job::cancelled,
             )
             .map_err(render_err)
         })
@@ -529,6 +552,7 @@ impl Engine {
             .map(|b| Barrier::new(Point::new(b[0], b[1]), Point::new(b[2], b[3]), source))
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|e| err(ErrorKind::Input, e))?;
+        job::stage(Stage::Rendering)?;
         let (project, bytes) = open_with_source(dir)?;
         let sha = project.source.sha256;
         let (mut image, render, evidence) = self.with_doc(bytes, |doc| {
@@ -565,7 +589,7 @@ impl Engine {
                 page,
                 profile,
                 budget_bytes,
-                || false,
+                job::cancelled,
             )
             .map_err(render_err)?;
             let evidence = self.worker.evidence(doc, page).map_err(pdf_err)?;
@@ -582,12 +606,14 @@ impl Engine {
         // Task Q5.2: drawn door swings close their doorways. They are derived
         // from the PDF and the algorithm version, so they are not part of the
         // identity's barriers.
+        job::stage(Stage::Segmenting)?;
         let mut cut = barriers.clone();
         cut.extend(door_barriers(&evidence)?);
         let seg = planpaint_vision::segment_with_barriers(&mut image, &grid, &cut, seg_params)
             .map_err(vision_err)?;
         // Assess and draw before publishing, so a failure leaves no revision
         // behind (Codex 2E review).
+        job::stage(Stage::Assessing)?;
         let assessment = assess(&seg.labels, &seg.regions, &grid, &words)?;
         let mut overview = make_overview(0, &image, &seg.labels, &seg.regions, &assessment, &grid)?;
         let identity = AnalysisIdentity::new(
@@ -596,6 +622,7 @@ impl Engine {
             seg_profile.canonical(),
             barriers,
         );
+        job::stage(Stage::Saving)?;
         let revision = planpaint_store_fs::save_analysis(dir, &identity, &seg.labels, &seg.regions)
             .map_err(store_err)?;
         overview.revision = revision;
@@ -808,6 +835,7 @@ impl Engine {
         stem: &str,
     ) -> Result<PathBuf> {
         let image = self.render(dir, page, profile, budget_bytes)?;
+        job::stage(Stage::Exporting)?;
         planpaint_store_fs::export_png(dir, stem, ExportImage::Gray(&image), profile.dpi())
             .map_err(store_err)
     }
@@ -822,6 +850,7 @@ fn render_err<C: fmt::Display>(e: RenderError<planpaint_pdf_pdfium::Error, C>) -
             ..err(ErrorKind::Input, e)
         },
         RenderError::BudgetExceeded { .. } => err(ErrorKind::Input, e),
+        RenderError::Cancelled => err(ErrorKind::Cancelled, "the job was cancelled"),
         other => err(ErrorKind::Pdf, other),
     }
 }

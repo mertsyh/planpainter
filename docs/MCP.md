@@ -68,6 +68,7 @@ A failed tool call has `isError: true` and `structuredContent.error = {kind, mes
 |---|---|---|
 | `input` | bad arguments, unknown project, page or region, missing scale or material | fix the call |
 | `approval` | lifting protection, or undoing the user's operations | ask the user |
+| `cancelled` | a job cancelled by an interactive client (not used by this server) | retry |
 | `conflict` | `expected_revision` is stale, or an export file exists | re-read `get_history`, or choose another stem |
 | `project` | the project is damaged or contains links | report to the user |
 | `pdf`, `engine`, `io` | rendering or system failure | report to the user |

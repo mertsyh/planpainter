@@ -80,6 +80,30 @@ fn usage_errors_of_painting_commands() {
         ]),
         "usage"
     );
+    for bad in ["1", "a,b", "1,2,3", "inf,0"] {
+        assert_eq!(
+            fails(&[
+                "paint",
+                "x",
+                "--region",
+                "1",
+                "--material",
+                "m",
+                "--offset",
+                bad,
+                "--json"
+            ]),
+            "usage",
+            "--offset {bad}"
+        );
+    }
+    assert_eq!(
+        fails(&[
+            "paint", "x", "--region", "1", "--color", "#FF0000", "--offset", "0.1,0", "--json"
+        ]),
+        "usage",
+        "--offset needs a material"
+    );
     assert_eq!(
         fails(&["export", "x", "--format", "gif", "--json"]),
         "usage"
@@ -192,6 +216,8 @@ fn paint_history_undo_redo_export() {
         "tiles",
         "--rotation",
         "45",
+        "--offset",
+        "0.15,-0.05",
         "--opacity",
         "0.8",
         "--json",

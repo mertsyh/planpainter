@@ -133,6 +133,20 @@ The maintainer put Phase 5 (beta packaging) on hold: the goal is consistent, hig
 - Codex V.1 partial item: a barrier sealing an L-shaped opening that no scan line crosses is not recorded as separating the two regions.
 - Codex 2E partial items: link swaps during a tool call; segmentation buffers before the component cap (before public beta).
 
+## Desktop GUI (Phase 6, started 2026-12-21)
+
+The maintainer started the GUI before Phase 5 (D-025 amendment, 2026-12-21). Plan, APIs and acceptance criteria: `docs/DESKTOP_GUI_PLAN.md`.
+- **G0 Engine readiness**
+  - [x] G0.1 (2026-12-21, `crates/planpaint/src/view.rs`) `region_view` loads a stored analysis once into a `RegionView` (no PDFium): `hit_test` at a page point (the deepest region), `ancestors` (what repeated clicks walk through), `hit_test_rect` (inside or touching; an empty box selects nothing), `outline` in page points along pixel edges, own pixels or with the regions it encloses, refused above 1 000 000 edges. Kind filters stay in the client, which has the region report.
+  - [x] G0.2 (2026-12-21, `crates/planpaint/src/job.rs`) `Job`: a cancel flag and stage events (`rendering`, `segmenting`, `assessing`, `saving`, `composing`, `exporting`, `checking`). A client runs engine calls inside `job.run(...)`; the job is scoped to that thread, so no engine signature changed. Checkpoints at every stage, inside PDFium rendering, and before an analysis is saved or an export written; a cancelled job fails with the new error kind `cancelled` and publishes nothing (test: cancelled before start, while segmenting, before saving, while checking an export).
+  - [x] G0.3 (2026-12-21, changed scope, `crates/planpaint/src/tiles.rs`): `Engine::page_source` keeps the project's PDF open and `PageSource::tile` renders any window of the page at any dpi (colour, or neutral grey ink), up to 4096 px a side; tiles match the whole render (test: four uneven tiles, under 0.1 % of pixels differ at seams). Composing paint per tile was dropped: bleed and pocket filling look past a tile's edge, so the viewport draws paint over the drawing tiles itself from the label map and the paint list, and exact previews and exports keep `compose_layers`.
+  - [~] G0.4 (2026-12-21, partly) Label maps decode row by row into the label buffer: the peak is 4 bytes a pixel instead of 8 (CODEX_4A_REVIEW #7, "decode labels incrementally"). Still open: charging the decode, masks and protection storage against the caller's budget before allocating.
+  - [x] G0.5 (2026-12-21) Pattern offset: CLI `paint --offset DX,DY` and MCP `paint_material` / `paint_batch` `offset_m: [dx, dy]` (metres) override the material's default; the composition already applied it.
+  - [x] G0.6 (2026-12-21) CLI `paint` and `export` report usage errors (colour or material missing or both, bad colour, pattern options with a colour, unknown format) before PDFium starts, so the usage tests pass without `PLANPAINT_PDFIUM_DLL` (the earlier "needs --color or --material" check failed without it). `xtask`: `planpaint-desktop` may depend on `planpaint` only.
+  - Codex review (`docs/CODEX_G0_REVIEW.md`): 5 High; 3 fixed (checkpoint before PNG/TIFF writes, documents closed when a callback panics, interlaced label maps), 1 declined (a started commit completes, ADR 0004), 1 documented (one `PageSource` per viewer).
+  - Measured on Frej plan 09 (A1, release build, 2026-12-21): `region_view` 156 ms (4967 x 3508 labels); 10 000 hit tests 0.2 ms; outline of the corridor with its furniture 35 ms (481 rings); touching box over the page 7 ms (648 regions); opening the page 22 ms; a 1024 px drawing tile 25–50 ms at 72–300 dpi; the whole page at 72 dpi 84 ms. Fast enough for a tiled viewport with hover (G1).
+- **G1–G7**: see the plan; tasks are added when each phase starts.
+
 ## Task reporting format
 
 For each completed task, record:
