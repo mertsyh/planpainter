@@ -19,7 +19,9 @@
 //!   missing. A rectangle fails (its far corner lies outside the disc). It
 //!   is merged into its largest-contact neighbour when that neighbour is
 //!   larger, off the border, and the contact is at least r (the arc runs
-//!   along it) and at least twice any other neighbour's contact.
+//!   along it) and at least twice the contact of any other neighbour at
+//!   least as large as the swing (slivers beside the door leaf, kept at a
+//!   small minimum area, do not compete).
 //! - **Stair:** *strip cells* are kept, off-border regions filling ≥ 90 % of
 //!   a box at least twice as long as wide and at most `tread_max` pixels
 //!   wide (a tread on paper, not a room). Cells with the same orientation
@@ -278,7 +280,13 @@ pub(crate) fn merge_fragments(
         let mut ranked: Vec<(u32, u32)> = nbrs.iter().map(|(&n, &c)| (c, n)).collect();
         ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         let (c, n) = ranked[0];
-        let second = ranked.get(1).map_or(0, |x| x.0);
+        // Only neighbours at least as large as the swing compete for it (the
+        // rooms it could open into); a sliver beside the door leaf does not.
+        let second = ranked
+            .iter()
+            .skip(1)
+            .find(|&&(_, m)| reg(m).area >= r.area)
+            .map_or(0, |x| x.0);
         if !(live(n)
             && reg(n).area > r.area
             && c >= w.max(h)
@@ -480,6 +488,7 @@ mod tests {
             separator,
             tread_max: 20,
             ink_min: 0,
+            ink_min_area: 20,
         }
     }
 

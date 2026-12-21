@@ -26,7 +26,7 @@ pub mod paint;
 pub mod preview;
 
 /// Version of this algorithm; part of the analysis identity (task 2.3).
-pub const ALGORITHM_VERSION: &str = "planpaint-vision/segment/3";
+pub const ALGORITHM_VERSION: &str = "planpaint-vision/segment/4";
 
 /// Largest dpi accepted for analysis.
 pub const MAX_DPI: u32 = 10_000;
@@ -54,7 +54,14 @@ pub struct Params {
     /// Thinnest ink mass, in pixels, that becomes an ink region (cut wall,
     /// column; task 4.12); below 2 turns ink regions off.
     pub ink_min: u32,
+    /// Smallest ink region in pixels: `min_area`, but never below
+    /// [`INK_MIN_AREA_PT2`], so a small free-space minimum (stools, treads)
+    /// does not turn letters and line ends into ink regions (task Q5).
+    pub ink_min_area: u32,
 }
+
+/// Smallest ink region, pt² (task Q5): the old default minimum area.
+pub const INK_MIN_AREA_PT2: u32 = 100;
 
 /// Thin-line thickness for fragment merging, in 1/100 pt: 1.5 pt (about
 /// 0.5 mm), so hairlines and single CAD pens count and wall pairs do not.
@@ -91,7 +98,7 @@ impl Profile {
     pub const DEFAULT: Self = Self {
         ink_threshold: 32,
         close_radius_cpt: 0,
-        min_area_pt2: 100,
+        min_area_pt2: 20,
     };
 
     /// Pixel parameters at `dpi`, computed exactly in integers: the radius
@@ -111,6 +118,7 @@ impl Profile {
         let radius = (2 * u128::from(self.close_radius_cpt) * dpi + 7200) / 14400;
         // area_px = pt² · (dpi / 72)², truncated.
         let area = u128::from(self.min_area_pt2) * dpi * dpi / 5184;
+        let ink_area = u128::from(self.min_area_pt2.max(INK_MIN_AREA_PT2)) * dpi * dpi / 5184;
         Ok(Params {
             ink_threshold: self.ink_threshold,
             close_radius: u32::try_from(radius).map_err(|_| VisionError::InvalidDpi)?,
@@ -121,6 +129,7 @@ impl Profile {
                 .map_err(|_| VisionError::InvalidDpi)?,
             ink_min: u32::try_from((2 * u128::from(INK_MIN_CPT) * dpi + 7200) / 14400)
                 .map_err(|_| VisionError::InvalidDpi)?,
+            ink_min_area: u32::try_from(ink_area).map_err(|_| VisionError::InvalidDpi)?,
         })
     }
 
@@ -630,7 +639,7 @@ fn segment_masked(
         hu,
         &mut regions,
         p.ink_min / 2,
-        p.min_area,
+        p.ink_min_area,
     )?;
     let labels = LabelMap::new(w, h, labels).map_err(|e| VisionError::Raster(format!("{e:?}")))?;
     let regions = Regions::new(w, h, regions).map_err(VisionError::Region)?;
@@ -789,6 +798,7 @@ mod tests {
                 separator: 0,
                 tread_max: 0,
                 ink_min: 0,
+                ink_min_area: 4,
             },
         )
         .unwrap();
@@ -837,6 +847,7 @@ mod tests {
             separator: 0,
             tread_max: 0,
             ink_min: 0,
+            ink_min_area: 4,
         };
         let leak = segment(&image(&cov, w, h), p(1)).unwrap();
         assert_eq!(leak.rooms().len(), 1, "gap of 4 px is not sealed by r=1");
@@ -864,7 +875,8 @@ mod tests {
                 min_area: 434,
                 separator: 3,
                 tread_max: 38,
-                ink_min: 8
+                ink_min: 8,
+                ink_min_area: 434,
             }
         );
         assert_eq!(
@@ -927,6 +939,7 @@ mod tests {
             separator: 0,
             tread_max: 0,
             ink_min: 0,
+            ink_min_area: 4,
         };
         assert_eq!(segment(&img, p), Err(VisionError::ZeroInkThreshold));
         // A white canvas is one free region touching the border: no rooms.
@@ -1008,6 +1021,7 @@ mod tests {
             separator: 0,
             tread_max: 0,
             ink_min: 0,
+            ink_min_area: 4,
         };
         let base = image(&cov, w, h);
         assert_eq!(segment(&base, p(0)).unwrap().rooms().len(), 1, "gap merges");
@@ -1113,6 +1127,7 @@ mod tests {
             separator: 0,
             tread_max: 0,
             ink_min: 0,
+            ink_min_area: 4,
         };
         let start = std::time::Instant::now();
         let seg = segment(&dots(1790), p).unwrap();
@@ -1152,6 +1167,7 @@ mod tests {
             separator: 0,
             tread_max: 0,
             ink_min: 0,
+            ink_min_area: 4,
         };
         let seg = segment(&image(&cov, w, h), p).unwrap();
         let regions = seg.regions.as_slice();

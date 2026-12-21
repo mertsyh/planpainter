@@ -36,7 +36,7 @@ Transport is stdio, newline-delimited JSON-RPC 2.0 (protocol versions `2025-06-1
 |---|---|---|
 | `list_projects` | — | `projects[]` (`project`, `name`, `revision`), `truncated` |
 | `inspect_project` | `project*` | pages (1-based) with size in points, rotation, UserUnit |
-| `analyze_page` | `project*`, `page`, `dpi` (≤ 600), `barriers` (lines `[x0,y0,x1,y1]`), `min_area_pt2` (4–10 000, default 100; lower it so stair treads and chairs become regions) | analysis header, counts, `proposals` (approve one by passing its barrier back) |
+| `analyze_page` | `project*`, `page`, `dpi` (≤ 600), `barriers` (lines `[x0,y0,x1,y1]`), `min_area_pt2` (4–10 000, default 20 since `segment/4`, so stools and stair treads are regions; ink regions keep at least 100) | analysis header, counts, `proposals` (approve one by passing its barrier back) |
 | `list_regions` | `project*`, `revision`, `states` (candidate, fragment, merged, ink; default all), `kinds` (room, stair, furniture, strip, wall, symbol; default all), `offset`, `limit` (≤ 500) | paged regions: `id`, `state`, `kind`, `parent`, `area_pt2`, `bbox_pt`, `anchor_pt`, `words` |
 | `get_overview` | `project*`, `revision` | annotated image (≤ 1600 px) |
 | `get_region_preview` | `project*`, `region*`, `revision` | one region highlighted (≤ 512 px) |
@@ -77,7 +77,7 @@ Protocol errors (unknown tool or method, parse errors, batches) are JSON-RPC err
 ## A sample session
 
 1. `list_projects` → `inspect_project`.
-2. `analyze_page` → `get_overview`, then `get_detail_view` part by part to identify every region (rooms, stairs and their treads, door swings, furniture, fixtures); `list_regions` for areas and parents. If small shapes stay white and unnumbered, analyze again with a lower `min_area_pt2`.
+2. `analyze_page` → `get_overview`, then `get_detail_view` part by part to identify every region (rooms, stairs and their treads, door swings, furniture, fixtures); `list_regions` for areas and parents. If small shapes stay white and unnumbered, analyze again with a lower `min_area_pt2`; `check_delivery` lists them as white islands.
 3. Read the scale from the page text, or ask the user; `set_scale` with `source: "detected"` or `"manual"`.
 4. Optional: save a texture into `inbox/`, `list_inbox`, `define_material` with its origin URL and license.
 5. `protect` areas the user wants untouched; `paint_batch` every surface with `expected_revision`, fragments of a space together; decide for each piece of furniture (`children`).

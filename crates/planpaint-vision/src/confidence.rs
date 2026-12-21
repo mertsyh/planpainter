@@ -778,6 +778,7 @@ mod tests {
             separator: 0,
             tread_max: 0,
             ink_min: 0,
+            ink_min_area: 20,
         }
     }
 

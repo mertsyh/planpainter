@@ -31,8 +31,8 @@ commands:
       Segment a page into regions, store the analysis as a new revision and
       write exports/analysis-<REV>-overview.png. Barriers are lines in page
       points (copy a proposal's barrier to approve it). --min-area (pt2,
-      default 100) lower, for example 20, makes stair treads and stools
-      regions.
+      default 20) is the smallest free-space region (stools, treads); ink
+      regions keep at least 100.
   regions <project-dir> [--revision R] [--preview ID] [--budget-mib M]
       List the regions of an analysis (default: the latest); --preview writes
       exports/analysis-<REV>-region-<ID>.png.
