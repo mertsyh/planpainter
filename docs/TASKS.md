@@ -145,7 +145,20 @@ The maintainer started the GUI before Phase 5 (D-025 amendment, 2026-12-21). Pla
   - [x] G0.6 (2026-12-21) CLI `paint` and `export` report usage errors (colour or material missing or both, bad colour, pattern options with a colour, unknown format) before PDFium starts, so the usage tests pass without `PLANPAINT_PDFIUM_DLL` (the earlier "needs --color or --material" check failed without it). `xtask`: `planpaint-desktop` may depend on `planpaint` only.
   - Codex review (`docs/CODEX_G0_REVIEW.md`): 5 High; 3 fixed (checkpoint before PNG/TIFF writes, documents closed when a callback panics, interlaced label maps), 1 declined (a started commit completes, ADR 0004), 1 documented (one `PageSource` per viewer).
   - Measured on Frej plan 09 (A1, release build, 2026-12-21): `region_view` 156 ms (4967 x 3508 labels); 10 000 hit tests 0.2 ms; outline of the corridor with its furniture 35 ms (481 rings); touching box over the page 7 ms (648 regions); opening the page 22 ms; a 1024 px drawing tile 25–50 ms at 72–300 dpi; the whole page at 72 dpi 84 ms. Fast enough for a tiled viewport with hover (G1).
-- **G1–G7**: see the plan; tasks are added when each phase starts.
+- **G1** Viewport prototype and D-009 (started 2026-12-21)
+  - [x] G1.1 `apps/planpaint-desktop` (eframe 0.38 + wgpu 30): drawing tiles on an engine thread by zoom level, coarse backdrop, LRU cap; zoom at the cursor, pan; hover outline, click to select and again for the parent; painted preview layer; Turkish-aware search of plan words; `--bench`, `--warp`.
+  - [x] G1.2 Measurements on plan 09 and ezgi, recorded in ADR 0007 (proposed). Software adapter (WARP): overdraw cut to one layer, CPU per frame 3.9 s -> 0.9 s.
+  - [x] G1.3 Manual check (maintainer, 2026-12-21): Turkish text typed into the search box finds the regions on ezgi.
+  - [x] G1.4 ADR 0007 accepted; D-009 ACCEPTED (egui + wgpu).
+- **G2** Shell, projects, analysis, selection (started 2026-12-21)
+  - [x] G2.1 Engine: `planpaint::analyses` (stored analyses with page, dpi, parameters, barriers) and `RegionView::labels` / `is_region` for screen-only boundaries.
+  - [x] G2.2 App split into modules (`engine`, `viewport`, `selection`, `settings`, `app`); `rfd` for file dialogs (MIT).
+  - [x] G2.3 Start screen: projects folder (remembered in `%APPDATA%\PlanPaint\desktop.txt`), its projects, recent projects, new project from a PDF (dialog or drop), open a project folder.
+  - [x] G2.4 Analyze panel: revision switcher, dpi, minimum area (default 20 pt²), barriers drawn on the canvas (Shift snaps; right-click deletes) and listed, analyze with stages and cancel.
+  - [x] G2.5 Selection: click, repeated click walks to the parent, Shift toggles, Ctrl removes, box (left to right: inside, right to left: touching); region list with kind, state and word filters, select shown, click to zoom.
+  - [x] G2.6 Layers: drawing, paint, region boundaries and ids (screen only), barriers, proposals.
+  - [ ] G2.7 Maintainer walkthrough on both test plans (open a PDF, analyse, select by click, box and list).
+- **G3–G7**: see the plan; tasks are added when each phase starts.
 
 ## Task reporting format
 

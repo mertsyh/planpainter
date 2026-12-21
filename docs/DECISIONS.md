@@ -44,8 +44,8 @@ Rust is the primary implementation language. The native dependency strategy (PDF
 Domain and application logic remain independent of CLI, MCP, GUI, PDF library, and AI provider details.
 
 ### D-009 — GUI framework
-**Status:** OPEN (deliberately deferred to Phase 6)  
-Candidates: Tauri + React; egui; or another framework. Decide after a small canvas/viewport prototype. Do not let this block the headless engine. Do not resolve this in Phase 0.
+**Status:** ACCEPTED (maintainer, 2026-12-21)  
+Native Rust with `egui` + `wgpu` (`eframe`), in `apps/planpaint-desktop`, calling the facade directly. Chosen after the G1 viewport prototype; measurements and reasons in ADR 0007. (Earlier: OPEN, deferred to Phase 6; candidates Tauri + React, egui.)
 
 ### D-010 — License
 **Status:** ACCEPTED (maintainer, 2026-12-16)  

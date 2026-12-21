@@ -57,7 +57,7 @@ pub use style::{
     Surface, profile,
 };
 pub use tiles::{MAX_TILE_SIDE, PageSource};
-pub use view::{BoxSelect, MAX_OUTLINE_EDGES, RegionView, region_view};
+pub use view::{AnalysisInfo, BoxSelect, MAX_OUTLINE_EDGES, RegionView, analyses, region_view};
 
 /// Default memory budget for one render window: 1 GiB.
 pub const DEFAULT_BUDGET_BYTES: u64 = 1 << 30;

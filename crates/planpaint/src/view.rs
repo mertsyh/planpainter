@@ -35,6 +35,39 @@ pub struct RegionView {
     regions: Regions,
 }
 
+/// One stored analysis, as listed for a client (task G2).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct AnalysisInfo {
+    pub revision: u64,
+    /// 0-based page index.
+    pub page: usize,
+    pub dpi: f64,
+    /// Segmentation parameters (includes the minimum region area).
+    pub parameters: String,
+    /// Barriers as [x0, y0, x1, y1] in page points, as the report gives them.
+    pub barriers: Vec<[f64; 4]>,
+    /// Regions found by segmentation, including those the report leaves out
+    /// (too small, or touching the page border).
+    pub region_count: usize,
+}
+
+/// Every stored analysis of the project, oldest first. Reads records only
+/// (no label maps) and needs no PDF engine.
+pub fn analyses(dir: &Path) -> Result<Vec<AnalysisInfo>> {
+    Ok(planpaint_store_fs::list_analyses(dir)
+        .map_err(crate::store_err)?
+        .into_iter()
+        .map(|s| AnalysisInfo {
+            revision: s.revision,
+            page: s.page,
+            dpi: s.dpi,
+            parameters: s.parameters,
+            barriers: planpaint_domain::barrier_geometry(&s.barriers),
+            region_count: s.region_count,
+        })
+        .collect())
+}
+
 /// Loads the analysis `revision` (the newest if `None`) for interactive use.
 /// Needs no PDF engine.
 pub fn region_view(dir: &Path, revision: Option<u64>) -> Result<RegionView> {
@@ -65,6 +98,19 @@ impl RegionView {
     /// Canvas size in pixels at [`Self::dpi`].
     pub fn size_px(&self) -> (u32, u32) {
         (self.labels.width(), self.labels.height())
+    }
+
+    /// The label of every canvas pixel, row by row ([`Self::size_px`]): 0 is
+    /// ink or paper outside every region, otherwise a region id. Labels of
+    /// regions that were not kept may appear; [`Self::hit_test`] skips them.
+    /// For drawing region boundaries on screen (task G2).
+    pub fn labels(&self) -> &[u32] {
+        self.labels.data()
+    }
+
+    /// Whether `id` is a kept region of this analysis.
+    pub fn is_region(&self, id: u32) -> bool {
+        self.live(id)
     }
 
     fn px(&self, v: f64) -> f64 {

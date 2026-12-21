@@ -100,5 +100,33 @@ fn hit_tests_and_outlines_follow_the_label_map() {
         view.hit_test_rect([10.0, 10.0, 10.0, 10.0], BoxSelect::Touching)
             .is_empty()
     );
+
+    // Labels: one per canvas pixel; every reported region owns some.
+    let (w, h) = view.size_px();
+    assert_eq!(view.labels().len(), (w * h) as usize);
+    for r in report.regions.iter().filter(|r| r.area_pt2 > 0.0) {
+        assert!(view.is_region(r.id));
+    }
+    assert!(!view.is_region(0));
+
+    // The listing has the analysis, with its barriers; a second analysis
+    // with a barrier is listed after it.
+    let list = planpaint::analyses(&dir).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        (list[0].revision, list[0].page, list[0].dpi),
+        (report.revision, 0, 150.0)
+    );
+    assert!(list[0].region_count >= report.regions.len());
+    let wall = [b[0], b[1], b[2], b[3]];
+    let second = engine
+        .analyze(&dir, 0, 150, &[wall], BarrierSource::User, BUDGET)
+        .unwrap()
+        .report;
+    let list = planpaint::analyses(&dir).unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[1].revision, second.revision);
+    assert_eq!(list[1].barriers, second.barriers);
+    assert_eq!(list[1].barriers.len(), 1);
     std::fs::remove_dir_all(&work).unwrap();
 }

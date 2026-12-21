@@ -1,0 +1,1316 @@
+//! The application: a start screen with projects, and the project view with
+//! the analyze panel, the canvas and the region list (task G2).
+
+use crate::engine::{Cmd, EngineHandle, Event};
+use crate::selection::{Combine, Selection};
+use crate::settings::{self, Settings};
+use crate::viewport::{Camera, Layer, Tiles};
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke, pos2, vec2};
+use planpaint::{
+    AnalysisInfo, AnalysisReport, BoxSelect, Job, ProjectInfo, RegionKind, RegionState, RegionView,
+    Stage,
+};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
+
+const SELECT: Color32 = Color32::from_rgb(230, 90, 30);
+const HOVER: Color32 = Color32::from_rgb(40, 120, 230);
+const MATCH: Color32 = Color32::from_rgb(30, 160, 80);
+const BARRIER: Color32 = Color32::from_rgb(210, 30, 60);
+const PROPOSAL: Color32 = Color32::from_rgb(240, 150, 0);
+/// New outlines traced per frame, so selecting hundreds of regions does not
+/// stall the UI.
+const OUTLINES_PER_FRAME: usize = 24;
+
+fn kind_tr(k: RegionKind) -> &'static str {
+    match k {
+        RegionKind::Room => "oda",
+        RegionKind::Stair => "merdiven",
+        RegionKind::Furniture => "mobilya",
+        RegionKind::Strip => "şerit",
+        RegionKind::Wall => "duvar",
+        RegionKind::Symbol => "sembol",
+    }
+}
+
+const STATES: [RegionState; 4] = [
+    RegionState::Candidate,
+    RegionState::Fragment,
+    RegionState::Merged,
+    RegionState::Ink,
+];
+
+fn state_tr(s: RegionState) -> &'static str {
+    match s {
+        RegionState::Candidate => "aday",
+        RegionState::Fragment => "parça",
+        RegionState::Merged => "birleşik",
+        RegionState::Ink => "mürekkep",
+    }
+}
+
+fn stage_tr(s: Stage) -> &'static str {
+    match s {
+        Stage::Rendering => "Sayfa çiziliyor",
+        Stage::Segmenting => "Bölgeler bulunuyor",
+        Stage::Assessing => "Bölgeler ölçülüyor",
+        Stage::Saving => "Kaydediliyor",
+        Stage::Composing => "Boyalı sayfa hazırlanıyor",
+        Stage::Exporting => "Dışa aktarılıyor",
+        Stage::Checking => "Denetleniyor",
+    }
+}
+
+/// Case- and dotless-i-insensitive form for searching plan words: Turkish
+/// `I`/`ı` and `İ`/`i` all match each other ("ÇALIŞMA" and "çalışma").
+pub fn fold(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .filter(|&c| c != '\u{307}')
+        .map(|c| if c == 'ı' { 'i' } else { c })
+        .collect()
+}
+
+/// The minimum region area of an analysis, from its parameters
+/// (`...-min20pt2`).
+fn min_area_of(parameters: &str) -> Option<u32> {
+    parameters
+        .split('-')
+        .find_map(|p| p.strip_prefix("min")?.strip_suffix("pt2")?.parse().ok())
+}
+
+fn percentile(v: &[f32], q: f32) -> f32 {
+    let mut v = v.to_vec();
+    v.sort_by(f32::total_cmp);
+    v.get(((v.len() as f32 - 1.0) * q).round() as usize)
+        .copied()
+        .unwrap_or(0.0)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Select,
+    Barrier,
+}
+
+struct Layers {
+    drawing: bool,
+    paint: bool,
+    boundaries: bool,
+    ids: bool,
+    barriers: bool,
+    proposals: bool,
+}
+
+impl Default for Layers {
+    fn default() -> Self {
+        Self {
+            drawing: true,
+            paint: false,
+            boundaries: false,
+            ids: false,
+            barriers: true,
+            proposals: false,
+        }
+    }
+}
+
+struct Filter {
+    kinds: [bool; 6],
+    states: [bool; 4],
+    text: String,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self {
+            kinds: [true; 6],
+            states: [true; 4],
+            text: String::new(),
+        }
+    }
+}
+
+struct Running {
+    job: Job,
+    stage: Option<Stage>,
+    started: Instant,
+}
+
+/// Scripted zoom and pan for `--bench`.
+#[derive(Default)]
+pub struct Bench {
+    pub frames: u32,
+    step: u32,
+    interval_ms: Vec<f32>,
+    cpu_ms: Vec<f32>,
+    incomplete: u32,
+    last: Option<Instant>,
+}
+
+/// One open page of a project.
+struct Project {
+    generation: u64,
+    dir: PathBuf,
+    info: ProjectInfo,
+    page: usize,
+    size_pt: (f64, f64),
+    open_ms: u128,
+    opened: Instant,
+    first_view_ms: Option<u128>,
+    cam: Camera,
+    fitted: bool,
+    zoom_to: Option<[f64; 4]>,
+    tiles: Tiles,
+    painted: Layer,
+    painted_requested: bool,
+    boundaries: Layer,
+    analyses: Vec<AnalysisInfo>,
+    view: Option<RegionView>,
+    report: Option<AnalysisReport>,
+    by_id: HashMap<u32, usize>,
+    loading_revision: Option<u64>,
+    selection: Selection,
+    last_click: Option<Pos2>,
+    hover: Option<u32>,
+    outlines: HashMap<u32, Vec<Vec<[f32; 2]>>>,
+    tool: Tool,
+    drag_from: Option<Pos2>,
+    barriers: Vec<[f64; 4]>,
+    dpi: u32,
+    min_area: u32,
+    running: Option<Running>,
+}
+
+impl Project {
+    fn page_analyses(&self) -> impl Iterator<Item = &AnalysisInfo> {
+        self.analyses.iter().filter(move |a| a.page == self.page)
+    }
+
+    fn revision(&self) -> Option<u64> {
+        self.report.as_ref().map(|r| r.revision)
+    }
+
+    fn region(&self, id: u32) -> Option<&planpaint::RegionReport> {
+        let r = self.report.as_ref()?;
+        r.regions.get(*self.by_id.get(&id)?)
+    }
+
+    /// The region under `pos` and its ancestors.
+    fn chain_at(&self, cam: &Camera, pos: Pos2) -> Vec<u32> {
+        let Some(v) = &self.view else {
+            return Vec::new();
+        };
+        let [x, y] = cam.to_page(pos);
+        v.hit_test(x, y).map(|h| v.ancestors(h)).unwrap_or_default()
+    }
+}
+
+pub struct App {
+    settings: Settings,
+    listing: Vec<PathBuf>,
+    engine: EngineHandle,
+    tx: Sender<Event>,
+    rx: Receiver<Event>,
+    generation: u64,
+    project: Option<Project>,
+    layers: Layers,
+    filter: Filter,
+    busy: Option<String>,
+    error: Option<String>,
+    adapter: String,
+    bench: Option<Bench>,
+    cpu_ms: Vec<f32>,
+}
+
+impl App {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        pdfium: Option<PathBuf>,
+        open: Option<(PathBuf, usize)>,
+        bench: Option<Bench>,
+    ) -> Self {
+        let adapter = cc
+            .wgpu_render_state
+            .as_ref()
+            .map(|s| {
+                let i = s.adapter.get_info();
+                format!("{} ({:?})", i.name, i.backend)
+            })
+            .unwrap_or_default();
+        eprintln!("adapter {adapter}");
+        let (tx, rx) = channel();
+        let engine = EngineHandle::start(pdfium, tx.clone(), cc.egui_ctx.clone());
+        let settings = Settings::load();
+        let listing = settings::projects_in(&settings.root_or_default());
+        let mut app = Self {
+            settings,
+            listing,
+            engine,
+            tx,
+            rx,
+            generation: 0,
+            project: None,
+            layers: Layers::default(),
+            filter: Filter::default(),
+            busy: None,
+            error: None,
+            adapter,
+            bench,
+            cpu_ms: Vec::new(),
+        };
+        if let Some((dir, page)) = open {
+            app.open(dir, page);
+        }
+        app
+    }
+
+    fn open(&mut self, dir: PathBuf, page: usize) {
+        self.generation += 1;
+        self.busy = Some(format!("Açılıyor: {}", dir.display()));
+        self.error = None;
+        self.engine.send(Cmd::Open {
+            generation: self.generation,
+            dir,
+            page,
+        });
+    }
+
+    fn create(&mut self, pdf: PathBuf) {
+        let root = self.settings.root_or_default();
+        if let Err(e) = std::fs::create_dir_all(&root) {
+            self.error = Some(format!("Proje klasörü oluşturulamadı: {e}"));
+            return;
+        }
+        let dir = settings::new_project_dir(&root, &pdf);
+        self.generation += 1;
+        self.busy = Some(format!("Proje oluşturuluyor: {}", dir.display()));
+        self.error = None;
+        self.engine.send(Cmd::Create {
+            generation: self.generation,
+            pdf,
+            dir,
+        });
+    }
+
+    fn load_revision(&mut self, revision: u64) {
+        let Some(p) = &mut self.project else { return };
+        p.loading_revision = Some(revision);
+        self.engine.send(Cmd::Regions {
+            generation: p.generation,
+            dir: p.dir.clone(),
+            revision,
+        });
+    }
+
+    fn receive(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Event::Opened {
+                    generation,
+                    dir,
+                    info,
+                    page,
+                    size_pt,
+                    ms,
+                } if generation == self.generation => {
+                    self.busy = None;
+                    self.settings.touch(&dir);
+                    self.settings.save();
+                    let analyses = planpaint::analyses(&dir).unwrap_or_default();
+                    let newest = analyses
+                        .iter()
+                        .rev()
+                        .find(|a| a.page == page)
+                        .map(|a| a.revision);
+                    let keep_cam = self
+                        .project
+                        .as_ref()
+                        .filter(|p| p.dir == dir && p.page == page)
+                        .map(|p| p.cam);
+                    self.project = Some(Project {
+                        generation,
+                        dir,
+                        info,
+                        page,
+                        size_pt,
+                        open_ms: ms,
+                        opened: Instant::now(),
+                        first_view_ms: None,
+                        cam: keep_cam.unwrap_or_default(),
+                        fitted: keep_cam.is_some(),
+                        zoom_to: None,
+                        tiles: Tiles::default(),
+                        painted: Layer::default(),
+                        painted_requested: false,
+                        boundaries: Layer::default(),
+                        analyses,
+                        view: None,
+                        report: None,
+                        by_id: HashMap::new(),
+                        loading_revision: None,
+                        selection: Selection::default(),
+                        last_click: None,
+                        hover: None,
+                        outlines: HashMap::new(),
+                        tool: Tool::Select,
+                        drag_from: None,
+                        barriers: Vec::new(),
+                        dpi: 150,
+                        min_area: 20,
+                        running: None,
+                    });
+                    if let Some(r) = newest {
+                        self.load_revision(r);
+                    }
+                }
+                Event::Regions {
+                    generation,
+                    view,
+                    report,
+                    boundaries,
+                } => {
+                    let Some(p) = self.project.as_mut().filter(|p| p.generation == generation)
+                    else {
+                        continue;
+                    };
+                    if p.loading_revision != Some(report.revision) {
+                        continue;
+                    }
+                    p.loading_revision = None;
+                    if let Some(a) = p.analyses.iter().find(|a| a.revision == report.revision) {
+                        p.barriers = a.barriers.clone();
+                        p.dpi = a.dpi.round() as u32;
+                        p.min_area = min_area_of(&a.parameters).unwrap_or(20);
+                    }
+                    p.by_id = report
+                        .regions
+                        .iter()
+                        .enumerate()
+                        .map(|(i, r)| (r.id, i))
+                        .collect();
+                    p.boundaries = Layer::new(
+                        ctx,
+                        &format!("bounds-{}", report.revision),
+                        boundaries,
+                        view.dpi(),
+                    );
+                    p.outlines.clear();
+                    let by_id = &p.by_id;
+                    p.selection.retain(|id| by_id.contains_key(&id));
+                    p.view = Some(*view);
+                    p.report = Some(*report);
+                }
+                Event::Stage(s) => {
+                    if let Some(r) = self.project.as_mut().and_then(|p| p.running.as_mut()) {
+                        r.stage = Some(s);
+                    }
+                }
+                Event::Analyzed {
+                    generation,
+                    revision,
+                } => {
+                    let Some(p) = self.project.as_mut().filter(|p| p.generation == generation)
+                    else {
+                        continue;
+                    };
+                    p.running = None;
+                    if let Some(rev) = revision {
+                        p.analyses = planpaint::analyses(&p.dir).unwrap_or_default();
+                        self.load_revision(rev);
+                    }
+                }
+                Event::Tile {
+                    generation,
+                    key,
+                    image,
+                } => {
+                    if let Some(p) = self.project.as_mut().filter(|p| p.generation == generation) {
+                        p.tiles.insert(ctx, key, image);
+                    }
+                }
+                Event::Painted {
+                    generation,
+                    dpi,
+                    chunks,
+                } => {
+                    if let Some(p) = self.project.as_mut().filter(|p| p.generation == generation) {
+                        p.painted = Layer::new(ctx, "painted", chunks, dpi);
+                    }
+                }
+                Event::Error {
+                    generation,
+                    what,
+                    message,
+                } => {
+                    if generation == 0 || generation == self.generation {
+                        self.busy = None;
+                        self.error = Some(format!("{what}: {message}"));
+                    }
+                }
+                Event::Opened { .. } => {}
+            }
+        }
+    }
+
+    fn start_screen(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.add_space(24.0);
+            ui.heading("PlanPaint");
+            ui.label("Bir PDF planı açın, analiz edin ve bölgeleri seçin.");
+            ui.add_space(16.0);
+            let root = self.settings.root_or_default();
+            ui.horizontal(|ui| {
+                ui.label("Proje klasörü:");
+                ui.monospace(root.display().to_string());
+                if ui.button("Değiştir…").clicked()
+                    && let Some(dir) = rfd::FileDialog::new().set_directory(&root).pick_folder()
+                {
+                    self.settings.root = Some(dir.clone());
+                    self.settings.save();
+                    self.listing = settings::projects_in(&dir);
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Yeni proje: PDF seç…").clicked()
+                    && let Some(pdf) = rfd::FileDialog::new()
+                        .add_filter("PDF", &["pdf"])
+                        .pick_file()
+                {
+                    self.create(pdf);
+                }
+                if ui.button("Proje klasörü aç…").clicked()
+                    && let Some(dir) = rfd::FileDialog::new().set_directory(&root).pick_folder()
+                {
+                    self.open(dir, 0);
+                }
+                ui.weak("ya da bir PDF'i ya da proje klasörünü pencereye sürükleyin");
+            });
+            ui.add_space(16.0);
+            let mut open = None;
+            ui.columns(2, |cols| {
+                cols[0].strong("Klasördeki projeler");
+                if self.listing.is_empty() {
+                    cols[0].weak("Henüz proje yok.");
+                }
+                for dir in &self.listing {
+                    let name = dir
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if cols[0].link(name).clicked() {
+                        open = Some(dir.clone());
+                    }
+                }
+                cols[1].strong("Son açılanlar");
+                for dir in &self.settings.recent {
+                    if cols[1].link(dir.display().to_string()).clicked() {
+                        open = Some(dir.clone());
+                    }
+                }
+            });
+            if let Some(dir) = open {
+                self.open(dir, 0);
+            }
+        });
+    }
+
+    fn handle_drops(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        if let Some(path) = dropped.into_iter().next() {
+            if path.is_dir() {
+                self.open(path, 0);
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+            {
+                self.create(path);
+            } else {
+                self.error = Some(format!("PDF ya da proje klasörü değil: {}", path.display()));
+            }
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = self.project.as_mut() else {
+            return;
+        };
+        let mut go_home = false;
+        let mut page_to = None;
+        ui.horizontal(|ui| {
+            if ui.button("← Projeler").clicked() {
+                go_home = true;
+            }
+            ui.separator();
+            ui.strong(&p.info.name);
+            let pages = p.info.pages.len();
+            egui::ComboBox::from_id_salt("page")
+                .selected_text(format!("Sayfa {} / {pages}", p.page + 1))
+                .show_ui(ui, |ui| {
+                    for (i, pg) in p.info.pages.iter().enumerate() {
+                        let label = match &pg.error {
+                            Some(e) => format!("Sayfa {} (geçersiz: {e})", i + 1),
+                            None => format!("Sayfa {}", i + 1),
+                        };
+                        let r = ui.add_enabled(pg.error.is_none(), egui::Button::selectable(i == p.page, label));
+                        if r.clicked() && i != p.page {
+                            page_to = Some(i);
+                        }
+                    }
+                });
+            ui.separator();
+            ui.selectable_value(&mut p.tool, Tool::Select, "Seç")
+                .on_hover_text("Tıkla: seç · tekrar tıkla: üst bölge · Shift: ekle/çıkar · Ctrl: çıkar\nSürükle: kutu (soldan sağa: tamamen içindekiler, sağdan sola: değenler)");
+            ui.selectable_value(&mut p.tool, Tool::Barrier, "Bariyer çiz")
+                .on_hover_text("Sürükle: bariyer çiz (Shift: yatay/dikey) · sağ tık: sil\nBariyerler bir sonraki analizde kullanılır");
+            ui.separator();
+            if ui.button("Sığdır").clicked() {
+                p.fitted = false;
+            }
+            ui.menu_button("Katmanlar", |ui| {
+                let l = &mut self.layers;
+                ui.checkbox(&mut l.drawing, "Çizim");
+                ui.checkbox(&mut l.paint, "Boya");
+                ui.checkbox(&mut l.boundaries, "Bölge sınırları (yalnız ekranda)");
+                ui.checkbox(&mut l.ids, "Bölge numaraları (yalnız ekranda)");
+                ui.checkbox(&mut l.barriers, "Bariyerler");
+                ui.checkbox(&mut l.proposals, "Bariyer önerileri");
+            });
+        });
+        if go_home {
+            self.project = None;
+            self.generation += 1;
+            self.listing = settings::projects_in(&self.settings.root_or_default());
+        } else if let Some(page) = page_to {
+            let dir = p.dir.clone();
+            self.open(dir, page);
+        }
+    }
+
+    fn analyze_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = self.project.as_mut() else {
+            return;
+        };
+        let mut load = None;
+        ui.heading("Analiz");
+        let revs: Vec<(u64, String)> = p
+            .page_analyses()
+            .map(|a| {
+                (
+                    a.revision,
+                    format!(
+                        "Sürüm {} · {:.0} dpi · {} bariyer",
+                        a.revision,
+                        a.dpi,
+                        a.barriers.len()
+                    ),
+                )
+            })
+            .collect();
+        if revs.is_empty() {
+            ui.weak("Bu sayfa henüz analiz edilmedi.");
+        } else {
+            let current = p.revision();
+            let text = revs
+                .iter()
+                .find(|(r, _)| Some(*r) == current)
+                .map(|(_, t)| t.clone())
+                .unwrap_or_else(|| "yükleniyor…".into());
+            egui::ComboBox::from_id_salt("revision")
+                .selected_text(text)
+                .width(230.0)
+                .show_ui(ui, |ui| {
+                    for (r, t) in revs.iter().rev() {
+                        if ui.selectable_label(Some(*r) == current, t).clicked()
+                            && Some(*r) != current
+                        {
+                            load = Some(*r);
+                        }
+                    }
+                });
+        }
+        ui.add_space(8.0);
+        egui::Grid::new("analyze-settings").num_columns(2).show(ui, |ui| {
+            ui.label("Çözünürlük");
+            ui.add(egui::DragValue::new(&mut p.dpi).range(72..=600).suffix(" dpi"));
+            ui.end_row();
+            ui.label("En küçük bölge");
+            ui.add(egui::DragValue::new(&mut p.min_area).range(1..=10_000).suffix(" pt²"))
+                .on_hover_text("Daha küçük değer, merdiven basamağı ve sandalye gibi küçük şekilleri de bölge yapar");
+            ui.end_row();
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.strong(format!("Bariyerler ({})", p.barriers.len()));
+            if !p.barriers.is_empty() && ui.small_button("Tümünü sil").clicked() {
+                p.barriers.clear();
+            }
+        });
+        let mut remove = None;
+        egui::ScrollArea::vertical()
+            .id_salt("barriers")
+            .max_height(140.0)
+            .show(ui, |ui| {
+                for (i, b) in p.barriers.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let len = ((b[2] - b[0]).powi(2) + (b[3] - b[1]).powi(2)).sqrt();
+                        ui.label(format!("{}. {:.0} pt", i + 1, len));
+                        if ui.small_button("Sil").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+            });
+        if let Some(i) = remove {
+            p.barriers.remove(i);
+        }
+        if p.barriers.is_empty() {
+            ui.weak("Bir odadan taşan bölgeyi ayırmak için \"Bariyer çiz\" ile kapı açıklığına çizgi çekin.");
+        }
+        ui.add_space(10.0);
+        match &p.running {
+            Some(r) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(r.stage.map(stage_tr).unwrap_or("Başlıyor"));
+                    ui.weak(format!("{:.0} s", r.started.elapsed().as_secs_f32()));
+                });
+                if ui.button("İptal").clicked() {
+                    r.job.cancel();
+                }
+            }
+            None => {
+                if ui
+                    .add(egui::Button::new("Analiz et").min_size(vec2(120.0, 28.0)))
+                    .clicked()
+                {
+                    let tx = self.tx.clone();
+                    let ctx = ui.ctx().clone();
+                    let job = Job::with_events(move |s| {
+                        let _ = tx.send(Event::Stage(s));
+                        ctx.request_repaint();
+                    });
+                    p.running = Some(Running {
+                        job: job.clone(),
+                        stage: None,
+                        started: Instant::now(),
+                    });
+                    self.engine.send(Cmd::Analyze {
+                        generation: p.generation,
+                        dir: p.dir.clone(),
+                        page: p.page,
+                        dpi: p.dpi,
+                        min_area_pt2: p.min_area,
+                        barriers: p.barriers.clone(),
+                        job,
+                    });
+                }
+            }
+        }
+        if let Some(r) = load {
+            self.load_revision(r);
+        }
+    }
+
+    fn region_list(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = self.project.as_mut() else {
+            return;
+        };
+        let f = &mut self.filter;
+        ui.heading("Bölgeler");
+        let Some(report) = &p.report else {
+            ui.weak(if p.loading_revision.is_some() {
+                "Yükleniyor…"
+            } else {
+                "Analiz yok."
+            });
+            return;
+        };
+        ui.add(
+            egui::TextEdit::singleline(&mut f.text).hint_text("Plandaki yazıyla ara (ör. ofis)"),
+        );
+        ui.horizontal_wrapped(|ui| {
+            for (i, k) in RegionKind::ALL.iter().enumerate() {
+                ui.toggle_value(&mut f.kinds[i], kind_tr(*k));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (i, s) in STATES.iter().enumerate() {
+                ui.toggle_value(&mut f.states[i], state_tr(*s));
+            }
+        });
+        let needle = fold(f.text.trim());
+        let shown: Vec<usize> = report
+            .regions
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                let k = RegionKind::ALL
+                    .iter()
+                    .position(|k| *k == r.kind)
+                    .unwrap_or(0);
+                let s = STATES.iter().position(|s| *s == r.state).unwrap_or(0);
+                f.kinds[k]
+                    && f.states[s]
+                    && (needle.is_empty() || r.words.iter().any(|w| fold(w).contains(&needle)))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        ui.horizontal(|ui| {
+            ui.label(format!("{} / {}", shown.len(), report.regions.len()));
+            if ui.button("Görünenleri seç").clicked() {
+                p.selection.apply(
+                    shown.iter().map(|&i| report.regions[i].id),
+                    Combine::Replace,
+                );
+            }
+            if ui.button("Temizle").clicked() {
+                p.selection.clear();
+            }
+        });
+        ui.separator();
+        let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+        let mut clicked = None;
+        egui::ScrollArea::vertical()
+            .id_salt("regions")
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, shown.len(), |ui, range| {
+                for &i in &shown[range] {
+                    let r = &report.regions[i];
+                    let words = if r.words.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", r.words.join(" "))
+                    };
+                    let text = format!(
+                        "#{} {} · {:.0} pt²{words}",
+                        r.id,
+                        kind_tr(r.kind),
+                        r.area_pt2
+                    );
+                    let resp = ui.selectable_label(p.selection.contains(r.id), text);
+                    if resp.clicked() {
+                        clicked = Some((r.id, r.bbox_pt, ui.input(|i| i.modifiers)));
+                    }
+                    if resp.hovered() {
+                        p.hover = Some(r.id);
+                    }
+                }
+            });
+        if let Some((id, bbox, m)) = clicked {
+            if m.command || m.shift {
+                let mut s = p.selection.clone();
+                s.click(&[id], Combine::Add, false);
+                p.selection = s;
+            } else {
+                p.selection.apply([id], Combine::Replace);
+                p.zoom_to = Some(bbox);
+            }
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if let Some(p) = &self.project {
+                if let Some(pos) = ui.ctx().pointer_hover_pos() {
+                    let [x, y] = p.cam.to_page(pos);
+                    ui.label(format!("x {x:.1}  y {y:.1} pt"));
+                    ui.separator();
+                }
+                if !p.selection.is_empty() {
+                    let area: f64 = p
+                        .selection
+                        .ids()
+                        .iter()
+                        .filter_map(|&id| p.region(id))
+                        .map(|r| r.area_pt2)
+                        .sum();
+                    ui.label(format!(
+                        "{} bölge seçili · {:.0} pt²",
+                        p.selection.len(),
+                        area
+                    ));
+                    ui.separator();
+                }
+                ui.weak(format!(
+                    "PDF {} ms · ilk görüntü {} · karolar {} · arayüz p95 {:.1} ms",
+                    p.open_ms,
+                    p.first_view_ms
+                        .map(|m| format!("{m} ms"))
+                        .unwrap_or_else(|| "…".into()),
+                    p.tiles.len(),
+                    percentile(&self.cpu_ms, 0.95)
+                ));
+            }
+            if let Some(b) = &self.busy {
+                ui.spinner();
+                ui.label(b);
+            }
+            ui.weak(&self.adapter);
+            if let Some(e) = self.error.clone() {
+                ui.colored_label(Color32::from_rgb(200, 60, 40), e);
+                if ui.small_button("✕").clicked() {
+                    self.error = None;
+                }
+            }
+        });
+    }
+
+    fn canvas(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = self.project.as_mut() else {
+            return;
+        };
+        let (rect, response) =
+            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        let page_box = [0.0, 0.0, p.size_pt.0, p.size_pt.1];
+        if !p.fitted {
+            p.cam.fit(rect, page_box);
+            p.fitted = true;
+        }
+        if let Some(b) = p.zoom_to.take() {
+            let pad = 0.3 * (b[2] - b[0]).max(b[3] - b[1]);
+            p.cam
+                .fit(rect, [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]);
+        }
+        let (mods, space) = ui.input(|i| (i.modifiers, i.key_down(egui::Key::Space)));
+
+        // Scripted motion for --bench, once the first view is complete.
+        if let Some(b) = self.bench.as_mut().filter(|_| p.first_view_ms.is_some()) {
+            let c = rect.center();
+            let (zoom, pan) = match b.step {
+                s if s < b.frames / 3 => (1.012_f32, egui::Vec2::ZERO),
+                s if s < 2 * b.frames / 3 => {
+                    let a =
+                        (s - b.frames / 3) as f32 / (b.frames / 3) as f32 * std::f32::consts::TAU;
+                    (1.0, vec2(a.cos(), a.sin()) * 12.0)
+                }
+                _ => (1.0 / 1.012, egui::Vec2::ZERO),
+            };
+            p.cam.zoom_at(c, zoom);
+            p.cam.origin += pan;
+        }
+
+        // Pan: middle or right drag, or Space with the left button.
+        let pan = response.dragged_by(egui::PointerButton::Middle)
+            || response.dragged_by(egui::PointerButton::Secondary)
+            || (space && response.dragged_by(egui::PointerButton::Primary));
+        if pan {
+            p.cam.origin += response.drag_delta();
+        }
+        if let Some(pos) = response.hover_pos() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            let factor = ui.input(|i| i.zoom_delta()) * (scroll / 400.0).exp();
+            if (factor - 1.0).abs() > 1e-4 {
+                p.cam.zoom_at(pos, factor);
+            }
+        }
+
+        // Drawing.
+        let ppp = ui.ctx().pixels_per_point();
+        let (missing, complete) = if self.layers.drawing {
+            p.tiles.draw(&painter, &p.cam, rect, p.size_pt, ppp)
+        } else {
+            painter.rect_filled(rect, 0.0, Color32::from_gray(60));
+            painter.rect_filled(p.cam.rect(page_box), 0.0, Color32::WHITE);
+            (Vec::new(), true)
+        };
+        self.engine.want_tiles(p.generation, missing);
+        if self.layers.paint {
+            if !p.painted_requested {
+                p.painted_requested = true;
+                self.engine.send(Cmd::Painted {
+                    generation: p.generation,
+                    dir: p.dir.clone(),
+                    page: p.page,
+                });
+            }
+            p.painted.draw(&painter, &p.cam);
+        }
+        if self.layers.boundaries {
+            p.boundaries.draw(&painter, &p.cam);
+        }
+        if complete && p.first_view_ms.is_none() && self.layers.drawing {
+            let ms = p.opened.elapsed().as_millis() + p.open_ms;
+            p.first_view_ms = Some(ms);
+            eprintln!("first full view after {ms} ms");
+        }
+        if let Some(b) = self.bench.as_mut()
+            && p.first_view_ms.is_some()
+            && !complete
+        {
+            b.incomplete += 1;
+        }
+
+        // Interaction.
+        let hover_chain = response
+            .hover_pos()
+            .map(|pos| p.chain_at(&p.cam, pos))
+            .unwrap_or_default();
+        if response.hovered() {
+            p.hover = hover_chain.first().copied();
+        }
+        let primary_drag = !space && !pan;
+        match p.tool {
+            Tool::Select => {
+                if response.drag_started_by(egui::PointerButton::Primary) && primary_drag {
+                    p.drag_from = response.interact_pointer_pos();
+                }
+                if let (Some(a), Some(b)) = (p.drag_from, response.interact_pointer_pos()) {
+                    let r = Rect::from_two_pos(a, b);
+                    let inside = b.x >= a.x;
+                    let colour = if inside { HOVER } else { MATCH };
+                    painter.rect_filled(r, 0.0, colour.gamma_multiply(0.08));
+                    if inside {
+                        painter.rect_stroke(
+                            r,
+                            0.0,
+                            Stroke::new(1.0, colour),
+                            egui::StrokeKind::Inside,
+                        );
+                    } else {
+                        for s in egui::Shape::dashed_line(
+                            &[
+                                r.left_top(),
+                                r.right_top(),
+                                r.right_bottom(),
+                                r.left_bottom(),
+                                r.left_top(),
+                            ],
+                            Stroke::new(1.0, colour),
+                            6.0,
+                            4.0,
+                        ) {
+                            painter.add(s);
+                        }
+                    }
+                }
+                if response.drag_stopped_by(egui::PointerButton::Primary)
+                    && let (Some(a), Some(b)) =
+                        (p.drag_from.take(), response.interact_pointer_pos())
+                    && let Some(v) = &p.view
+                {
+                    let [x0, y0] = p.cam.to_page(a);
+                    let [x1, y1] = p.cam.to_page(b);
+                    let mode = if b.x >= a.x {
+                        BoxSelect::Inside
+                    } else {
+                        BoxSelect::Touching
+                    };
+                    let ids = v.hit_test_rect([x0, y0, x1, y1], mode);
+                    let combine = if mods.command {
+                        Combine::Remove
+                    } else if mods.shift {
+                        Combine::Add
+                    } else {
+                        Combine::Replace
+                    };
+                    p.selection.apply(
+                        ids.into_iter().filter(|id| p.by_id.contains_key(id)),
+                        combine,
+                    );
+                }
+                if response.clicked_by(egui::PointerButton::Primary)
+                    && let Some(pos) = response.interact_pointer_pos()
+                {
+                    let again = p.last_click.is_some_and(|l| l.distance(pos) < 4.0);
+                    let combine = if mods.command {
+                        Combine::Remove
+                    } else if mods.shift {
+                        Combine::Add
+                    } else {
+                        Combine::Replace
+                    };
+                    let chain: Vec<u32> = hover_chain
+                        .iter()
+                        .copied()
+                        .filter(|id| p.by_id.contains_key(id))
+                        .collect();
+                    p.selection.click(&chain, combine, again);
+                    p.last_click = Some(pos);
+                }
+            }
+            Tool::Barrier => {
+                if response.drag_started_by(egui::PointerButton::Primary) && primary_drag {
+                    p.drag_from = response.interact_pointer_pos();
+                }
+                let snap = |a: Pos2, b: Pos2| {
+                    if !mods.shift {
+                        b
+                    } else if (b.x - a.x).abs() > (b.y - a.y).abs() {
+                        pos2(b.x, a.y)
+                    } else {
+                        pos2(a.x, b.y)
+                    }
+                };
+                if let (Some(a), Some(b)) = (p.drag_from, response.interact_pointer_pos()) {
+                    painter.line_segment([a, snap(a, b)], Stroke::new(2.0, BARRIER));
+                }
+                if response.drag_stopped_by(egui::PointerButton::Primary)
+                    && let (Some(a), Some(b)) =
+                        (p.drag_from.take(), response.interact_pointer_pos())
+                {
+                    let b = snap(a, b);
+                    if a.distance(b) >= 3.0 {
+                        let [x0, y0] = p.cam.to_page(a);
+                        let [x1, y1] = p.cam.to_page(b);
+                        p.barriers.push([x0, y0, x1, y1]);
+                    }
+                }
+                if response.secondary_clicked()
+                    && let Some(pos) = response.interact_pointer_pos()
+                {
+                    let d = |b: &[f64; 4]| {
+                        let (a, c) = (p.cam.to_screen([b[0], b[1]]), p.cam.to_screen([b[2], b[3]]));
+                        let ab = c - a;
+                        let t = ((pos - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+                        pos.distance(a + ab * t)
+                    };
+                    if let Some((i, dist)) = p
+                        .barriers
+                        .iter()
+                        .map(d)
+                        .enumerate()
+                        .min_by(|x, y| x.1.total_cmp(&y.1))
+                        && dist < 8.0
+                    {
+                        p.barriers.remove(i);
+                    }
+                }
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            p.drag_from = None;
+            p.selection.clear();
+        }
+
+        // Overlays: proposals, barriers, ids, selection and hover outlines.
+        if self.layers.proposals
+            && let Some(r) = &p.report
+        {
+            for pr in &r.proposals {
+                let b = pr.barrier;
+                for s in egui::Shape::dashed_line(
+                    &[p.cam.to_screen([b[0], b[1]]), p.cam.to_screen([b[2], b[3]])],
+                    Stroke::new(2.0, PROPOSAL),
+                    5.0,
+                    4.0,
+                ) {
+                    painter.add(s);
+                }
+            }
+        }
+        if self.layers.barriers {
+            for b in &p.barriers {
+                painter.line_segment(
+                    [p.cam.to_screen([b[0], b[1]]), p.cam.to_screen([b[2], b[3]])],
+                    Stroke::new(2.0, BARRIER),
+                );
+            }
+        }
+        if self.layers.ids
+            && let Some(r) = &p.report
+        {
+            for reg in &r.regions {
+                let sr = p.cam.rect(reg.bbox_pt);
+                if sr.width().min(sr.height()) < 28.0 || !rect.intersects(sr) {
+                    continue;
+                }
+                let at = p.cam.to_screen(reg.anchor_pt);
+                let g = painter.layout_no_wrap(
+                    reg.id.to_string(),
+                    egui::FontId::proportional(11.0),
+                    Color32::from_gray(20),
+                );
+                let r = Rect::from_center_size(at, g.size()).expand(2.0);
+                painter.rect_filled(r, 2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 200));
+                painter.galley(r.min + vec2(2.0, 2.0), g, Color32::from_gray(20));
+            }
+        }
+        let needle = fold(self.filter.text.trim());
+        let mut wanted: Vec<(u32, Stroke)> = p
+            .selection
+            .ids()
+            .iter()
+            .map(|&id| (id, Stroke::new(2.5, SELECT)))
+            .collect();
+        if !needle.is_empty()
+            && let Some(r) = &p.report
+        {
+            wanted.extend(
+                r.regions
+                    .iter()
+                    .filter(|reg| reg.words.iter().any(|w| fold(w).contains(&needle)))
+                    .map(|reg| (reg.id, Stroke::new(2.0, MATCH))),
+            );
+        }
+        if let Some(h) = p.hover.filter(|h| !p.selection.contains(*h)) {
+            wanted.push((h, Stroke::new(1.5, HOVER)));
+        }
+        let mut traced = 0;
+        for (id, stroke) in wanted {
+            if !p.outlines.contains_key(&id) {
+                if traced >= OUTLINES_PER_FRAME {
+                    ui.ctx().request_repaint();
+                    continue;
+                }
+                traced += 1;
+                let rings = p
+                    .view
+                    .as_ref()
+                    .and_then(|v| v.outline(id, false).ok())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| r.into_iter().map(|[x, y]| [x as f32, y as f32]).collect())
+                    .collect();
+                p.outlines.insert(id, rings);
+            }
+            for ring in &p.outlines[&id] {
+                let pts: Vec<Pos2> = ring
+                    .iter()
+                    .map(|&[x, y]| p.cam.origin + vec2(x, y) * p.cam.scale)
+                    .collect();
+                painter.add(egui::Shape::closed_line(pts, stroke));
+            }
+        }
+
+        // Hover card.
+        if let (Some(pos), Some(id)) = (response.hover_pos(), p.hover)
+            && p.drag_from.is_none()
+            && let Some(reg) = p.region(id)
+        {
+            let words = if reg.words.is_empty() {
+                String::new()
+            } else {
+                format!("\n{}", reg.words.join(" "))
+            };
+            let g = painter.layout_no_wrap(
+                format!(
+                    "#{id} {} · {} · {:.0} pt²{words}",
+                    kind_tr(reg.kind),
+                    state_tr(reg.state),
+                    reg.area_pt2
+                ),
+                egui::FontId::proportional(13.0),
+                Color32::from_gray(20),
+            );
+            let at = pos + vec2(16.0, 16.0);
+            let bg = Rect::from_min_size(at, g.size()).expand(5.0);
+            painter.rect_filled(bg, 4.0, Color32::from_rgba_unmultiplied(255, 255, 240, 235));
+            painter.rect_stroke(
+                bg,
+                4.0,
+                Stroke::new(1.0, Color32::from_gray(150)),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(at, g, Color32::from_gray(20));
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let t0 = Instant::now();
+        let ctx = ui.ctx().clone();
+        self.receive(&ctx);
+        self.handle_drops(&ctx);
+        // Set again by the list or the canvas when the pointer is on a region.
+        if let Some(p) = self.project.as_mut() {
+            p.hover = None;
+        }
+        if self.project.is_none() {
+            egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+            self.start_screen(ui);
+        } else {
+            egui::Panel::top("toolbar").show(ui, |ui| self.top_bar(ui));
+            egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+            if self.project.is_some() {
+                egui::Panel::left("analyze")
+                    .resizable(true)
+                    .default_size(260.0)
+                    .show(ui, |ui| self.analyze_panel(ui));
+                egui::Panel::right("regions")
+                    .resizable(true)
+                    .default_size(300.0)
+                    .show(ui, |ui| self.region_list(ui));
+                egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+            }
+        }
+        let cpu = t0.elapsed().as_secs_f32() * 1000.0;
+        self.cpu_ms.push(cpu);
+        if self.cpu_ms.len() > 120 {
+            self.cpu_ms.remove(0);
+        }
+        let started = self
+            .project
+            .as_ref()
+            .is_some_and(|p| p.first_view_ms.is_some());
+        if let Some(b) = self.bench.as_mut().filter(|_| started) {
+            let now = Instant::now();
+            if let Some(last) = b.last {
+                b.interval_ms.push((now - last).as_secs_f32() * 1000.0);
+                b.cpu_ms.push(cpu);
+            }
+            b.last = Some(now);
+            b.step += 1;
+            ctx.request_repaint();
+            if b.step > b.frames {
+                eprintln!(
+                    "bench {} frames: interval p50 {:.1} p95 {:.1} max {:.1} ms; ui cpu p50 {:.2} p95 {:.2} ms; frames waiting for tiles {}",
+                    b.interval_ms.len(),
+                    percentile(&b.interval_ms, 0.5),
+                    percentile(&b.interval_ms, 0.95),
+                    percentile(&b.interval_ms, 1.0),
+                    percentile(&b.cpu_ms, 0.5),
+                    percentile(&b.cpu_ms, 0.95),
+                    b.incomplete,
+                );
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+}
+
+impl Bench {
+    pub fn new(frames: u32) -> Self {
+        Self {
+            frames,
+            ..Self::default()
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.engine.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turkish_search_folds_dotted_and_dotless_i() {
+        assert_eq!(fold("AÇIK ÇALIŞMA"), fold("açık çalışma"));
+        assert_eq!(fold("İŞLİK"), fold("işlik"));
+        assert!(fold("YÖNETİCİ ODASI").contains(&fold("yönetici")));
+        assert!(fold("Toplantı").contains(&fold("TOPLANTI")));
+    }
+
+    #[test]
+    fn min_area_is_read_from_parameters() {
+        assert_eq!(min_area_of("thr32-r0cpt-min20pt2"), Some(20));
+        assert_eq!(min_area_of("thr32-r0cpt-min100pt2"), Some(100));
+        assert_eq!(min_area_of("thr32"), None);
+    }
+}

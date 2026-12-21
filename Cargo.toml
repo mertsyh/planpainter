@@ -12,6 +12,7 @@ members = [
     "crates/planpaint-testkit",
     "apps/planpaint-cli",
     "apps/planpaint-mcp",
+    "apps/planpaint-desktop",
     "xtask",
     "spikes/coordinates",
     "spikes/pdfium-render",
