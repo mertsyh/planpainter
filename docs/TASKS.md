@@ -158,7 +158,18 @@ The maintainer started the GUI before Phase 5 (D-025 amendment, 2026-12-21). Pla
   - [x] G2.5 Selection: click, repeated click walks to the parent, Shift toggles, Ctrl removes, box (left to right: inside, right to left: touching); region list with kind, state and word filters, select shown, click to zoom.
   - [x] G2.6 Layers: drawing, paint, region boundaries and ids (screen only), barriers, proposals.
   - [ ] G2.7 Maintainer walkthrough on both test plans (open a PDF, analyse, select by click, box and list).
-- **G3–G7**: see the plan; tasks are added when each phase starts.
+- **G3** Painting, styles, scale, checks, export (started 2026-12-21)
+  - [x] G3.1 Engine tasks: the UI hands a closure to the engine thread (`Cmd::Run`, optional `Job` with cancel); after a write the history, materials, scale, protection and the paint layer reload.
+  - [x] G3.2 Paint tab: colour (picker, hex, opacity, recent colours), child policy, material with pattern settings (scale, rotation, offset, opacity, tone, grain, blend), offset by dragging on the canvas, define a material from a chosen or dropped texture (ambientCG names shortened). A grain material is one paint per region (each turns along its own long side); batches of at most `MAX_BATCH`.
+  - [x] G3.3 Protection: protect and unprotect the selection; protected regions hatched on the canvas (screen only).
+  - [x] G3.4 Style tab: profile, per-kind overrides, surfaces assigned to the selection, assignments loaded from and saved to `.groups` files (`surface<TAB>id,...`), dry run listing paints per surface, missing textures (one-click define from a texture library folder) and unassigned regions, then apply.
+  - [x] G3.5 Scale tab: 1:20, 1:50, 1:100, 1:200, scale notes found on the plan, two-click calibration with a real length; areas shown in m² once the page has a scale.
+  - [x] G3.6 History tab: user and agent operations, undone ones struck through; undo and redo (Ctrl+Z, Ctrl+Y), undo back to an operation by count.
+  - [x] G3.7 Check tab: delivery check with unpainted regions, multi-fill kinds and white islands; a click zooms to the problem and selects or outlines it.
+  - [x] G3.8 Export tab: PDF (neutral or original ink, dpi shown, alignment summary), PNG or TIFF (dpi, layers, quality report), "show in folder". Never annotations.
+  - [x] G3.9 Fix: barrier and box drags keep their start in page points from the press position, so zooming or panning during a drag no longer moves the start.
+  - [ ] G3.10 Maintainer walkthrough (done-when): Frej plan 09 painted to the bohem result and exported from the GUI only, delivery check ok. Prepared project and guide: `D:\planpaint-projeler\frej-09-g3\G3-deneme.md` (the bohem analysis copied in: today's `segment/5` splits plan 09 into 7498 regions instead of 7488, so region ids differ).
+- **G4–G7**: see the plan; tasks are added when each phase starts.
 
 ## Task reporting format
 

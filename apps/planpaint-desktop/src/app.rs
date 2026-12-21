@@ -1,6 +1,8 @@
 //! The application: a start screen with projects, and the project view with
 //! the analyze panel, the canvas and the region list (task G2).
 
+mod studio;
+
 use crate::engine::{Cmd, EngineHandle, Event};
 use crate::selection::{Combine, Selection};
 use crate::settings::{self, Settings};
@@ -14,12 +16,14 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
+use studio::{LeftTab, RightTab, Studio};
 
 const SELECT: Color32 = Color32::from_rgb(230, 90, 30);
 const HOVER: Color32 = Color32::from_rgb(40, 120, 230);
 const MATCH: Color32 = Color32::from_rgb(30, 160, 80);
 const BARRIER: Color32 = Color32::from_rgb(210, 30, 60);
 const PROPOSAL: Color32 = Color32::from_rgb(240, 150, 0);
+const PROTECTED: Color32 = Color32::from_rgb(150, 80, 200);
 /// New outlines traced per frame, so selecting hundreds of regions does not
 /// stall the UI.
 const OUTLINES_PER_FRAME: usize = 24;
@@ -93,6 +97,10 @@ fn percentile(v: &[f32], q: f32) -> f32 {
 enum Tool {
     Select,
     Barrier,
+    /// Two clicks for a scale calibration.
+    Calibrate,
+    /// Dragging moves the pattern offset of the paint form.
+    Offset,
 }
 
 struct Layers {
@@ -167,6 +175,9 @@ struct Project {
     painted: Layer,
     painted_requested: bool,
     boundaries: Layer,
+    /// Hatch over protected regions, and the set it was drawn for.
+    hatch: Layer,
+    hatch_for: Option<(u64, std::collections::BTreeSet<u32>)>,
     analyses: Vec<AnalysisInfo>,
     view: Option<RegionView>,
     report: Option<AnalysisReport>,
@@ -177,11 +188,16 @@ struct Project {
     hover: Option<u32>,
     outlines: HashMap<u32, Vec<Vec<[f32; 2]>>>,
     tool: Tool,
-    drag_from: Option<Pos2>,
+    /// Where the primary drag started, in page points (so zooming or
+    /// panning during the drag keeps it under the same spot of the plan).
+    drag_from: Option<[f64; 2]>,
+    /// The pattern offset when an offset drag started, metres.
+    offset_base: [f64; 2],
     barriers: Vec<[f64; 4]>,
     dpi: u32,
     min_area: u32,
     running: Option<Running>,
+    studio: Studio,
 }
 
 impl Project {
@@ -223,6 +239,8 @@ pub struct App {
     adapter: String,
     bench: Option<Bench>,
     cpu_ms: Vec<f32>,
+    /// The last task's result, for the status bar.
+    notice: Option<String>,
 }
 
 impl App {
@@ -260,6 +278,7 @@ impl App {
             adapter,
             bench,
             cpu_ms: Vec::new(),
+            notice: None,
         };
         if let Some((dir, page)) = open {
             app.open(dir, page);
@@ -317,6 +336,7 @@ impl App {
                     ms,
                 } if generation == self.generation => {
                     self.busy = None;
+                    let name = info.name.clone();
                     self.settings.touch(&dir);
                     self.settings.save();
                     let analyses = planpaint::analyses(&dir).unwrap_or_default();
@@ -346,6 +366,8 @@ impl App {
                         painted: Layer::default(),
                         painted_requested: false,
                         boundaries: Layer::default(),
+                        hatch: Layer::default(),
+                        hatch_for: None,
                         analyses,
                         view: None,
                         report: None,
@@ -357,11 +379,14 @@ impl App {
                         outlines: HashMap::new(),
                         tool: Tool::Select,
                         drag_from: None,
+                        offset_base: [0.0, 0.0],
                         barriers: Vec::new(),
                         dpi: 150,
                         min_area: 20,
                         running: None,
+                        studio: Studio::new(&name),
                     });
+                    self.reload_studio();
                     if let Some(r) = newest {
                         self.load_revision(r);
                     }
@@ -402,6 +427,7 @@ impl App {
                     p.selection.retain(|id| by_id.contains_key(&id));
                     p.view = Some(*view);
                     p.report = Some(*report);
+                    self.reload_studio();
                 }
                 Event::Stage(s) => {
                     if let Some(r) = self.project.as_mut().and_then(|p| p.running.as_mut()) {
@@ -451,6 +477,12 @@ impl App {
                     }
                 }
                 Event::Opened { .. } => {}
+                Event::Done {
+                    generation,
+                    what,
+                    changes,
+                    outcome,
+                } => self.on_done(generation, what, changes, outcome),
             }
         }
     }
@@ -527,6 +559,9 @@ impl App {
                 .collect()
         });
         if let Some(path) = dropped.into_iter().next() {
+            if self.project.is_some() && self.drop_texture(path.clone()) {
+                return;
+            }
             if path.is_dir() {
                 self.open(path, 0);
             } else if path
@@ -721,6 +756,44 @@ impl App {
         }
     }
 
+    fn left_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = self.project.as_mut() else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut p.studio.left, LeftTab::Analyze, "Analiz");
+            ui.selectable_value(&mut p.studio.left, LeftTab::Scale, "Ölçek");
+            ui.selectable_value(&mut p.studio.left, LeftTab::Export, "Dışa aktar");
+        });
+        ui.separator();
+        match p.studio.left {
+            LeftTab::Analyze => self.analyze_panel(ui),
+            LeftTab::Scale => self.scale_tab(ui),
+            LeftTab::Export => self.export_tab(ui),
+        }
+    }
+
+    fn right_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = self.project.as_mut() else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut p.studio.right, RightTab::Regions, "Bölgeler");
+            ui.selectable_value(&mut p.studio.right, RightTab::Paint, "Boya");
+            ui.selectable_value(&mut p.studio.right, RightTab::Style, "Stil");
+            ui.selectable_value(&mut p.studio.right, RightTab::History, "Geçmiş");
+            ui.selectable_value(&mut p.studio.right, RightTab::Check, "Kontrol");
+        });
+        ui.separator();
+        match p.studio.right {
+            RightTab::Regions => self.region_list(ui),
+            RightTab::Paint => self.paint_tab(ui),
+            RightTab::Style => self.style_tab(ui),
+            RightTab::History => self.history_tab(ui),
+            RightTab::Check => self.check_tab(ui),
+        }
+    }
+
     fn region_list(&mut self, ui: &mut egui::Ui) {
         let Some(p) = self.project.as_mut() else {
             return;
@@ -835,9 +908,9 @@ impl App {
                         .map(|r| r.area_pt2)
                         .sum();
                     ui.label(format!(
-                        "{} bölge seçili · {:.0} pt²",
+                        "{} bölge seçili · {}",
                         p.selection.len(),
-                        area
+                        p.studio.area(area)
                     ));
                     ui.separator();
                 }
@@ -854,6 +927,12 @@ impl App {
             if let Some(b) = &self.busy {
                 ui.spinner();
                 ui.label(b);
+            }
+            if let Some(n) = self.notice.clone() {
+                ui.colored_label(Color32::from_rgb(90, 180, 110), n);
+                if ui.small_button("✕").clicked() {
+                    self.notice = None;
+                }
             }
             ui.weak(&self.adapter);
             if let Some(e) = self.error.clone() {
@@ -939,6 +1018,19 @@ impl App {
         if self.layers.boundaries {
             p.boundaries.draw(&painter, &p.cam);
         }
+        if let (Some(v), Some(r)) = (&p.view, &p.report) {
+            let key = (r.revision, p.studio.protected.clone());
+            if p.hatch_for.as_ref() != Some(&key) {
+                p.hatch = Layer::new(
+                    ui.ctx(),
+                    &format!("hatch-{}-{}", r.revision, key.1.len()),
+                    crate::engine::hatch(v, &key.1),
+                    v.dpi(),
+                );
+                p.hatch_for = Some(key);
+            }
+            p.hatch.draw(&painter, &p.cam);
+        }
         if complete && p.first_view_ms.is_none() && self.layers.drawing {
             let ms = p.opened.elapsed().as_millis() + p.open_ms;
             p.first_view_ms = Some(ms);
@@ -963,9 +1055,15 @@ impl App {
         match p.tool {
             Tool::Select => {
                 if response.drag_started_by(egui::PointerButton::Primary) && primary_drag {
-                    p.drag_from = response.interact_pointer_pos();
+                    p.drag_from = ui
+                        .input(|i| i.pointer.press_origin())
+                        .or(response.interact_pointer_pos())
+                        .map(|q| p.cam.to_page(q));
                 }
-                if let (Some(a), Some(b)) = (p.drag_from, response.interact_pointer_pos()) {
+                if let (Some(a), Some(b)) = (
+                    p.drag_from.map(|q| p.cam.to_screen(q)),
+                    response.interact_pointer_pos(),
+                ) {
                     let r = Rect::from_two_pos(a, b);
                     let inside = b.x >= a.x;
                     let colour = if inside { HOVER } else { MATCH };
@@ -995,8 +1093,10 @@ impl App {
                     }
                 }
                 if response.drag_stopped_by(egui::PointerButton::Primary)
-                    && let (Some(a), Some(b)) =
-                        (p.drag_from.take(), response.interact_pointer_pos())
+                    && let (Some(a), Some(b)) = (
+                        p.drag_from.take().map(|q| p.cam.to_screen(q)),
+                        response.interact_pointer_pos(),
+                    )
                     && let Some(v) = &p.view
                 {
                     let [x0, y0] = p.cam.to_page(a);
@@ -1039,9 +1139,43 @@ impl App {
                     p.last_click = Some(pos);
                 }
             }
+            // Handled after the selection tools (clicks only).
+            Tool::Calibrate => {}
+            Tool::Offset => {
+                if response.drag_started_by(egui::PointerButton::Primary) && primary_drag {
+                    p.drag_from = ui
+                        .input(|i| i.pointer.press_origin())
+                        .or(response.interact_pointer_pos())
+                        .map(|q| p.cam.to_page(q));
+                    p.offset_base = p.studio.offset();
+                }
+                if let (Some(a), Some(b)) = (p.drag_from, response.interact_pointer_pos()) {
+                    let to = p.cam.to_page(b);
+                    p.studio.drag_offset(p.offset_base, a, to);
+                    painter.arrow(
+                        p.cam.to_screen(a),
+                        b - p.cam.to_screen(a),
+                        Stroke::new(2.0, PROPOSAL),
+                    );
+                    let o = p.studio.offset();
+                    painter.text(
+                        b + vec2(12.0, 12.0),
+                        egui::Align2::LEFT_TOP,
+                        format!("{:.3} m, {:.3} m", o[0], o[1]),
+                        egui::FontId::proportional(13.0),
+                        PROPOSAL,
+                    );
+                }
+                if response.drag_stopped_by(egui::PointerButton::Primary) {
+                    p.drag_from = None;
+                }
+            }
             Tool::Barrier => {
                 if response.drag_started_by(egui::PointerButton::Primary) && primary_drag {
-                    p.drag_from = response.interact_pointer_pos();
+                    p.drag_from = ui
+                        .input(|i| i.pointer.press_origin())
+                        .or(response.interact_pointer_pos())
+                        .map(|q| p.cam.to_page(q));
                 }
                 let snap = |a: Pos2, b: Pos2| {
                     if !mods.shift {
@@ -1052,12 +1186,17 @@ impl App {
                         pos2(a.x, b.y)
                     }
                 };
-                if let (Some(a), Some(b)) = (p.drag_from, response.interact_pointer_pos()) {
+                if let (Some(a), Some(b)) = (
+                    p.drag_from.map(|q| p.cam.to_screen(q)),
+                    response.interact_pointer_pos(),
+                ) {
                     painter.line_segment([a, snap(a, b)], Stroke::new(2.0, BARRIER));
                 }
                 if response.drag_stopped_by(egui::PointerButton::Primary)
-                    && let (Some(a), Some(b)) =
-                        (p.drag_from.take(), response.interact_pointer_pos())
+                    && let (Some(a), Some(b)) = (
+                        p.drag_from.take().map(|q| p.cam.to_screen(q)),
+                        response.interact_pointer_pos(),
+                    )
                 {
                     let b = snap(a, b);
                     if a.distance(b) >= 3.0 {
@@ -1087,6 +1226,37 @@ impl App {
                     }
                 }
             }
+        }
+        if p.tool == Tool::Calibrate
+            && response.clicked_by(egui::PointerButton::Primary)
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            if p.studio.calibration.len() >= 2 {
+                p.studio.calibration.clear();
+            }
+            p.studio.calibration.push(p.cam.to_page(pos));
+        }
+        if !p.studio.calibration.is_empty() {
+            let pts: Vec<Pos2> = p
+                .studio
+                .calibration
+                .iter()
+                .map(|&q| p.cam.to_screen(q))
+                .collect();
+            for q in &pts {
+                painter.circle_stroke(*q, 5.0, Stroke::new(2.0, PROPOSAL));
+            }
+            if pts.len() == 2 {
+                painter.line_segment([pts[0], pts[1]], Stroke::new(2.0, PROPOSAL));
+            }
+        }
+        if let Some(b) = p.studio.island {
+            painter.rect_stroke(
+                p.cam.rect(b).expand(4.0),
+                2.0,
+                Stroke::new(2.5, SELECT),
+                egui::StrokeKind::Outside,
+            );
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             p.drag_from = None;
@@ -1153,6 +1323,13 @@ impl App {
                     .map(|reg| (reg.id, Stroke::new(2.0, MATCH))),
             );
         }
+        wanted.extend(
+            p.studio
+                .protected
+                .iter()
+                .filter(|id| !p.selection.contains(**id))
+                .map(|&id| (id, Stroke::new(1.5, PROTECTED))),
+        );
         if let Some(h) = p.hover.filter(|h| !p.selection.contains(*h)) {
             wanted.push((h, Stroke::new(1.5, HOVER)));
         }
@@ -1195,10 +1372,15 @@ impl App {
             };
             let g = painter.layout_no_wrap(
                 format!(
-                    "#{id} {} · {} · {:.0} pt²{words}",
+                    "#{id} {} · {} · {}{}{words}",
                     kind_tr(reg.kind),
                     state_tr(reg.state),
-                    reg.area_pt2
+                    p.studio.area(reg.area_pt2),
+                    if p.studio.protected.contains(&id) {
+                        " · korumalı"
+                    } else {
+                        ""
+                    }
                 ),
                 egui::FontId::proportional(13.0),
                 Color32::from_gray(20),
@@ -1223,6 +1405,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
         self.handle_drops(&ctx);
+        self.history_keys(&ctx);
         // Set again by the list or the canvas when the pointer is on a region.
         if let Some(p) = self.project.as_mut() {
             p.hover = None;
@@ -1237,11 +1420,11 @@ impl eframe::App for App {
                 egui::Panel::left("analyze")
                     .resizable(true)
                     .default_size(260.0)
-                    .show(ui, |ui| self.analyze_panel(ui));
+                    .show(ui, |ui| self.left_panel(ui));
                 egui::Panel::right("regions")
                     .resizable(true)
-                    .default_size(300.0)
-                    .show(ui, |ui| self.region_list(ui));
+                    .default_size(320.0)
+                    .show(ui, |ui| self.right_panel(ui));
                 egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
             }
         }

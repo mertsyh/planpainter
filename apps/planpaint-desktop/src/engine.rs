@@ -36,7 +36,33 @@ pub struct TileKey {
 /// An image split into GPU-sized pieces: (x0, y0) in canvas pixels.
 pub type Chunks = Vec<(u32, u32, egui::ColorImage)>;
 
+/// Something a task produced, for the panel that started it.
+pub enum Outcome {
+    /// A one-line result for the status bar.
+    Message(String),
+    Style(Box<planpaint::StyleReport>),
+    Delivery(Box<planpaint::DeliveryReport>),
+    Pdf(Box<planpaint::PdfExport>),
+    Image {
+        path: PathBuf,
+        quality: Box<planpaint::QualityReport>,
+    },
+    Hints(Vec<planpaint::ScaleHint>),
+}
+
+/// Engine work the UI hands over whole.
+pub type Task = Box<dyn FnOnce(&Engine) -> Result<Outcome, String> + Send>;
+
 pub enum Cmd {
+    /// Run `task`, inside `job` when given. `changes` says the task writes
+    /// the project, so the UI reloads history and paint afterwards.
+    Run {
+        generation: u64,
+        what: &'static str,
+        job: Option<Job>,
+        changes: bool,
+        task: Task,
+    },
     /// Inspect the project and open `page` for tiles.
     Open {
         generation: u64,
@@ -73,6 +99,12 @@ pub enum Cmd {
 }
 
 pub enum Event {
+    Done {
+        generation: u64,
+        what: &'static str,
+        changes: bool,
+        outcome: Result<Outcome, String>,
+    },
     Opened {
         generation: u64,
         dir: PathBuf,
@@ -209,6 +241,24 @@ fn boundaries(view: &RegionView) -> Chunks {
     })
 }
 
+/// A light diagonal hatch over the regions in `ids`, at the analysis
+/// resolution; pieces without any hatched pixel are left out.
+pub fn hatch(view: &RegionView, ids: &std::collections::BTreeSet<u32>) -> Chunks {
+    let (w, h) = view.size_px();
+    let labels = view.labels();
+    let ink = egui::Color32::from_rgba_unmultiplied(150, 80, 200, 120);
+    let step = (view.dpi() / 15.0).round().max(4.0) as u32;
+    let mut chunks = split(w, h, |x, y| {
+        if (x + y) % step < 2 && ids.contains(&labels[(y * w + x) as usize]) {
+            ink
+        } else {
+            egui::Color32::TRANSPARENT
+        }
+    });
+    chunks.retain(|(_, _, img)| img.pixels().iter().any(|c| c.a() > 0));
+    chunks
+}
+
 fn run(
     pdfium: Option<PathBuf>,
     shared: Arc<(Mutex<Queue>, Condvar)>,
@@ -285,6 +335,24 @@ fn run(
                         message: e.to_string(),
                     }),
                 }
+            }
+            Work::Cmd(Cmd::Run {
+                generation,
+                what,
+                job,
+                changes,
+                task,
+            }) => {
+                let outcome = match job {
+                    Some(j) => j.run(|| task(&engine)),
+                    None => task(&engine),
+                };
+                send(Event::Done {
+                    generation,
+                    what,
+                    changes,
+                    outcome,
+                });
             }
             Work::Cmd(Cmd::Create {
                 generation,

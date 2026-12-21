@@ -12,6 +12,8 @@ pub struct Settings {
     pub root: Option<PathBuf>,
     /// Most recent first.
     pub recent: Vec<PathBuf>,
+    /// Texture library (ambientCG files) for style materials.
+    pub textures: Option<PathBuf>,
 }
 
 fn file() -> Option<PathBuf> {
@@ -40,6 +42,7 @@ impl Settings {
         for line in text.lines() {
             match line.split_once('=') {
                 Some(("root", v)) if !v.is_empty() => s.root = Some(PathBuf::from(v)),
+                Some(("textures", v)) if !v.is_empty() => s.textures = Some(PathBuf::from(v)),
                 Some(("recent", v)) if !v.is_empty() && s.recent.len() < MAX_RECENT => {
                     s.recent.push(PathBuf::from(v))
                 }
@@ -53,6 +56,9 @@ impl Settings {
         let mut out = String::new();
         if let Some(r) = &self.root {
             out += &format!("root={}\n", r.display());
+        }
+        if let Some(t) = &self.textures {
+            out += &format!("textures={}\n", t.display());
         }
         for r in &self.recent {
             out += &format!("recent={}\n", r.display());
@@ -132,6 +138,7 @@ mod tests {
         let mut s = Settings {
             root: Some(PathBuf::from(r"D:\projeler")),
             recent: vec![],
+            textures: Some(PathBuf::from(r"D:\dokular")),
         };
         s.touch(Path::new(r"D:\a"));
         s.touch(Path::new(r"D:\b"));
@@ -142,7 +149,8 @@ mod tests {
             Settings::parse("junk\nroot=\nrecent=x"),
             Settings {
                 root: None,
-                recent: vec![PathBuf::from("x")]
+                recent: vec![PathBuf::from("x")],
+                textures: None,
             }
         );
     }
