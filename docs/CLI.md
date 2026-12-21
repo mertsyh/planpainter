@@ -53,7 +53,7 @@ planpaint paint D:\p\roof --region 17 --material oak --rotation 45 --scale-perce
 | `inspect <dir>` | — | as `create` |
 | `render <dir> [--page] [--dpi] [--tile]` | render cache | `page`, `dpi`, `width`, `height` |
 | `export-png <dir> [--page] [--dpi] [--tile] [--out]` | `exports/` | `path`, `page`, `dpi` |
-| `analyze <dir> [--page] [--dpi] [--barrier X0,Y0,X1,Y1]... [--min-area A]` | analysis revision, overview PNG | analysis report: `revision`, `page`, `dpi`, `regions[]` (`id`, `state` candidate/fragment/merged/ink, `kind` room/stair/furniture/strip/wall/symbol, `parent`, `area_pt2`, `bbox_pt`, `anchor_pt`, `words`), `proposals[]` (`barrier`), `overview` |
+| `analyze <dir> [--page] [--dpi] [--barrier X0,Y0,X1,Y1]... [--min-area A]` | analysis revision, overview PNG | analysis report: `revision`, `page`, `dpi`, `regions[]` (`id`, `state` candidate/fragment/merged/ink, `kind` room/stair/furniture/strip/wall/symbol, `parent`, `area_pt2`, `bbox_pt`, `anchor_pt`, `words`), `proposals[]` (`barrier`), `overview`. Drawn door swings with their leaf close their doorways along the wall line (task Q5.2); a hairline ring around the floor (an outer wall drawn as two lines) is a `strip`, so the spaces inside it stay rooms (Q5.3) |
 | `regions <dir> [--revision R] [--preview ID]` | preview PNG with `--preview` | analysis report, or `path` |
 | `scale <dir> [--page] [--ratio N [--source declared\|manual] \| --calibrate X0,Y0,X1,Y1 --length-m L]` | with a setter | `scale` (or the set scale: `op`, `source`, `denominator`, `meters_per_point`) |
 | `material <dir> [--id --texture --tile-m W,H [--category] [--license]]` | with `--id` | `materials[]`, or the defined material (`op`, `id`, `texture_sha256`, `texture_px`, `tile_size_m`, `source`, `license`, `defaults`) |
@@ -64,7 +64,7 @@ planpaint paint D:\p\roof --region 17 --material oak --rotation 45 --scale-perce
 | `protect` / `unprotect <dir> --region IDS [--children] [--analysis]` | history | as `paint` |
 | `undo` / `redo <dir>` | history head | `head`, `revision` |
 | `history <dir>` | — | `revision`, `head`, `can_undo`, `redo`, `operations[]` (`op`, `parent`, `actor`, `type`, `time_unix_ms`, `active`, `analysis_revision`, `regions`, `summary`) |
-| `export <dir> [--format png\|tiff\|pdf] [--page] [--dpi] [--layers] [--out]` (default dpi: 300, lowered to fit the memory budget, about 260 for A1, never below the analysis resolution) | `exports/` | png/tiff: `path`, `page`, `dpi`, `revision`, `layers`, `legend[]`, `quality`; pdf: `path`, `revision`, `pages[]` (per-class check), `aligned`, `signed_source`, `rasterized_textures` |
+| `export <dir> [--format png\|tiff\|pdf] [--page] [--dpi] [--layers] [--out]` (default dpi: 300, lowered to fit the memory budget, about 260 for A1, and for pdf lowered further in steps of 15 % while the texture images do not fit beside it; never below the analysis resolution) | `exports/` | png/tiff: `path`, `page`, `dpi`, `revision`, `layers`, `legend[]`, `quality`; pdf: `path`, `revision`, `pages[]` (per-class check), `aligned`, `signed_source`, `rasterized_textures` |
 
 `--children` is `include` (default: enclosed regions such as furniture are painted too), `exclude`, or a comma list of enclosed region ids to include.
 

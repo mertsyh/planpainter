@@ -179,6 +179,61 @@ fn solid_and_texture_paint_export_aligned() {
     if let Some(keep) = std::env::var_os("PLANPAINT_KEEP_EXPORTS") {
         std::fs::copy(&path, PathBuf::from(keep).join("apartment-painted.pdf")).unwrap();
     }
+
+    // Task Q5.4: in the smallest budget whose default is still 300 dpi the
+    // texture image does not fit beside the composition; the default steps
+    // down instead of failing, and an explicit 300 dpi still fails. The
+    // other rooms take the texture too, so the images are large.
+    let others: Vec<u32> = engine
+        .regions(&dir, None)
+        .unwrap()
+        .regions
+        .iter()
+        .filter(|r| r.parent.is_none() && !rooms.contains(&r.id))
+        .map(|r| r.id)
+        .collect();
+    let e = engine
+        .paint_material(
+            &dir,
+            Actor::User,
+            planpaint::MaterialPaint {
+                analysis_revision: None,
+                regions: vec![],
+                children: ChildPolicy::Include,
+                material: "tiles".into(),
+                settings: None,
+            },
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Input, "{e}");
+    engine
+        .paint_material(
+            &dir,
+            Actor::User,
+            planpaint::MaterialPaint {
+                analysis_revision: None,
+                regions: others.clone(),
+                children: ChildPolicy::Include,
+                material: "tiles".into(),
+                settings: None,
+            },
+            None,
+        )
+        .unwrap();
+    let tight = (1..=200u64)
+        .map(|i| BUDGET * i / 200)
+        .find(|&b| engine.export_dpi(&dir, 0, b).unwrap() == 300)
+        .unwrap();
+    let e = engine
+        .export_pdf(&dir, Some(300), "tight-300", tight)
+        .unwrap_err();
+    assert!(e.message.contains("texture images"), "{e}");
+    let stepped = engine.export_pdf(&dir, None, "tight", tight).unwrap();
+    show(&stepped);
+    assert!(stepped.aligned);
+    assert!(stepped.pages[0].dpi < 300.0 && stepped.pages[0].dpi >= f64::from(DPI));
+
     std::fs::remove_dir_all(&work).unwrap();
 }
 

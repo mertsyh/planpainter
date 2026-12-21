@@ -597,6 +597,24 @@ mod tests {
     }
 
     #[test]
+    fn a_door_leaf_sliver_does_not_block_the_swing() {
+        // The door leaf drawn as a line 3 px from the wall leaves a sliver
+        // (3 × 30 px) beside the swing; it is smaller than the swing, so it
+        // does not compete for it (task Q5.1).
+        let (mut ink, _) = plan();
+        vline(&mut ink, 17, 14, 44);
+        let seg = segment(&image(&ink), params(3)).unwrap();
+        let sliver = seg.label(15, 30);
+        assert_ne!(sliver, 0, "the sliver is a region at min area 20");
+        assert_ne!(sliver, seg.label(80, 90));
+        assert_eq!(
+            seg.label(25, 25),
+            seg.label(80, 90),
+            "the swing joins the room"
+        );
+    }
+
+    #[test]
     fn barrier_lines_are_never_merged_across() {
         let (ink, arc) = plan();
         let seg = segment_masked(&image(&ink), params(3), Some(&arc)).unwrap();

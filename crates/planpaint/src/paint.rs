@@ -318,6 +318,9 @@ impl Engine {
         children: ChildPolicy,
         make: impl FnOnce(&StoredAnalysis, Vec<RegionRef>, ChildPolicy) -> Result<OperationKind>,
     ) -> Result<Planned> {
+        if regions.is_empty() {
+            return Err(err(ErrorKind::Input, "name at least one region"));
+        }
         let stored = load_stored(dir, analysis_revision)?;
         let ids = sorted(regions);
         let mask =

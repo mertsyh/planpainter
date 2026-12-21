@@ -616,7 +616,7 @@ impl Server {
     pub(crate) fn export(&mut self, arguments: &Value) -> ToolResult {
         let args = Args::new(
             arguments,
-            &["project", "format", "stem", "page", "dpi", "layers"],
+            &["project", "format", "stem", "page", "dpi", "layers", "ink"],
         )?;
         let name = args.project()?;
         let format = args.string("format")?.unwrap_or("png");

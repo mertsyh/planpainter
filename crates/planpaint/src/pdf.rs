@@ -156,10 +156,19 @@ fn boxes(top: &[u32], w: u32, n: usize) -> Vec<Option<[u32; 4]>> {
 const TRACE_BYTES_PER_EDGE: u64 = 96;
 const BYTES_PER_CORNER: u64 = 16;
 
+const OVER_BUDGET: &str = "left in the budget";
+
+/// Whether `e` is a memory budget refusal: of the overlay items, or of
+/// composing the page (`prepare`).
+fn is_over_budget(e: &crate::Error) -> bool {
+    e.kind == ErrorKind::Input
+        && (e.message.ends_with(OVER_BUDGET) || e.message.ends_with("more than the budget"))
+}
+
 fn over_budget(what: &str, need: u64, limit: u64) -> crate::Error {
     err(
         ErrorKind::Input,
-        format!("{what} needs {need} bytes, more than the {limit} left in the budget"),
+        format!("{what} needs {need} bytes, more than the {limit} {OVER_BUDGET}"),
     )
 }
 
@@ -410,15 +419,35 @@ impl Engine {
         // Overlay items of every page stay until the PDF is written: they
         // share the budget with each page's composition.
         let mut held = 0u64;
+        // The resolution each page was composed at, reused by the check.
+        let mut page_dpis: BTreeMap<usize, u32> = BTreeMap::new();
         for &page in &painted {
             let left = budget_bytes.saturating_sub(held);
-            let page_dpi = match dpi {
+            let mut page_dpi = match dpi {
                 Some(d) => d,
                 None => crate::paint::export_dpi(dir, &history, page, budget_bytes)?,
             };
-            let p = self.prepare(dir, &history, page, Some(page_dpi), layers, extra, left)?;
-            let grid = u64::from(p.base.width()) * u64::from(p.base.height()) * (4 + extra);
-            let (items, bytes) = items(&p, left.saturating_sub(grid))?;
+            // Task Q5.4: the default resolution is sized for the composition
+            // only; when texture images do not fit beside it, step down
+            // (never below the analysis resolution) instead of failing.
+            let floor = crate::paint::painted_dpi(dir, &history, page)?.ceil() as u32;
+            let (items, bytes) = loop {
+                let attempt = self
+                    .prepare(dir, &history, page, Some(page_dpi), layers, extra, left)
+                    .and_then(|p| {
+                        let grid =
+                            u64::from(p.base.width()) * u64::from(p.base.height()) * (4 + extra);
+                        items(&p, left.saturating_sub(grid))
+                    });
+                match attempt {
+                    Ok(r) => break r,
+                    Err(e) if dpi.is_none() && page_dpi > floor && is_over_budget(&e) => {
+                        page_dpi = (page_dpi * 17 / 20).max(floor);
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
+            page_dpis.insert(page, page_dpi);
             held = held.saturating_add(bytes);
             let images = items
                 .iter()
@@ -454,10 +483,7 @@ impl Engine {
                             format!("the export changed the geometry of page {}", page + 1),
                         ));
                     }
-                    let page_dpi = match dpi {
-                        Some(d) => d,
-                        None => crate::paint::export_dpi(dir, &history, page, budget_bytes)?,
-                    };
+                    let page_dpi = page_dpis[&page];
                     let p = self.prepare(
                         dir,
                         &history,

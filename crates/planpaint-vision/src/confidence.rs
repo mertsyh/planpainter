@@ -16,7 +16,11 @@ use planpaint_domain::{Barrier, BarrierSource, Page, Point, Raster, RasterGrid, 
 use planpaint_raster::{Exterior, LabelMap};
 use std::collections::VecDeque;
 
-pub const CONFIDENCE_VERSION: &str = "planpaint-vision/confidence/4";
+/// A region whose own pixels are less than 1/`RING_SHARE` of its cell
+/// (itself and everything it encloses) is a ring around its contents.
+pub(crate) const RING_SHARE: u64 = 20;
+
+pub const CONFIDENCE_VERSION: &str = "planpaint-vision/confidence/5";
 
 /// Thresholds in 1/100 pt (exact, like [`crate::Profile`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -390,6 +394,10 @@ fn assess_within(
                 }
             } else if r.stair {
                 RegionKind::Stair
+            } else if r.area.saturating_mul(RING_SHARE) < cell_area[r.id as usize] {
+                // Task Q5.3: a hairline ring around what it encloses (an
+                // outer wall drawn as two lines) is a strip, never a room.
+                RegionKind::Strip
             } else if r.parent.is_some() {
                 RegionKind::Furniture
             } else if state == RegionState::Fragment {
@@ -421,6 +429,45 @@ fn assess_within(
             && let Ok(i) = features.binary_search_by_key(id, |f| f.region)
         {
             features[i].words.push(words[k].text.clone());
+        }
+    }
+    // Task Q5.3: a strip (thin, or a ring) or an ink region does not hold rooms. When an
+    // outer wall is drawn as two lines with a hairline between them, that
+    // strip encloses the whole floor; the spaces inside are rooms, not
+    // furniture, so the region a child counts as inside is its nearest
+    // ancestor that is neither.
+    let holder = |id: u32| -> bool {
+        features
+            .binary_search_by_key(&id, |f| f.region)
+            .is_ok_and(|i| {
+                !matches!(
+                    features[i].kind,
+                    RegionKind::Strip | RegionKind::Wall | RegionKind::Symbol
+                )
+            })
+    };
+    let lifted: Vec<u32> = features
+        .iter()
+        .filter(|f| f.kind == RegionKind::Furniture)
+        .filter(|f| {
+            let mut up = regions.as_slice()[f.region as usize - 1].parent;
+            while let Some(a) = up {
+                if holder(a) {
+                    return false;
+                }
+                up = regions.as_slice()[a as usize - 1].parent;
+            }
+            true
+        })
+        .map(|f| f.region)
+        .collect();
+    for f in &mut features {
+        if lifted.binary_search(&f.region).is_ok() {
+            f.kind = if f.state == RegionState::Fragment {
+                RegionKind::Strip
+            } else {
+                RegionKind::Room
+            };
         }
     }
     // A room labelled as a stair or landing is a stair (task Q2): escape

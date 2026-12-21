@@ -315,6 +315,17 @@ fn agent_colours_a_plan_end_to_end() {
         json!({"project": p, "stem": "apartment", "format": "pdf"}),
     );
     assert_eq!(again.unwrap_err(), "conflict");
+    // ink is an accepted argument (DESKTOP_GUI_PLAN G0): original keeps the pens.
+    let original = agent.ok(
+        "export",
+        json!({"project": p, "stem": "apartment-pens", "format": "pdf", "ink": "original"}),
+    );
+    assert_eq!(original["aligned"], true);
+    let (bad, _) = agent.tool(
+        "export",
+        json!({"project": p, "stem": "apartment-bad", "format": "pdf", "ink": "blue"}),
+    );
+    assert_eq!(bad.unwrap_err(), "input");
     drop(agent);
 
     // The source is untouched and a byte prefix of the export.

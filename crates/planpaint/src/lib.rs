@@ -106,6 +106,21 @@ fn err(kind: ErrorKind, e: impl fmt::Display) -> Error {
     }
 }
 
+/// Barriers closing the doorways of the drawn door swings (task Q5.2).
+fn door_barriers(evidence: &PageEvidence) -> Result<Vec<Barrier>> {
+    planpaint_vision::door_barriers(evidence)
+        .into_iter()
+        .map(|b| {
+            Barrier::new(
+                Point::new(b[0], b[1]),
+                Point::new(b[2], b[3]),
+                BarrierSource::Agent,
+            )
+            .map_err(|e| err(ErrorKind::Engine, e))
+        })
+        .collect()
+}
+
 fn store_err(e: planpaint_store_fs::Error) -> Error {
     use planpaint_store_fs::Error as E;
     let kind = match e {
@@ -516,7 +531,7 @@ impl Engine {
             .map_err(|e| err(ErrorKind::Input, e))?;
         let (project, bytes) = open_with_source(dir)?;
         let sha = project.source.sha256;
-        let (mut image, render, words) = self.with_doc(bytes, |doc| {
+        let (mut image, render, evidence) = self.with_doc(bytes, |doc| {
             let renderer = PdfiumRenderer::new(&self.worker, doc);
             let count = renderer.page_count().map_err(pdf_err)?;
             if page >= count {
@@ -553,9 +568,10 @@ impl Engine {
                 || false,
             )
             .map_err(render_err)?;
-            let words = self.worker.evidence(doc, page).map_err(pdf_err)?.words();
-            Ok((image, render, words))
+            let evidence = self.worker.evidence(doc, page).map_err(pdf_err)?;
+            Ok((image, render, evidence))
         })?;
+        let words = evidence.words();
         let grid = render.canvas();
         if (image.width(), image.height()) != (grid.width, grid.height) {
             return Err(err(
@@ -563,7 +579,12 @@ impl Engine {
                 "render size differs from its canvas",
             ));
         }
-        let seg = planpaint_vision::segment_with_barriers(&mut image, &grid, &barriers, seg_params)
+        // Task Q5.2: drawn door swings close their doorways. They are derived
+        // from the PDF and the algorithm version, so they are not part of the
+        // identity's barriers.
+        let mut cut = barriers.clone();
+        cut.extend(door_barriers(&evidence)?);
+        let seg = planpaint_vision::segment_with_barriers(&mut image, &grid, &cut, seg_params)
             .map_err(vision_err)?;
         // Assess and draw before publishing, so a failure leaves no revision
         // behind (Codex 2E review).
@@ -759,6 +780,21 @@ impl Engine {
             ));
         }
         planpaint_vision::apply_barriers(&mut image, grid, &stored.barriers).map_err(vision_err)?;
+        // Door barriers exist from `segment/5` on (task Q5.2); a later
+        // version that changes them must keep this replay for older ones.
+        let doors = stored
+            .algorithm
+            .strip_prefix("planpaint-vision/segment/")
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_some_and(|v| v >= 5);
+        if doors {
+            let (_, bytes) = open_with_source(dir)?;
+            let evidence = self.with_doc(bytes, |doc| {
+                self.worker.evidence(doc, stored.page).map_err(pdf_err)
+            })?;
+            planpaint_vision::apply_barriers(&mut image, grid, &door_barriers(&evidence)?)
+                .map_err(vision_err)?;
+        }
         Ok(image)
     }
 

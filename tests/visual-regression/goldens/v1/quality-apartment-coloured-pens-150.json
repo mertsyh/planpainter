@@ -1,29 +1,29 @@
 {
   "engine": {
-    "dark_enclosed_painted": 20819,
+    "dark_enclosed_painted": 16765,
     "dark_pixels": 56542,
-    "dark_rim_painted": 5635,
-    "painted_pixels": 1833568
+    "dark_rim_painted": 5388,
+    "painted_pixels": 1786814
   },
   "export": {
-    "core_mean_absolute_error": 14.673700541176043,
+    "core_mean_absolute_error": 16.543363464968692,
     "doorway": {
-      "absolute_channel_error": 1158289,
-      "failures": 4084,
-      "inexact": 4084,
+      "absolute_channel_error": 875692,
+      "failures": 3090,
+      "inexact": 3090,
       "max_error": 135,
       "total": 5823
     },
     "dpi": 150,
     "ink": {
-      "absolute_channel_error": 2250990,
-      "failures": 21371,
-      "inexact": 21443,
-      "max_error": 104,
+      "absolute_channel_error": 2621929,
+      "failures": 25254,
+      "inexact": 25434,
+      "max_error": 105,
       "total": 37954
     },
-    "ink_preserved": 20645,
-    "ink_preserved_rate": 0.5439479369763398,
+    "ink_preserved": 17755,
+    "ink_preserved_rate": 0.4678031301048638,
     "non_room_core": {
       "absolute_channel_error": 0,
       "failures": 0,
@@ -32,9 +32,9 @@
       "total": 2106570
     },
     "non_room_edge": {
-      "absolute_channel_error": 2015524,
-      "failures": 9238,
-      "inexact": 9238,
+      "absolute_channel_error": 1978618,
+      "failures": 9082,
+      "inexact": 9082,
       "max_error": 128,
       "total": 66500
     },
@@ -61,10 +61,10 @@
         "total": 1092
       },
       {
-        "absolute_channel_error": 283104,
-        "failures": 996,
-        "inexact": 996,
-        "max_error": 135,
+        "absolute_channel_error": 507,
+        "failures": 2,
+        "inexact": 2,
+        "max_error": 120,
         "total": 996
       },
       {
@@ -79,20 +79,20 @@
     "output_darkness": 55317,
     "radius_px": 2,
     "room_core": {
-      "absolute_channel_error": 94431558,
-      "failures": 345743,
-      "inexact": 345815,
+      "absolute_channel_error": 106463641,
+      "failures": 390730,
+      "inexact": 390910,
       "max_error": 135,
       "total": 2145143
     },
     "room_edge": {
-      "absolute_channel_error": 1244110,
-      "failures": 4905,
-      "inexact": 4905,
+      "absolute_channel_error": 1333558,
+      "failures": 5265,
+      "inexact": 5265,
       "max_error": 135,
       "total": 25884
     },
-    "room_success_rate": 0.8384874992342334,
+    "room_success_rate": 0.8176001496066148,
     "wall_core": {
       "absolute_channel_error": 0,
       "failures": 0,

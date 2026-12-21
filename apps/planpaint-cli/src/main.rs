@@ -421,7 +421,7 @@ fn public(report: AnalysisReport) -> Value {
 fn summary(r: &AnalysisReport) -> String {
     let count = |s| r.regions.iter().filter(|f| f.state == s).count();
     let mut text = format!(
-        "analysis revision {} of page {} at {} dpi: {} regions ({} candidate, {} fragment, {} merged), {} proposals",
+        "analysis revision {} of page {} at {} dpi: {} regions ({} candidate, {} fragment, {} merged, {} ink), {} proposals",
         r.revision,
         r.page + 1,
         r.dpi,
@@ -429,6 +429,7 @@ fn summary(r: &AnalysisReport) -> String {
         count(planpaint::RegionState::Candidate),
         count(planpaint::RegionState::Fragment),
         count(planpaint::RegionState::Merged),
+        count(planpaint::RegionState::Ink),
         r.proposals.len()
     );
     for f in r

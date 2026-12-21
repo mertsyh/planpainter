@@ -18,10 +18,12 @@
 //! - The metrics are compared with `<plan>.golden-150dpi.json`; an intended
 //!   change is re-blessed with `PLANPAINT_BLESS=1`.
 
+use planpaint::BarrierSource;
 use planpaint::{Engine, Layout, RenderProfile};
+use planpaint_domain::{Barrier, Point, RasterGrid};
 use planpaint_testkit::metrics::{self, GoldenReport, compare_baseline};
 use planpaint_testkit::raster::{LABEL_FIRST_ROOM, LABEL_IGNORE, LabelMap};
-use planpaint_vision::{ALGORITHM_VERSION, Profile, Segmentation, segment};
+use planpaint_vision::{ALGORITHM_VERSION, Profile, Segmentation, segment_with_barriers};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -162,10 +164,34 @@ fn real_plan_matches_its_labelled_truth() {
     let _ = std::fs::remove_dir_all(&work);
     engine.create_project(&work, &pdf, None).unwrap();
     let profile = RenderProfile::new(f64::from(DPI), Layout::Whole).unwrap();
-    let image = engine
+    let mut image = engine
         .render(&work, 0, profile, planpaint::DEFAULT_BUDGET_BYTES)
         .unwrap();
-    let seg = segment(&image, Profile::DEFAULT.params(f64::from(DPI)).unwrap()).unwrap();
+    // Task Q5.2: drawn door swings close their doorways, as in `analyze`.
+    let doors: Vec<Barrier> = planpaint_vision::door_barriers(&engine.evidence(&work, 0).unwrap())
+        .iter()
+        .map(|b| {
+            Barrier::new(
+                Point::new(b[0], b[1]),
+                Point::new(b[2], b[3]),
+                BarrierSource::Agent,
+            )
+            .unwrap()
+        })
+        .collect();
+    eprintln!("{PLAN}: {} doorways closed", doors.len());
+    let grid = RasterGrid {
+        dpi: f64::from(DPI),
+        width: image.width(),
+        height: image.height(),
+    };
+    let seg = segment_with_barriers(
+        &mut image,
+        &grid,
+        &doors,
+        Profile::DEFAULT.params(f64::from(DPI)).unwrap(),
+    )
+    .unwrap();
 
     let truth_path = dir.join(format!("{PLAN}.truth-{DPI}dpi.png"));
     if std::env::var_os("PLANPAINT_TRUTH").is_some() {

@@ -77,7 +77,7 @@ Protocol errors (unknown tool or method, parse errors, batches) are JSON-RPC err
 ## A sample session
 
 1. `list_projects` → `inspect_project`.
-2. `analyze_page` → `get_overview`, then `get_detail_view` part by part to identify every region (rooms, stairs and their treads, door swings, furniture, fixtures); `list_regions` for areas and parents. If small shapes stay white and unnumbered, analyze again with a lower `min_area_pt2`; `check_delivery` lists them as white islands.
+2. `analyze_page` → `get_overview`, then `get_detail_view` part by part to identify every region (rooms, stairs and their treads, door swings, furniture, fixtures); `list_regions` for areas and parents. If small shapes stay white and unnumbered, analyze again with a lower `min_area_pt2`; `check_delivery` lists them as white islands. Doorways whose door swing and leaf are drawn are closed along the wall line automatically (task Q5.2), so a swing belongs to the room it opens into; an opening without a drawn door still joins its rooms until you pass a barrier.
 3. Read the scale from the page text, or ask the user; `set_scale` with `source: "detected"` or `"manual"`.
 4. Optional: save a texture into `inbox/`, `list_inbox`, `define_material` with its origin URL and license.
 5. `protect` areas the user wants untouched; `paint_batch` every surface with `expected_revision`, fragments of a space together; decide for each piece of furniture (`children`).

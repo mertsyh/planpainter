@@ -63,11 +63,28 @@ fn cells(regions: &Regions) -> Vec<u32> {
     let box_area = |r: &planpaint_domain::Region| {
         u64::from(r.bbox[2] - r.bbox[0]) * u64::from(r.bbox[3] - r.bbox[1])
     };
+    // Own area plus everything enclosed, children before parents.
+    let mut total = vec![0u64; n + 1];
+    order.sort_by_key(|r| (box_area(r), r.id));
+    for r in &order {
+        total[r.id as usize] += r.area;
+        if let Some(p) = r.parent {
+            total[p as usize] += total[r.id as usize];
+        }
+    }
+    // A hairline ring (task Q5.3) passes no cell down: the rooms inside
+    // it keep their own tints and ids.
+    let ring = |p: u32| {
+        regions.as_slice()[p as usize - 1]
+            .area
+            .saturating_mul(crate::confidence::RING_SHARE)
+            < total[p as usize]
+    };
     order.sort_by_key(|r| (std::cmp::Reverse(box_area(r)), r.id));
     for r in order {
         let eligible = r.kept && !r.touches_border && r.area > 0;
         cell[r.id as usize] = match r.parent {
-            Some(p) if cell[p as usize] != 0 => cell[p as usize],
+            Some(p) if cell[p as usize] != 0 && !ring(p) => cell[p as usize],
             _ if eligible => r.id,
             _ => 0,
         };

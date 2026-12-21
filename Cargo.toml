@@ -26,7 +26,6 @@ default-members = [
     "crates/planpaint-application",
     "crates/planpaint-pdf-pdfium",
     "crates/planpaint-pdf-export",
-    "crates/planpaint-pdf-export",
     "crates/planpaint-store-fs",
     "crates/planpaint-vision",
     "crates/planpaint-testkit",

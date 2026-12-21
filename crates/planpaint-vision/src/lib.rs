@@ -19,14 +19,17 @@ use std::collections::VecDeque;
 use std::fmt;
 
 pub mod confidence;
+mod doors;
 pub mod edit;
 mod ink;
 mod merge;
 pub mod paint;
 pub mod preview;
 
+pub use doors::{DOOR_RADIUS_PT, door_barriers};
+
 /// Version of this algorithm; part of the analysis identity (task 2.3).
-pub const ALGORITHM_VERSION: &str = "planpaint-vision/segment/4";
+pub const ALGORITHM_VERSION: &str = "planpaint-vision/segment/5";
 
 /// Largest dpi accepted for analysis.
 pub const MAX_DPI: u32 = 10_000;
@@ -879,6 +882,21 @@ mod tests {
                 ink_min_area: 434,
             }
         );
+        // Task Q5.1: a smaller free-space minimum keeps ink regions at 100 pt².
+        let small = Profile {
+            min_area_pt2: 20,
+            ..p
+        }
+        .params(150.0)
+        .unwrap();
+        assert_eq!((small.min_area, small.ink_min_area), (86, 434));
+        let large = Profile {
+            min_area_pt2: 400,
+            ..p
+        }
+        .params(150.0)
+        .unwrap();
+        assert_eq!(large.ink_min_area, large.min_area, "never below min_area");
         assert_eq!(
             p.params(72.0).unwrap().close_radius,
             2,
