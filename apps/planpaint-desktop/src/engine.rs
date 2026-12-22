@@ -87,7 +87,6 @@ pub enum Cmd {
         page: usize,
         dpi: u32,
         min_area_pt2: u32,
-        barriers: Vec<[f64; 4]>,
         job: Job,
     },
     /// The painted page, as the exports compose it.
@@ -434,10 +433,10 @@ fn run(
                 page,
                 dpi,
                 min_area_pt2,
-                barriers,
                 job,
             }) => {
                 let result = job.run(|| {
+                    let barriers = planpaint::page_barriers(&dir, page)?;
                     engine.analyze_with(
                         &dir,
                         page,

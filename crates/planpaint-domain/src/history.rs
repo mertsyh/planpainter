@@ -7,8 +7,8 @@
 //! keeps the old one.
 
 use crate::{
-    DrawingScale, ManualShape, Material, PatternSettings, RegionRef, ShapeGeometry, SourceKind,
-    is_slug,
+    DrawingScale, MAX_BARRIER_COORD, ManualShape, Material, PatternSettings, RegionRef,
+    ShapeGeometry, SourceKind, is_slug,
 };
 use std::fmt;
 
@@ -144,6 +144,20 @@ pub enum OperationKind {
     },
     /// Removes a shape; its paints stop showing.
     DeleteShape { id: u32 },
+    /// Adds a barrier line on a page (task G4.5). Coordinates are page points.
+    AddBarrier {
+        page: u32,
+        from: [f64; 2],
+        to: [f64; 2],
+    },
+    /// Removes a barrier that matches the coordinates exactly.
+    RemoveBarrier {
+        page: u32,
+        from: [f64; 2],
+        to: [f64; 2],
+    },
+    /// Removes all barriers on a page.
+    ClearBarriers { page: u32 },
 }
 
 impl OperationKind {
@@ -160,6 +174,9 @@ impl OperationKind {
             Self::CreateShape(_) => "create_shape",
             Self::TransformShape { .. } => "transform_shape",
             Self::DeleteShape { .. } => "delete_shape",
+            Self::AddBarrier { .. } => "add_barrier",
+            Self::RemoveBarrier { .. } => "remove_barrier",
+            Self::ClearBarriers { .. } => "clear_barriers",
         }
     }
 
@@ -180,6 +197,12 @@ impl OperationKind {
         }
         if let Self::DefineMaterial(m) = self {
             return m.validate().map_err(|_| HistoryError::Material);
+        }
+        if let Self::AddBarrier { from, to, .. } | Self::RemoveBarrier { from, to, .. } = self {
+            return validate_barrier_coords(from, to);
+        }
+        if let Self::ClearBarriers { .. } = self {
+            return Ok(());
         }
         match self {
             Self::CreateShape(s) => return s.validate().map_err(|_| HistoryError::Shape),
@@ -319,6 +342,8 @@ pub enum HistoryError {
     ShapeRef,
     /// An agent moving or deleting a user's shape or a protected shape.
     AgentShape,
+    /// A barrier coordinate is not finite or exceeds the limit.
+    Barrier,
 }
 
 impl fmt::Display for HistoryError {
@@ -339,11 +364,20 @@ impl fmt::Display for HistoryError {
             Self::AgentShape => {
                 "an agent may not move or delete a user's shape or a protected shape"
             }
+            Self::Barrier => "barrier coordinates must be finite and within range",
         })
     }
 }
 
 impl std::error::Error for HistoryError {}
+
+fn validate_barrier_coords(from: &[f64; 2], to: &[f64; 2]) -> Result<(), HistoryError> {
+    let ok = |v: f64| v.is_finite() && v.abs() <= MAX_BARRIER_COORD;
+    if ![from[0], from[1], to[0], to[1]].into_iter().all(ok) {
+        return Err(HistoryError::Barrier);
+    }
+    Ok(())
+}
 
 /// The whole log with its head.
 #[derive(Clone, Debug, PartialEq)]
@@ -481,6 +515,38 @@ impl History {
     pub fn undo_target(&self) -> Option<Option<OpId>> {
         let head = self.head?;
         Some(self.get(head).expect("validated in new").parent)
+    }
+
+    /// The current barriers for `page`, derived by replaying the active
+    /// ancestry. Each barrier is `[x0, y0, x1, y1]` in page points.
+    pub fn barriers_for_page(&self, page: u32) -> Vec<[f64; 4]> {
+        let mut barriers = Vec::new();
+        for op in self.active() {
+            match &op.kind {
+                OperationKind::AddBarrier {
+                    page: p,
+                    from,
+                    to,
+                } if *p == page => {
+                    barriers.push([from[0], from[1], to[0], to[1]]);
+                }
+                OperationKind::RemoveBarrier {
+                    page: p,
+                    from,
+                    to,
+                } if *p == page => {
+                    let b = [from[0], from[1], to[0], to[1]];
+                    if let Some(i) = barriers.iter().position(|x| *x == b) {
+                        barriers.remove(i);
+                    }
+                }
+                OperationKind::ClearBarriers { page: p } if *p == page => {
+                    barriers.clear();
+                }
+                _ => {}
+            }
+        }
+        barriers
     }
 
     /// The head after a redo: the newest child of the head (of the roots if

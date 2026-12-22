@@ -347,6 +347,7 @@ impl App {
         s.history = planpaint::history(&p.dir).ok();
         s.materials = planpaint::materials(&p.dir).unwrap_or_default();
         s.scale = planpaint::page_scale(&p.dir, p.page).ok().flatten();
+        p.barriers = planpaint::page_barriers(&p.dir, p.page).unwrap_or_default();
         p.shapes.reload(&p.dir, p.page);
         let s = &mut p.studio;
         s.protected = s
@@ -374,7 +375,9 @@ impl App {
         p.studio.busy = None;
         match outcome {
             Err(e) => self.error = Some(format!("{what}: {e}")),
-            Ok(Outcome::Message(m)) => self.notice = Some(m),
+            Ok(Outcome::Message(m)) if !m.is_empty() => self.notice = Some(m),
+            Ok(Outcome::Message(_)) => {}
+
             Ok(Outcome::Style(r)) => {
                 if !r.dry_run {
                     self.notice = Some(format!("Stil uygulandı: {} boya", r.paints.len()));

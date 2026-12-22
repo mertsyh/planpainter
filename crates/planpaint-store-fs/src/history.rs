@@ -158,6 +158,20 @@ struct DeleteShapeParams {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct BarrierParams {
+    page: u32,
+    from: [f64; 2],
+    to: [f64; 2],
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClearBarriersParams {
+    page: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PaintMaterialParams {
     material: String,
     children: ChildrenDto,
@@ -486,6 +500,21 @@ fn to_line(op: &Operation) -> Result<String> {
             serde_json::to_value(DeleteShapeParams { shape: *id })
                 .map_err(|e| bad(e.to_string()))?,
         ),
+        OperationKind::AddBarrier { page, from, to }
+        | OperationKind::RemoveBarrier { page, from, to } => (
+            &Vec::new(),
+            serde_json::to_value(BarrierParams {
+                page: *page,
+                from: *from,
+                to: *to,
+            })
+            .map_err(|e| bad(e.to_string()))?,
+        ),
+        OperationKind::ClearBarriers { page } => (
+            &Vec::new(),
+            serde_json::to_value(ClearBarriersParams { page: *page })
+                .map_err(|e| bad(e.to_string()))?,
+        ),
     };
     let line = Line {
         v: LINE_VERSION,
@@ -628,6 +657,34 @@ fn from_line(text: &str) -> Result<Operation> {
                     OperationKind::DeleteShape { id: p.shape }
                 }
             }
+        }
+        kind @ ("add_barrier" | "remove_barrier") => {
+            if !targets.is_empty() {
+                return Err(bad(format!("{kind} names no regions")));
+            }
+            let p: BarrierParams =
+                serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
+            if kind == "add_barrier" {
+                OperationKind::AddBarrier {
+                    page: p.page,
+                    from: p.from,
+                    to: p.to,
+                }
+            } else {
+                OperationKind::RemoveBarrier {
+                    page: p.page,
+                    from: p.from,
+                    to: p.to,
+                }
+            }
+        }
+        "clear_barriers" => {
+            if !targets.is_empty() {
+                return Err(bad("clear_barriers names no regions"));
+            }
+            let p: ClearBarriersParams =
+                serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
+            OperationKind::ClearBarriers { page: p.page }
         }
         // Never guess at a type written by a newer engine.
         t => return Err(bad(format!("unknown operation type {t:?}"))),

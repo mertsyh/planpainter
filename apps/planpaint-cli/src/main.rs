@@ -69,6 +69,9 @@ commands:
   unprotect <project-dir> --region ID[,ID...] [--children ...] [--analysis REV]
       Protect regions from every paint, earlier or later (stairs, wet
       areas, details), or lift that protection.
+  barrier <project-dir> (add X0,Y0,X1,Y1 | remove X0,Y0,X1,Y1 | clear | list)
+          [--page N]
+      Manage barriers in the history. Coordinates are page points.
   undo <project-dir> / redo <project-dir>
       Undo the newest active operation, or redo the newest undone one.
   history <project-dir>
@@ -392,11 +395,94 @@ fn run(mut args: Args, pdfium: Option<PathBuf>) -> Result<(Value, String), Failu
         "style" => paint::style(args, || start(pdfium)),
         "protect" => paint::protect(args, true),
         "unprotect" => paint::protect(args, false),
+        "barrier" => barrier_cmd(args),
         "undo" => paint::undo_redo(args, false),
         "redo" => paint::undo_redo(args, true),
         "history" => paint::history(args),
         "export" => paint::export(args, || start(pdfium)),
         other => Err(usage(format!("unknown command {other:?}"))),
+    }
+}
+
+fn barrier_cmd(mut args: Args) -> Result<(Value, String), Failure> {
+    let dir = args.dir(0, "project-dir").map_err(usage)?;
+    let page: usize = args.number("page", 1).map_err(usage)?;
+    if page == 0 {
+        return Err(usage("--page is 1-based".into()));
+    }
+    let page = page - 1;
+    let sub = args
+        .positional
+        .get(1)
+        .cloned()
+        .ok_or_else(|| usage("barrier needs a sub-command: add, remove, clear, list".into()))?;
+    match sub.as_str() {
+        "list" => {
+            args.finish(2).map_err(usage)?;
+            let barriers = planpaint::page_barriers(&dir, page)?;
+            if barriers.is_empty() {
+                let empty: Vec<[f64; 4]> = Vec::new();
+                return Ok((json!({ "page": page + 1, "barriers": empty }), "no barriers".into()));
+            }
+            let lines: Vec<String> = barriers
+                .iter()
+                .map(|b| format!("{:.1},{:.1},{:.1},{:.1}", b[0], b[1], b[2], b[3]))
+                .collect();
+            Ok((
+                json!({ "page": page + 1, "barriers": barriers }),
+                lines.join("\n"),
+            ))
+        }
+        "add" => {
+            let coords_str = args
+                .positional
+                .get(2)
+                .cloned()
+                .ok_or_else(|| usage("add needs X0,Y0,X1,Y1".into()))?;
+            args.finish(3).map_err(usage)?;
+            let b = parse_barrier(&coords_str).map_err(usage)?;
+            planpaint::add_barrier(
+                &dir,
+                planpaint::Actor::User,
+                page,
+                [b[0], b[1]],
+                [b[2], b[3]],
+                None,
+            )?;
+            let text = format!("barrier added on page {}", page + 1);
+            Ok((json!({ "ok": true }), text))
+        }
+        "remove" => {
+            let coords_str = args
+                .positional
+                .get(2)
+                .cloned()
+                .ok_or_else(|| usage("remove needs X0,Y0,X1,Y1".into()))?;
+            args.finish(3).map_err(usage)?;
+            let b = parse_barrier(&coords_str).map_err(usage)?;
+            planpaint::remove_barrier(
+                &dir,
+                planpaint::Actor::User,
+                page,
+                [b[0], b[1]],
+                [b[2], b[3]],
+                None,
+            )?;
+            let text = format!("barrier removed on page {}", page + 1);
+            Ok((json!({ "ok": true }), text))
+        }
+        "clear" => {
+            args.finish(2).map_err(usage)?;
+            planpaint::clear_barriers(
+                &dir,
+                planpaint::Actor::User,
+                page,
+                None,
+            )?;
+            let text = format!("barriers cleared on page {}", page + 1);
+            Ok((json!({ "ok": true }), text))
+        }
+        other => Err(usage(format!("unknown barrier sub-command {other:?}"))),
     }
 }
 

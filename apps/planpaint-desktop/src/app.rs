@@ -4,7 +4,7 @@
 mod shapes;
 mod studio;
 
-use crate::engine::{Cmd, EngineHandle, Event};
+use crate::engine::{Cmd, EngineHandle, Event, Outcome};
 use crate::selection::{Combine, Selection};
 use crate::settings::{self, Settings};
 use crate::viewport::{Camera, Layer, Tiles};
@@ -414,7 +414,6 @@ impl App {
                     }
                     p.loading_revision = None;
                     if let Some(a) = p.analyses.iter().find(|a| a.revision == report.revision) {
-                        p.barriers = a.barriers.clone();
                         p.dpi = a.dpi.round() as u32;
                         p.min_area = min_area_of(&a.parameters).unwrap_or(20);
                     }
@@ -701,6 +700,19 @@ impl App {
             ui.strong(format!("Bariyerler ({})", p.barriers.len()));
             if !p.barriers.is_empty() && ui.small_button("Tümünü sil").clicked() {
                 p.barriers.clear();
+                let dir = p.dir.clone();
+                let page = p.page;
+                let gn = p.generation;
+                self.engine.send(Cmd::Run {
+                    generation: gn,
+                    what: "Bariyer",
+                    job: None,
+                    changes: true,
+                    task: Box::new(move |_| {
+                        planpaint::clear_barriers(&dir, planpaint::Actor::User, page, None).map_err(|e| e.to_string())?;
+                        Ok(Outcome::Message(String::new()))
+                    }),
+                });
             }
         });
         let mut remove = None;
@@ -719,7 +731,20 @@ impl App {
                 }
             });
         if let Some(i) = remove {
-            p.barriers.remove(i);
+            let b = p.barriers.remove(i);
+            let dir = p.dir.clone();
+            let page = p.page;
+            let gn = p.generation;
+            self.engine.send(Cmd::Run {
+                generation: gn,
+                what: "Bariyer",
+                job: None,
+                changes: true,
+                task: Box::new(move |_| {
+                    planpaint::remove_barrier(&dir, planpaint::Actor::User, page, [b[0], b[1]], [b[2], b[3]], None).map_err(|e| e.to_string())?;
+                    Ok(Outcome::Message(String::new()))
+                }),
+            });
         }
         if p.barriers.is_empty() {
             ui.weak("Bir odadan taşan bölgeyi ayırmak için \"Bariyer çiz\" ile kapı açıklığına çizgi çekin.");
@@ -758,7 +783,6 @@ impl App {
                         page: p.page,
                         dpi: p.dpi,
                         min_area_pt2: p.min_area,
-                        barriers: p.barriers.clone(),
                         job,
                     });
                 }
@@ -1242,6 +1266,19 @@ impl App {
                         let [x0, y0] = p.cam.to_page(a);
                         let [x1, y1] = p.cam.to_page(b);
                         p.barriers.push([x0, y0, x1, y1]);
+                        let dir = p.dir.clone();
+                        let page = p.page;
+                        let gn = p.generation;
+                        self.engine.send(Cmd::Run {
+                            generation: gn,
+                            what: "Bariyer",
+                            job: None,
+                            changes: true,
+                            task: Box::new(move |_| {
+                                planpaint::add_barrier(&dir, planpaint::Actor::User, page, [x0, y0], [x1, y1], None).map_err(|e| e.to_string())?;
+                                Ok(Outcome::Message(String::new()))
+                            }),
+                        });
                     }
                 }
                 if self.layers.proposals
@@ -1257,7 +1294,21 @@ impl App {
                     })
                     && !p.barriers.contains(&pr.barrier)
                 {
-                    p.barriers.push(pr.barrier);
+                    let b = pr.barrier;
+                    p.barriers.push(b);
+                    let dir = p.dir.clone();
+                    let page = p.page;
+                    let gn = p.generation;
+                    self.engine.send(Cmd::Run {
+                        generation: gn,
+                        what: "Bariyer",
+                        job: None,
+                        changes: true,
+                        task: Box::new(move |_| {
+                            planpaint::add_barrier(&dir, planpaint::Actor::User, page, [b[0], b[1]], [b[2], b[3]], None).map_err(|e| e.to_string())?;
+                            Ok(Outcome::Message(String::new()))
+                        }),
+                    });
                 }
                 if response.secondary_clicked()
                     && let Some(pos) = response.interact_pointer_pos()
@@ -1276,7 +1327,20 @@ impl App {
                         .min_by(|x, y| x.1.total_cmp(&y.1))
                         && dist < 8.0
                     {
-                        p.barriers.remove(i);
+                        let b = p.barriers.remove(i);
+                        let dir = p.dir.clone();
+                        let page = p.page;
+                        let gn = p.generation;
+                        self.engine.send(Cmd::Run {
+                            generation: gn,
+                            what: "Bariyer",
+                            job: None,
+                            changes: true,
+                            task: Box::new(move |_| {
+                                planpaint::remove_barrier(&dir, planpaint::Actor::User, page, [b[0], b[1]], [b[2], b[3]], None).map_err(|e| e.to_string())?;
+                                Ok(Outcome::Message(String::new()))
+                            }),
+                        });
                     }
                 }
             }

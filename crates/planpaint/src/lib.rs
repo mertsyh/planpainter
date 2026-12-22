@@ -15,6 +15,7 @@ use serde::Serialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod barrier;
 mod delivery;
 mod history;
 mod job;
@@ -54,6 +55,7 @@ pub use planpaint_raster::CropMask;
 pub use planpaint_raster::{Gray8, Rgb8};
 pub use quality::{CONTRAST_MIN, CONTRAST_WARN, PaintQuality, QualityReport};
 pub use scale::{ScaleHint, ScaleReport, calibration, page_scale, ratio};
+pub use barrier::{add_barrier, clear_barriers, page_barriers, remove_barrier};
 pub use shape::{ShapeInfo, create_shape, delete_shape, shapes, transform_shape};
 pub use style::{
     MAX_STYLE_PAINTS, MissingTexture, PROFILES, Profile, StylePaint, StyleReport, StyleRequest,

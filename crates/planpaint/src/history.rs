@@ -76,6 +76,16 @@ fn summary(kind: &OperationKind) -> String {
         ),
         OperationKind::TransformShape { id, .. } => format!("shape {id} changed"),
         OperationKind::DeleteShape { id } => format!("shape {id} deleted"),
+        OperationKind::AddBarrier { page, from, to } => {
+            let len = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt();
+            format!("barrier on page {} ({:.0} pt)", page + 1, len)
+        }
+        OperationKind::RemoveBarrier { page, .. } => {
+            format!("barrier removed on page {}", page + 1)
+        }
+        OperationKind::ClearBarriers { page } => {
+            format!("barriers cleared on page {}", page + 1)
+        }
     }
 }
 

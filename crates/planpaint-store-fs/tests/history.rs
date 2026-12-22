@@ -682,3 +682,103 @@ fn shape_ids_and_owners_are_checked_under_the_lock() {
     .unwrap();
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn barrier_operations_round_trip_and_replay() {
+    let dir = scratch("barrier");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+
+    let add = |from: [f64; 2], to: [f64; 2]| OperationKind::AddBarrier {
+        page: 0,
+        from,
+        to,
+    };
+    let remove = |from: [f64; 2], to: [f64; 2]| OperationKind::RemoveBarrier {
+        page: 0,
+        from,
+        to,
+    };
+
+    // Add two barriers.
+    append(&dir, Actor::User, add([10.0, 20.0], [30.0, 40.0]), None).unwrap();
+    append(&dir, Actor::User, add([50.0, 60.0], [70.0, 80.0]), None).unwrap();
+    let h = load_history(&dir).unwrap();
+    assert_eq!(h.barriers_for_page(0).len(), 2);
+    assert_eq!(h.barriers_for_page(1), Vec::<[f64; 4]>::new());
+
+    // Round-trip: re-read from disk.
+    let h = load_history(&dir).unwrap();
+    assert_eq!(
+        h.get(OpId(1)).unwrap().kind,
+        add([10.0, 20.0], [30.0, 40.0])
+    );
+    let text = fs::read_to_string(dir.join(HISTORY)).unwrap();
+    assert!(text.contains(r#""type":"add_barrier""#), "{text}");
+
+    // Remove one barrier.
+    append(
+        &dir,
+        Actor::User,
+        remove([10.0, 20.0], [30.0, 40.0]),
+        None,
+    )
+    .unwrap();
+    let h = load_history(&dir).unwrap();
+    assert_eq!(h.barriers_for_page(0).len(), 1);
+    assert_eq!(h.barriers_for_page(0)[0], [50.0, 60.0, 70.0, 80.0]);
+
+    // Undo the remove: barrier comes back.
+    undo(&dir, None).unwrap();
+    let h = load_history(&dir).unwrap();
+    assert_eq!(h.barriers_for_page(0).len(), 2);
+
+    // Redo the remove.
+    redo(&dir, None).unwrap();
+    let h = load_history(&dir).unwrap();
+    assert_eq!(h.barriers_for_page(0).len(), 1);
+
+    // Clear all barriers on page 0.
+    append(
+        &dir,
+        Actor::User,
+        OperationKind::ClearBarriers { page: 0 },
+        None,
+    )
+    .unwrap();
+    let h = load_history(&dir).unwrap();
+    assert!(h.barriers_for_page(0).is_empty());
+
+    // Undo the clear: barrier comes back.
+    undo(&dir, None).unwrap();
+    let h = load_history(&dir).unwrap();
+    assert_eq!(h.barriers_for_page(0).len(), 1);
+
+    // Agents can also add and remove barriers.
+    append(
+        &dir,
+        Actor::Agent,
+        add([100.0, 200.0], [300.0, 400.0]),
+        None,
+    )
+    .unwrap();
+    let h = load_history(&dir).unwrap();
+    assert_eq!(h.barriers_for_page(0).len(), 2);
+
+    // Invalid coordinates are refused.
+    assert!(append(
+        &dir,
+        Actor::User,
+        add([f64::NAN, 0.0], [1.0, 1.0]),
+        None,
+    )
+    .is_err());
+    assert!(append(
+        &dir,
+        Actor::User,
+        add([2e7, 0.0], [1.0, 1.0]),
+        None,
+    )
+    .is_err());
+
+    fs::remove_dir_all(&dir).unwrap();
+}
