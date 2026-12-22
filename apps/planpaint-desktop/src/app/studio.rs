@@ -123,6 +123,7 @@ struct ExportForm {
     stem: String,
     last: Option<PathBuf>,
     result: Option<String>,
+    save_path: Option<PathBuf>,
 }
 
 pub(super) struct Studio {
@@ -193,6 +194,7 @@ impl Studio {
                 stem: stem_of(name),
                 last: None,
                 result: None,
+                save_path: None,
             },
             busy: None,
             pending: None,
@@ -531,10 +533,16 @@ impl App {
                 p.studio.right = RightTab::Check;
             }
             Ok(Outcome::Pdf(r)) => {
-                p.studio.export.last = Some(PathBuf::from(&r.path));
+                let src = PathBuf::from(&r.path);
+                let dest = p.studio.export.save_path.take();
+                if let Some(ref target) = dest {
+                    let _ = std::fs::copy(&src, target);
+                }
+                let show = dest.as_ref().unwrap_or(&src);
+                p.studio.export.last = Some(show.clone());
                 p.studio.export.result = Some(format!(
                     "{} · {:.0} dpi · {:.1} MB · {}",
-                    r.path,
+                    show.display(),
                     r.pages.iter().map(|c| c.dpi).fold(0.0, f64::max),
                     r.output_bytes as f64 / 1e6,
                     if r.aligned {
@@ -545,14 +553,19 @@ impl App {
                 ));
             }
             Ok(Outcome::Image { path, quality }) => {
+                let dest = p.studio.export.save_path.take();
+                if let Some(ref target) = dest {
+                    let _ = std::fs::copy(&path, target);
+                }
+                let show = dest.unwrap_or(path);
                 p.studio.export.result = Some(format!(
                     "{} · {:.0} dpi · çizgi dışı değişen piksel {} · açılan koyu piksel {}",
-                    path.display(),
+                    show.display(),
                     quality.dpi,
                     quality.changed_outside_paint,
                     quality.dark_lightened
                 ));
-                p.studio.export.last = Some(path);
+                p.studio.export.last = Some(show);
             }
             Ok(Outcome::Hints(h)) => {
                 if h.is_empty() {
@@ -1843,18 +1856,32 @@ impl App {
             }
             ui.end_row();
         });
-        ui.weak(
-            "Dosya projenin exports klasörüne yazılır; aynı adlı eski dosyanın üzerine yazılır.",
-        );
         let busy = p.studio.busy.is_some();
         if ui
             .add_enabled(
                 !busy,
-                egui::Button::new("Dışa aktar").min_size(vec2(120.0, 26.0)),
+                egui::Button::new("Dışa aktar…").min_size(vec2(120.0, 26.0)),
             )
             .clicked()
         {
-            go = true;
+            let ext = match x.format {
+                0 => "pdf",
+                2 => "tiff",
+                _ => "png",
+            };
+            let filter_name = match x.format {
+                0 => "PDF",
+                2 => "TIFF",
+                _ => "PNG",
+            };
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter(filter_name, &[ext])
+                .set_file_name(format!("{}.{ext}", x.stem.trim()))
+                .save_file()
+            {
+                x.save_path = Some(path);
+                go = true;
+            }
         }
         if let Some(r) = &x.result {
             ui.label(r);
