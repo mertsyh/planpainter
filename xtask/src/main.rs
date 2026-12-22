@@ -179,13 +179,83 @@ fn sha256_file(path: &std::path::Path) -> Result<String, Box<dyn Error>> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+fn package() -> Result<(), Box<dyn Error>> {
+    let status = Command::new("cargo")
+        .args([
+            "build",
+            "--release",
+            "-p",
+            "planpaint-desktop",
+            "-p",
+            "planpaint-cli",
+            "-p",
+            "planpaint-mcp",
+        ])
+        .status()?;
+    if !status.success() {
+        return Err("release build failed".into());
+    }
+    let target = PathBuf::from("target/release");
+    let out = PathBuf::from("target/package");
+    let _ = std::fs::create_dir_all(&out);
+    let dir = out.join("planpaint");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    for name in [
+        "planpaint-desktop.exe",
+        "planpaint.exe",
+        "planpaint-mcp.exe",
+    ] {
+        let src = target.join(name);
+        if src.exists() {
+            std::fs::copy(&src, dir.join(name))?;
+        } else {
+            eprintln!("warning: {name} not found");
+        }
+    }
+    let pdfium_dir = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("planpaint-dev/pdfium/chromium-8179/bin/pdfium.dll");
+    if pdfium_dir.exists() {
+        std::fs::copy(&pdfium_dir, dir.join("pdfium.dll"))?;
+    } else {
+        eprintln!("warning: pdfium.dll not found; run `cargo xtask setup-pdfium` first");
+    }
+    if PathBuf::from("THIRD_PARTY_NOTICES.txt").exists() {
+        std::fs::copy("THIRD_PARTY_NOTICES.txt", dir.join("THIRD_PARTY_NOTICES.txt"))?;
+    }
+    let zip_path = out.join("planpaint.zip");
+    let _ = std::fs::remove_file(&zip_path);
+    let status = Command::new("tar")
+        .args(["-a", "-cf"])
+        .arg(&zip_path)
+        .arg("-C")
+        .arg(&out)
+        .arg("planpaint")
+        .status()?;
+    if !status.success() {
+        return Err("zip creation failed".into());
+    }
+    let size = std::fs::metadata(&zip_path)?.len();
+    println!(
+        "Package created: {} ({:.1} MB)",
+        zip_path.display(),
+        size as f64 / (1024.0 * 1024.0)
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["setup-pdfium"] {
         return setup_pdfium();
     }
+    if args == ["package"] {
+        return package();
+    }
     if args != ["check-deps"] {
-        return Err("usage: cargo xtask <check-deps | setup-pdfium>".into());
+        return Err("usage: cargo xtask <check-deps | setup-pdfium | package>".into());
     }
 
     let output = Command::new("cargo")
