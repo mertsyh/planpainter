@@ -733,11 +733,11 @@ fn main() -> ExitCode {
             PathBuf::from(home).join("PlanPaint")
         }
     };
-    if !root.is_dir() {
-        if let Err(e) = std::fs::create_dir_all(&root) {
-            eprintln!("cannot create root {}: {e}", root.display());
-            return ExitCode::from(2);
-        }
+    if !root.is_dir()
+        && let Err(e) = std::fs::create_dir_all(&root)
+    {
+        eprintln!("cannot create root {}: {e}", root.display());
+        return ExitCode::from(2);
     }
     let root = match root.canonicalize() {
         Ok(r) if r.is_dir() => r,
