@@ -67,6 +67,33 @@ pub use view::{AnalysisInfo, BoxSelect, MAX_OUTLINE_EDGES, RegionView, analyses,
 /// Default memory budget for one render window: 1 GiB.
 pub const DEFAULT_BUDGET_BYTES: u64 = 1 << 30;
 
+/// Memory budget based on physical RAM: 50% of total, clamped to
+/// [512 MiB, 4 GiB]. Falls back to `DEFAULT_BUDGET_BYTES` when the
+/// platform query fails.
+pub fn system_budget_bytes() -> u64 {
+    let fallback = DEFAULT_BUDGET_BYTES;
+    #[cfg(windows)]
+    {
+        use std::process::Command;
+        let out = Command::new("wmic")
+            .args(["computersystem", "get", "TotalPhysicalMemory", "/value"])
+            .output();
+        if let Ok(o) = out {
+            let text = String::from_utf8_lossy(&o.stdout);
+            for line in text.lines() {
+                if let Some(val) = line.strip_prefix("TotalPhysicalMemory=")
+                    && let Ok(bytes) = val.trim().parse::<u64>()
+                {
+                    return (bytes / 2).clamp(512 << 20, 4 << 30);
+                }
+            }
+        }
+        fallback
+    }
+    #[cfg(not(windows))]
+    fallback
+}
+
 /// Margin around a region preview, pixels at the analysis resolution.
 pub const REGION_PREVIEW_MARGIN: u32 = 16;
 

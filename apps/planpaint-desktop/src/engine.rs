@@ -447,7 +447,7 @@ fn run(
                         &barriers,
                         BarrierSource::User,
                         Some(min_area_pt2),
-                        planpaint::DEFAULT_BUDGET_BYTES,
+                        planpaint::system_budget_bytes(),
                     )
                 });
                 match result {
@@ -476,7 +476,7 @@ fn run(
                 generation,
                 dir,
                 page,
-            }) => match engine.painted(&dir, page, None, planpaint::DEFAULT_BUDGET_BYTES) {
+            }) => match engine.painted(&dir, page, None, planpaint::system_budget_bytes()) {
                 Ok(p) => {
                     let (w, h) = (p.image.width(), p.image.height());
                     let data = p.image.data();

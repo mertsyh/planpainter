@@ -15,7 +15,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const BUDGET: u64 = planpaint::DEFAULT_BUDGET_BYTES;
+static BUDGET: std::sync::LazyLock<u64> =
+    std::sync::LazyLock::new(planpaint::system_budget_bytes);
 
 fn decode_png_thumb(bytes: &[u8], max_side: u32) -> Option<egui::ColorImage> {
     let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -1622,7 +1623,7 @@ impl App {
                 false,
                 None,
                 Box::new(move |e: &planpaint::Engine| {
-                    e.delivery_check(&dir, page, BUDGET)
+                    e.delivery_check(&dir, page, *BUDGET)
                         .map(|r| Outcome::Delivery(Box::new(r)))
                         .map_err(|e| e.to_string())
                 }),
@@ -1860,18 +1861,18 @@ impl App {
                 Box::new(move |e: &planpaint::Engine| {
                     if format == 0 {
                         return e
-                            .export_pdf_with(&dir, dpi, &stem, neutral, BUDGET)
+                            .export_pdf_with(&dir, dpi, &stem, neutral, *BUDGET)
                             .map(|r| Outcome::Pdf(Box::new(r)))
                             .map_err(|e| e.to_string());
                     }
                     let dpi = match dpi {
                         Some(d) => d,
                         None => e
-                            .export_dpi(&dir, page, BUDGET)
+                            .export_dpi(&dir, page, *BUDGET)
                             .map_err(|e| e.to_string())?,
                     };
                     let c = e
-                        .compose_layers(&dir, page, Some(dpi), layers, BUDGET)
+                        .compose_layers(&dir, page, Some(dpi), layers, *BUDGET)
                         .map_err(|e| e.to_string())?;
                     let fmt = if format == 1 {
                         ExportFormat::Png
