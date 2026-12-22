@@ -192,7 +192,14 @@ The maintainer started the GUI before Phase 5 (D-025 amendment, 2026-12-21). Pla
   - [x] G6.4 (2026-12-22) Conflict handling: on write errors containing "revision" or "lock", reload studio and update known mtime so the user sees the current state.
   - [x] G6.5 (2026-12-22) Agent tab: "⚡ Agent" in the left panel; shows ready-to-copy MCP connection commands/JSON for Claude Code, Claude Desktop and Cursor; agent permission summary.
   - [x] G6.6 (2026-12-22) Maintainer walkthrough: CLI paint on frej-test, desktop picked up external change within 500 ms, region painted and visible live.
-- **G7**: see the plan; tasks are added when the phase starts.
+- **G7 — Hardening and packaging** (started 2026-12-22):
+  - [x] G7.1 (2026-12-22) Release profile: LTO thin, codegen-units=1, strip, panic=abort, opt-level=z. Desktop 18→8.7 MB, CLI 5→2.6 MB, MCP 5.4→2.7 MB.
+  - [x] G7.2 (2026-12-22) Dynamic memory budget: `system_budget_bytes()` queries physical RAM via wmic, returns 50% clamped to [512 MiB, 4 GiB]. Desktop and engine use it.
+  - [x] G7.3 (2026-12-22) Stability: `catch_unwind` on engine Cmd::Run tasks; `desktop.lock` with PID for single-instance; clean shutdown in Drop.
+  - [x] G7.4 (2026-12-22) Dynamic tile cache: MAX_TILES computed from system budget, clamped [64, 512].
+  - [x] G7.5 (2026-12-22) Exe icon and version: winresource embeds planpaint.ico and metadata.
+  - [x] G7.6 (2026-12-22) Portable zip: `cargo xtask package` builds release and creates 9.9 MB zip with all binaries + pdfium.dll.
+  - [x] G7.7 (2026-12-22) CI: release.yml workflow (tag→GitHub Release), binary size tracking in ci.yml.
 
 ## Task reporting format
 
