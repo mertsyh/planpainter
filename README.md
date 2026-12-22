@@ -1,59 +1,157 @@
-# PlanPaint Engine
+<p align="center">
+  <img src="apps/planpaint-desktop/assets/planpaint.ico" width="80" alt="PlanPaint icon"/>
+</p>
 
-**PlanPaint Engine** is an open-source, local-first engine for coloring and materializing architectural plan documents. It is designed to be usable both by people and by AI agents through stable interfaces.
+<h1 align="center">PlanPaint</h1>
 
-The initial focus is high-quality coloring of PDF-based architectural floor plans while preserving original linework, labels, dimensions, furniture, and other drawing details.
+<p align="center">
+  <strong>Mimari plan boyama motoru</strong><br>
+  PDF planlarini renklendirin, malzeme dokular atayin, tek tikla disari aktarin.
+</p>
 
-> Status: pre-development / specification stage. This repository is a project blueprint, not a claim that the implementation already exists.
+<p align="center">
+  <a href="#kurulum"><img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Windows"/></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%2FApache--2.0-green?style=flat-square" alt="License"/></a>
+  <img src="https://img.shields.io/badge/rust-1.88+-orange?style=flat-square&logo=rust" alt="Rust 1.88+"/>
+  <img src="https://img.shields.io/badge/status-alpha-yellow?style=flat-square" alt="Alpha"/>
+</p>
 
-## Project principles
+---
 
-- **Local-first:** core image processing works locally; cloud AI is optional.
-- **Agent-agnostic:** no coding agent or AI provider owns the architecture.
-- **Headless-first:** CLI and machine interfaces are first-class; a desktop GUI can be added without rewriting the core.
-- **Quality-first:** masks, boundaries, line preservation, reproducibility, and export fidelity take priority over premature optimization.
-- **Modular:** PDF handling, vision, rendering, storage, interfaces, and automation have explicit boundaries.
-- **Open source:** public APIs, file formats, tests, and contribution practices should be documented.
-- **Human-correctable:** uncertain detections must be inspectable and correctable; the system must not silently paint ambiguous regions.
+<!--
+  Ekran goruntuleri ve GIF'ler icin:
+  assets/screenshots/ klasorune ekleyin, asagidaki yorumlari acin.
+-->
 
-## Current intended workflow
+<!-- <p align="center">
+  <img src="assets/screenshots/demo.gif" width="720" alt="PlanPaint demo"/>
+</p> -->
 
-1. Import a PDF.
-2. Render page(s) to a working raster representation.
-3. Detect candidate regions and protected drawing elements.
-4. Present compact region metadata to an AI agent or a human.
-5. Assign colors/materials to selected regions.
-6. Render material overlays while protecting linework and objects.
-7. Validate the result.
-8. Export PNG/TIFF and a PDF that preserves original content where technically possible.
+## Ne yapar?
 
-## Documentation
+PlanPaint, PDF formatindaki mimari kat planlarini acip bolgeleri otomatik algilar, renk veya malzeme (ahsap, mermer, fayans vb.) atayarak profesyonel sunuma hazir ciktilar uretir.
 
-Contributors and coding agents: start with the canonical reading list in [AI workflow](docs/AI_WORKFLOW.md) §1.
+```
+PDF yukle  -->  Bolgeleri algila  -->  Renk/malzeme ata  -->  PNG/PDF disa aktar
+```
 
-- [Command-line usage](docs/CLI.md)
-- [MCP server for agents](docs/MCP.md)
-- [Project status](docs/PROJECT_STATUS.md)
-- [Project specification](docs/PROJECT_SPEC.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Roadmap](docs/ROADMAP.md)
-- [Architecture decisions](docs/DECISIONS.md)
-- [Task board](docs/TASKS.md)
-- [AI workflow](docs/AI_WORKFLOW.md)
-- [File formats](docs/FILE_FORMATS.md)
-- [Quality and testing](docs/QUALITY_AND_TESTING.md)
-- [Technical review (pre-Phase 0)](docs/TECHNICAL_REVIEW.md)
-- [Contributing](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
+### Ozellikler
 
-## Repository status
+| | |
+|---|---|
+| **Otomatik bolge algilama** | Odalari, merdivenleri, mobilyalari ve duvarlari otomatik tanir |
+| **Duz renk & malzeme boyama** | Tek renk veya gercekci doku (ahsap, mermer, fayans, beton...) |
+| **Cizgi koruma** | Boyama sirasinda orijinal cizgiler, yazilar ve olculer korunur |
+| **PDF & PNG/TIFF disa aktarma** | Kaydetme dialogu ile istediginiz konuma |
+| **Stil sistemi** | Onceden tanimli profiller ile tek tikla tum plani boyayin |
+| **Geri al / Yinele** | Sinursiz undo/redo gecmisi |
+| **MCP sunucusu** | AI ajanlar icin standart MCP arayuzu |
+| **Tamamen yerel** | Bulut baglantisi gerektirmez, verileriniz sizde kalir |
 
-The initial implementation should not begin until the open decisions in `docs/DECISIONS.md` have been reviewed and the Phase 0 architecture spike has validated the highest-risk technical assumptions.
+## Kurulum
 
-## License
+### Gereksinimler
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option (D-010).
+- **Rust 1.88+** &mdash; [rustup.rs](https://rustup.rs)
+- **PDFium** &mdash; PDF acma icin gerekli (`pdfium.dll`)
+  - [PDFium releases](https://github.com/nicokoch/pdfium-lib/releases) sayfasindan indirin
+  - `pdfium.dll` dosyasini uygulama ile ayni klasore koyun veya `PLANPAINT_PDFIUM_DLL` ortam degiskenini ayarlayin
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+### Derleme ve calistirma
 
-Third-party components keep their own licenses. In particular, PDFium binaries are not part of this repository and carry their own notices (see `spikes/pdfium-render/RESULTS.md`).
+```bash
+# Repoyu klonlayin
+git clone https://github.com/mertsyh/planpainter.git
+cd planpainter
+
+# Desktop uygulamasini derleyin ve calistirin
+cargo run --release -p planpaint-desktop
+```
+
+### Hizli baslangic (CLI)
+
+```bash
+# Proje olustur
+planpaint create proje-adi plan.pdf
+
+# Bolgeleri analiz et
+planpaint analyze proje-adi
+
+# Bir bolgeyi boya
+planpaint paint proje-adi --region 5 --color "#E0B080"
+
+# Disa aktar
+planpaint export proje-adi --format pdf
+```
+
+## Mimari
+
+```
+apps/
+  planpaint-desktop   Masaustu uygulamasi (egui + wgpu)
+  planpaint-cli       Komut satiri araci
+  planpaint-mcp       AI ajanlar icin MCP sunucusu
+
+crates/
+  planpaint           Ana facade — public API
+  planpaint-domain    Is kurallari, tip tanimlari
+  planpaint-vision    Goruntu analizi, bolge algilama
+  planpaint-raster    Piksel islemleri, boya birlestirme
+  planpaint-store-fs  Dosya sistemi deposu
+  planpaint-pdf-*     PDF okuma ve yazma
+```
+
+Bagimliliklar her zaman iceriye dogru akar — domain katmani hicbir dis kutupaneye bagimli degildir.
+
+## Desteklenen malzemeler
+
+Klasorden toplu icerik aktarimi ile istediginiz dokuyu ekleyebilirsiniz. Ornek kategoriler:
+
+| Kategori | Ornek |
+|----------|-------|
+| Ahsap | Mese, Ceviz, Kayun, Bambu |
+| Fayans | Kare, Metro, Mozaik |
+| Mermer | Beyaz, Gri, Siyah |
+| Beton | Duz, Cilali |
+| Tugla | Kirmizi, Krem |
+| Metal | Celik, Bakir |
+| Deri, Kumas, Tas, Terrazzo... | |
+
+> Tum malzemeler [ambientCG](https://ambientcg.com) kaynaklarindan CC0 lisanslidir.
+
+## Ekran goruntuleri
+
+<!--
+  Asagidaki alana ekran goruntuleri ekleyin:
+
+  ![Plan yukleme](assets/screenshots/import.png)
+  ![Boyama](assets/screenshots/painting.png)
+  ![Disa aktarma](assets/screenshots/export.png)
+-->
+
+> Ekran goruntuleri yaklnda eklenecek. Uygulamayi derleyip kendiniz deneyebilirsiniz!
+
+## Katkida bulunma
+
+Katki rehberi icin [CONTRIBUTING.md](CONTRIBUTING.md) dosyasina bakin.
+
+```bash
+# Testleri calistirin
+cargo test --workspace
+
+# Lint kontrolu
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## Lisans
+
+Iki lisanstan birini secebilirsiniz:
+
+- [MIT](LICENSE-MIT)
+- [Apache License 2.0](LICENSE-APACHE)
+
+---
+
+<p align="center">
+  <sub>Rust ile yazildi</sub>
+</p>
