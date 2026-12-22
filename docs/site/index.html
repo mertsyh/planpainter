@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plan Painter</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --bg:#ffffff;--surface:#f5f5f3;--glass:rgba(0,0,0,.03);
+  --fg:#1a1a1a;--muted:#6b6b78;--dim:#b0b0b8;
+  --accent:#1a1a1a;--accent-soft:#e8e8e4;
+  --hairline:rgba(0,0,0,.08);
+  --display:'Space Grotesk',sans-serif;
+  --mono:'JetBrains Mono',monospace;
+}
+html{scroll-behavior:auto}
+body{background:var(--bg);color:var(--fg);font-family:var(--display);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+::selection{background:#1a1a1a;color:#fff}
+a{color:inherit;text-decoration:none}
+
+/* nav */
+nav{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:100;
+  background:rgba(255,255,255,.8);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+  border:1px solid var(--hairline);border-radius:40px;padding:8px 8px 8px 24px;
+  display:flex;align-items:center;gap:24px}
+nav .mark{font-weight:700;font-size:.9rem;letter-spacing:-.02em;white-space:nowrap}
+nav .links{display:flex;gap:20px;font-size:.8rem;color:var(--muted)}
+nav .links a{transition:color .2s}nav .links a:hover{color:var(--fg)}
+.btn-pill{background:var(--fg);color:#fff;padding:8px 20px;border-radius:40px;font-size:.8rem;font-weight:700;letter-spacing:.02em;transition:transform .2s,box-shadow .2s;display:inline-block}
+.btn-pill:hover{transform:scale(1.04);box-shadow:0 4px 20px rgba(0,0,0,.15)}
+
+/* hero */
+.hero{height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;text-align:center;padding:0 24px}
+.hero .tag{font-family:var(--mono);font-size:.7rem;color:var(--muted);letter-spacing:.1em;text-transform:uppercase;margin-bottom:20px}
+.hero h1{font-size:clamp(3rem,8vw,7rem);font-weight:700;letter-spacing:-.04em;line-height:.95}
+.hero .sub{color:var(--muted);font-size:clamp(.95rem,1.5vw,1.15rem);margin-top:20px;max-width:420px;line-height:1.6}
+.hero .cta-row{margin-top:36px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;justify-content:center}
+.hero .meta{font-family:var(--mono);font-size:.7rem;color:var(--dim);margin-top:14px;letter-spacing:.04em}
+.btn-ghost{border:1px solid var(--hairline);color:var(--muted);padding:8px 20px;border-radius:40px;font-size:.8rem;font-weight:500;transition:border-color .2s,color .2s;display:inline-block}
+.btn-ghost:hover{border-color:var(--fg);color:var(--fg)}
+
+.scroll-line{position:absolute;bottom:0;left:50%;width:1px;height:60px;background:linear-gradient(to bottom,transparent,var(--dim))}
+
+/* plan reveal section */
+.plan-reveal{position:relative;height:200vh;background:#fff}
+.plan-sticky{position:relative;height:100vh;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.plan-frame{position:relative;width:min(1000px,92vw);aspect-ratio:1.294;overflow:hidden;background:#fff}
+.plan-frame img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.plan-frame .after{clip-path:inset(0 100% 0 0)}
+.plan-divider{position:absolute;top:0;bottom:0;width:2px;background:#1a1a1a;z-index:3;left:0%;box-shadow:0 0 8px rgba(0,0,0,.12)}
+.plan-divider::before,.plan-divider::after{content:'';position:absolute;left:50%;transform:translateX(-50%);width:28px;height:28px;border-radius:50%;background:#1a1a1a;border:3px solid #fff}
+.plan-divider::before{top:20px}
+.plan-divider::after{bottom:20px}
+.plan-label{position:absolute;bottom:20px;font-family:var(--mono);font-size:.65rem;letter-spacing:.08em;text-transform:uppercase;padding:6px 14px;border-radius:20px;background:rgba(255,255,255,.85);backdrop-filter:blur(8px);border:1px solid var(--hairline);color:var(--muted)}
+.plan-label.left{left:20px}
+.plan-label.right{right:20px;color:var(--fg);font-weight:600}
+
+/* sections */
+.wrap{max-width:1100px;margin:0 auto;padding:0 32px}
+section{padding:140px 0 100px}
+.section-tag{font-family:var(--mono);font-size:.65rem;color:var(--dim);letter-spacing:.12em;text-transform:uppercase;margin-bottom:16px}
+section h2{font-size:clamp(1.8rem,3.5vw,2.8rem);font-weight:700;letter-spacing:-.03em;line-height:1.1;max-width:560px}
+section .sub{color:var(--muted);font-size:1rem;margin-top:16px;max-width:480px;line-height:1.65}
+
+/* features */
+.bento{display:grid;grid-template-columns:1fr 1fr 1fr;gap:1px;margin-top:48px;background:var(--hairline);border-radius:16px;overflow:hidden}
+.bento-card{background:var(--surface);padding:36px 32px;opacity:0;transform:translateY(20px)}
+.bento-card:first-child{grid-row:span 2}
+.bento-card .num{font-family:var(--mono);font-size:.65rem;color:var(--dim);letter-spacing:.08em;margin-bottom:12px}
+.bento-card strong{display:block;font-size:1.05rem;letter-spacing:-.01em;margin-bottom:8px}
+.bento-card span{font-size:.88rem;color:var(--muted);line-height:1.6}
+
+/* agent */
+.agent-row{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:40px}
+.agent-box{background:var(--surface);border:1px solid var(--hairline);border-radius:12px;padding:24px;opacity:0;transform:translateY(20px)}
+.agent-box .name{font-size:.85rem;font-weight:700;margin-bottom:12px;display:flex;align-items:center;gap:8px}
+.agent-box .name::before{content:'';width:6px;height:6px;border-radius:50%;background:#34d399}
+.agent-box code{font-family:var(--mono);font-size:.72rem;color:var(--muted);line-height:1.7;word-break:break-all}
+
+/* perf */
+.perf-grid{display:grid;grid-template-columns:1fr 1fr;gap:24px 48px;margin-top:48px}
+.perf-item{opacity:0;transform:translateY(16px)}
+.perf-item .metric{font-size:clamp(2rem,4vw,3.2rem);font-weight:700;letter-spacing:-.03em;color:var(--fg)}
+.perf-item .label{font-family:var(--mono);font-size:.72rem;color:var(--muted);letter-spacing:.04em;margin-top:4px}
+
+/* cta */
+.cta-end{text-align:center;padding:160px 0;position:relative}
+.cta-end h2{font-size:clamp(2rem,4vw,3.4rem);font-weight:700;letter-spacing:-.04em}
+.cta-end p{color:var(--muted);margin:16px auto 40px;max-width:360px;font-size:1rem}
+.cta-end .btn-pill{font-size:1rem;padding:14px 40px}
+
+footer{border-top:1px solid var(--hairline);padding:32px 0;text-align:center}
+footer span{font-family:var(--mono);font-size:.7rem;color:var(--dim);letter-spacing:.04em}
+footer a{color:var(--muted);transition:color .2s}footer a:hover{color:var(--fg)}
+
+@media(max-width:768px){
+  nav .links{display:none}
+  .bento{grid-template-columns:1fr}
+  .bento-card:first-child{grid-row:auto}
+  .agent-row{grid-template-columns:1fr}
+  .perf-grid{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+
+<nav>
+  <span class="mark">PlanPaint</span>
+  <div class="links">
+    <a href="#features">Features</a>
+    <a href="#agents">Agents</a>
+    <a href="https://github.com/mertsyh/planpainter">Source</a>
+  </div>
+  <a class="btn-pill" href="https://github.com/mertsyh/planpainter/releases/latest">Download</a>
+</nav>
+
+<section class="hero">
+  <div class="tag">architectural plan painting engine</div>
+  <h1>Paint your<br>plans.</h1>
+  <p class="sub">PDF floor plans in, colored and textured plans out. Detect regions, assign materials, export.</p>
+  <div class="cta-row">
+    <a class="btn-pill" href="https://github.com/mertsyh/planpainter/releases/latest">Download for Windows</a>
+    <a class="btn-ghost" href="https://github.com/mertsyh/planpainter">View source</a>
+  </div>
+  <div class="meta">Windows &middot; ~10 MB &middot; No installer</div>
+  <div class="scroll-line"></div>
+</section>
+
+<!-- BEFORE / AFTER scroll reveal -->
+<div class="plan-reveal" id="planReveal">
+  <div class="plan-sticky" id="planSticky">
+    <div class="plan-frame" id="planFrame">
+      <img src="plan-before.png" alt="Floor plan — before" class="before">
+      <img src="plan-painted.png" alt="Floor plan — painted" class="after" id="planAfter">
+      <div class="plan-divider" id="planDivider"></div>
+      <div class="plan-label left">Before</div>
+      <div class="plan-label right">After</div>
+    </div>
+  </div>
+</div>
+
+<section id="features">
+  <div class="wrap">
+    <div class="section-tag">01 &mdash; Capabilities</div>
+    <h2>Everything stays where the architect drew it</h2>
+    <p class="sub">Reads PDF vectors directly. No image tracing, no guessing.</p>
+    <div class="bento">
+      <div class="bento-card">
+        <div class="num">01</div>
+        <strong>Region detection</strong>
+        <span>Rooms, stairs, walls, furniture, fixtures &mdash; found from the PDF vector paths. Every enclosed shape becomes a paintable region.</span>
+      </div>
+      <div class="bento-card">
+        <div class="num">02</div>
+        <strong>Real-scale textures</strong>
+        <span>Wood, marble, tile, concrete at their actual physical dimensions.</span>
+      </div>
+      <div class="bento-card">
+        <div class="num">03</div>
+        <strong>Style profiles</strong>
+        <span>One click paints every surface in a consistent material palette.</span>
+      </div>
+      <div class="bento-card">
+        <div class="num">04</div>
+        <strong>Lines preserved</strong>
+        <span>Drawing lines, text, dimensions and hatches stay intact over paint.</span>
+      </div>
+      <div class="bento-card">
+        <div class="num">05</div>
+        <strong>Fully local</strong>
+        <span>No cloud, no account, no telemetry. Files never leave your machine.</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="agents">
+  <div class="wrap">
+    <div class="section-tag">02 &mdash; AI Agents</div>
+    <h2>26 MCP tools over stdio</h2>
+    <p class="sub">An agent analyzes the plan, decides what every region is, paints it, checks quality, exports. One command to connect.</p>
+    <div class="agent-row">
+      <div class="agent-box">
+        <div class="name">Claude Code</div>
+        <code>claude mcp add planpaint -- planpaint-mcp</code>
+      </div>
+      <div class="agent-box">
+        <div class="name">Claude Desktop</div>
+        <code>claude mcp add planpaint --client claude-desktop -- planpaint-mcp</code>
+      </div>
+      <div class="agent-box">
+        <div class="name">Codex</div>
+        <code>codex mcp add planpaint -- planpaint-mcp</code>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="perf">
+  <div class="wrap">
+    <div class="section-tag">03 &mdash; Speed</div>
+    <h2>Near-instant painting</h2>
+    <p class="sub">Single-threaded Rust. No GPU required.</p>
+    <div class="perf-grid">
+      <div class="perf-item"><div class="metric">~1s</div><div class="label">Analyze &middot; A1 plan at 150 dpi</div></div>
+      <div class="perf-item"><div class="metric">&lt;100ms</div><div class="label">Paint &middot; batch solid fill</div></div>
+      <div class="perf-item"><div class="metric">~120ms</div><div class="label">Export PNG &middot; 300 dpi</div></div>
+      <div class="perf-item"><div class="metric">~7s</div><div class="label">Export PDF &middot; vector overlay</div></div>
+    </div>
+  </div>
+</section>
+
+<section class="cta-end">
+  <div class="wrap">
+    <h2>Download, unzip, run.</h2>
+    <p>That's it. No installer, no sign-up.</p>
+    <a class="btn-pill" href="https://github.com/mertsyh/planpainter/releases/latest">Download for Windows</a>
+    <div class="meta" style="margin-top:16px">MIT / Apache 2.0 &middot; ~10 MB</div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>Built with Rust &middot; <a href="https://github.com/mertsyh/planpainter">GitHub</a> &middot; MIT / Apache 2.0</span>
+  </div>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/gsap.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/ScrollTrigger.min.js"></script>
+<script>
+gsap.registerPlugin(ScrollTrigger);
+
+/* hero text reveal */
+gsap.from('.hero .tag',{opacity:0,y:20,duration:1,delay:.2,ease:'power3.out'});
+gsap.from('.hero h1',{opacity:0,y:40,duration:1.2,delay:.4,ease:'power3.out'});
+gsap.from('.hero .sub',{opacity:0,y:20,duration:1,delay:.7,ease:'power3.out'});
+gsap.from('.hero .cta-row',{opacity:0,y:20,duration:1,delay:.9,ease:'power3.out'});
+gsap.from('.hero .meta',{opacity:0,duration:1,delay:1.1,ease:'power3.out'});
+
+/* plan before/after wipe */
+var planTL=gsap.timeline({
+  scrollTrigger:{
+    trigger:'#planReveal',
+    start:'top top',
+    end:'bottom bottom',
+    scrub:1,
+    pin:'#planSticky',
+    pinSpacing:false
+  }
+});
+
+planTL.fromTo('#planAfter',
+  {clipPath:'inset(0 100% 0 0)'},
+  {clipPath:'inset(0 0% 0 0)',duration:1,ease:'none'})
+  .fromTo('#planDivider',
+  {left:'0%'},
+  {left:'100%',duration:1,ease:'none'},'<');
+
+/* section reveals */
+gsap.utils.toArray('.section-tag, section h2, section .sub').forEach(function(el){
+  gsap.from(el,{opacity:0,y:28,duration:.9,ease:'power3.out',
+    scrollTrigger:{trigger:el,start:'top 88%',once:true}});
+});
+
+/* bento cards */
+ScrollTrigger.batch('.bento-card',{
+  onEnter:function(batch){gsap.to(batch,{opacity:1,y:0,duration:.7,stagger:.08,ease:'power2.out'})},
+  start:'top 85%',once:true
+});
+
+/* agent boxes */
+ScrollTrigger.batch('.agent-box',{
+  onEnter:function(batch){gsap.to(batch,{opacity:1,y:0,duration:.7,stagger:.1,ease:'power2.out'})},
+  start:'top 85%',once:true
+});
+
+/* perf numbers */
+ScrollTrigger.batch('.perf-item',{
+  onEnter:function(batch){gsap.to(batch,{opacity:1,y:0,duration:.8,stagger:.12,ease:'power2.out'})},
+  start:'top 88%',once:true
+});
+
+/* cta */
+gsap.from('.cta-end h2',{opacity:0,y:30,duration:1,ease:'power3.out',scrollTrigger:{trigger:'.cta-end',start:'top 80%',once:true}});
+gsap.from('.cta-end p',{opacity:0,y:20,duration:1,delay:.15,ease:'power3.out',scrollTrigger:{trigger:'.cta-end',start:'top 80%',once:true}});
+gsap.from('.cta-end .btn-pill',{opacity:0,y:16,duration:1,delay:.3,ease:'power3.out',scrollTrigger:{trigger:'.cta-end',start:'top 80%',once:true}});
+</script>
+</body>
+</html>
