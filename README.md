@@ -77,6 +77,19 @@ The zip (~10 MB) contains everything: desktop app, CLI, MCP server, and PDFium.
 
 No installer, no runtime dependencies, no cloud connection. Unzip and run.
 
+### Performance
+
+Measured on a typical workstation (single-threaded, release build):
+
+| Operation | Small plan (3 KB) | A4 plan (180 KB) | A1 plan (7.6 MB) |
+|-----------|-------------------|-------------------|-------------------|
+| Analyze (150 dpi) | ~1 s | ~0.9 s | ~0.9 s |
+| Paint (solid, batch) | <100 ms | <100 ms | <100 ms |
+| Export PNG (300 dpi) | <100 ms | <100 ms | ~120 ms |
+| Export PDF | — | — | ~7 s |
+
+Analysis is the heaviest step — it renders the PDF and runs region detection. Painting and PNG export are near-instant. PDF export re-renders at 300 dpi and embeds the overlay, so it scales with page size.
+
 ### Build from source
 
 <details>
