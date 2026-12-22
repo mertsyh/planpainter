@@ -10,7 +10,12 @@ use eframe::egui::{self, Color32, Pos2, Rect, Vec2, pos2, vec2};
 use std::collections::HashMap;
 
 /// Most drawing tiles kept on the GPU (512² RGBA: 1 MiB each).
-const MAX_TILES: usize = 192;
+/// Half the system memory budget, clamped to [64, 512].
+static MAX_TILES: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    let budget = planpaint::system_budget_bytes();
+    let bytes_per_tile: u64 = (TILE as u64) * (TILE as u64) * 4;
+    ((budget / 2) / bytes_per_tile).clamp(64, 512) as usize
+});
 
 /// Page points to screen points: `screen = origin + page · scale`.
 #[derive(Clone, Copy, Debug)]
@@ -225,7 +230,7 @@ impl Tiles {
             }
         }
         // Evict the least recently used tiles above the cap (never level 0).
-        if self.map.len() > MAX_TILES {
+        if self.map.len() > *MAX_TILES {
             let mut old: Vec<(u64, TileKey)> = self
                 .map
                 .iter()
@@ -233,7 +238,7 @@ impl Tiles {
                 .map(|(k, t)| (t.used, *k))
                 .collect();
             old.sort();
-            let excess = self.map.len() - MAX_TILES;
+            let excess = self.map.len() - *MAX_TILES;
             for (_, k) in old.into_iter().take(excess) {
                 self.map.remove(&k);
             }
