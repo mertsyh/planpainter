@@ -9,9 +9,87 @@ use std::collections::BTreeSet;
 
 const SHAPE: Color32 = Color32::from_rgb(0, 150, 140);
 const SHAPE_SELECTED: Color32 = Color32::from_rgb(0, 200, 255);
+pub(super) const SHAPE_SELECTED_PUB: Color32 = SHAPE_SELECTED;
 const BAD: Color32 = Color32::from_rgb(220, 50, 50);
 /// Snap distance, screen points.
 const SNAP: f32 = 8.0;
+
+/// Apply a resize handle drag: returns the new `[x0, y0, x1, y1]`.
+pub(super) fn apply_handle(
+    handle: Handle,
+    original: [f64; 4],
+    _start: [f64; 2],
+    cur: [f64; 2],
+    keep_ratio: bool,
+) -> [f64; 4] {
+    let [ox0, oy0, ox1, oy1] = original;
+    let (mut x0, mut y0, mut x1, mut y1) = (ox0, oy0, ox1, oy1);
+    match handle {
+        Handle::TopLeft => {
+            x0 = cur[0];
+            y0 = cur[1];
+        }
+        Handle::Top => y0 = cur[1],
+        Handle::TopRight => {
+            x1 = cur[0];
+            y0 = cur[1];
+        }
+        Handle::Right => x1 = cur[0],
+        Handle::BottomRight => {
+            x1 = cur[0];
+            y1 = cur[1];
+        }
+        Handle::Bottom => y1 = cur[1],
+        Handle::BottomLeft => {
+            x0 = cur[0];
+            y1 = cur[1];
+        }
+        Handle::Left => x0 = cur[0],
+    }
+    if keep_ratio {
+        let ow = ox1 - ox0;
+        let oh = oy1 - oy0;
+        if ow > 1e-6 && oh > 1e-6 {
+            let ratio = ow / oh;
+            let nw = (x1 - x0).abs();
+            let nh = (y1 - y0).abs();
+            let new_ratio = nw / nh.max(1e-6);
+            if new_ratio > ratio {
+                let target_w = nh * ratio;
+                match handle {
+                    Handle::TopLeft | Handle::BottomLeft | Handle::Left => x0 = x1 - target_w.copysign(x1 - x0),
+                    _ => x1 = x0 + target_w.copysign(x1 - x0),
+                }
+            } else {
+                let target_h = nw / ratio;
+                match handle {
+                    Handle::TopLeft | Handle::TopRight | Handle::Top => y0 = y1 - target_h.copysign(y1 - y0),
+                    _ => y1 = y0 + target_h.copysign(y1 - y0),
+                }
+            }
+        }
+    }
+    [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
+}
+
+/// Translate a geometry by `(dx, dy)` page points.
+pub(super) fn translate_geometry(
+    g: &ShapeGeometry,
+    dx: f64,
+    dy: f64,
+) -> ShapeGeometry {
+    match g {
+        ShapeGeometry::Rect { x0, y0, x1, y1 } => ShapeGeometry::Rect {
+            x0: x0 + dx,
+            y0: y0 + dy,
+            x1: x1 + dx,
+            y1: y1 + dy,
+        },
+        ShapeGeometry::Polygon { points } => ShapeGeometry::Polygon {
+            points: points.iter().map(|p| [p[0] + dx, p[1] + dy]).collect(),
+        },
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Shapes {
@@ -23,6 +101,43 @@ pub(super) struct Shapes {
     pub(super) polygon: Vec<[f64; 2]>,
     /// Inspector fields of the single selected shape.
     form: Option<Form>,
+    /// Active drag: moving selected shapes.
+    pub(super) drag: Option<ShapeDrag>,
+    /// Active drag: resizing a rectangle via a handle.
+    pub(super) resize: Option<RectResize>,
+    /// Active drag: moving a polygon vertex.
+    pub(super) vertex_drag: Option<VertexDrag>,
+}
+
+/// Which handle of a rectangle is being dragged.
+#[derive(Clone, Copy)]
+pub(super) enum Handle {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+}
+
+pub(super) struct ShapeDrag {
+    pub(super) start_page: [f64; 2],
+    pub(super) originals: Vec<(u32, ShapeGeometry)>,
+}
+
+pub(super) struct RectResize {
+    pub(super) id: u32,
+    pub(super) handle: Handle,
+    pub(super) original: [f64; 4],
+    pub(super) start_page: [f64; 2],
+}
+
+pub(super) struct VertexDrag {
+    pub(super) id: u32,
+    pub(super) vertex_idx: usize,
+    pub(super) original_points: Vec<[f64; 2]>,
 }
 
 struct Form {
@@ -67,6 +182,9 @@ fn lock_angle(from: [f64; 2], to: [f64; 2]) -> [f64; 2] {
     [from[0] + len * a.cos(), from[1] + len * a.sin()]
 }
 
+/// Screen-space handle radius.
+const HANDLE_R: f32 = 5.0;
+
 impl Shapes {
     /// The topmost shape at page point `p`.
     pub(super) fn hit(&self, p: [f64; 2]) -> Option<u32> {
@@ -94,6 +212,111 @@ impl Shapes {
         self.form = None;
     }
 
+    /// Test if `screen_pos` is on a resize handle of the single selected
+    /// rectangle; returns `(shape_id, handle, bbox [x0,y0,x1,y1])`.
+    pub(super) fn hit_handle(
+        &self,
+        screen_pos: Pos2,
+        cam: &super::Camera,
+    ) -> Option<(u32, Handle, [f64; 4])> {
+        if self.selected.len() != 1 {
+            return None;
+        }
+        let id = *self.selected.first()?;
+        let s = self.get(id)?;
+        if s.kind != "rect" {
+            return None;
+        }
+        let b = s.bbox_pt;
+        let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        let handles: [(Handle, [f64; 2]); 8] = [
+            (Handle::TopLeft, [b[0], b[1]]),
+            (Handle::Top, [cx, b[1]]),
+            (Handle::TopRight, [b[2], b[1]]),
+            (Handle::Right, [b[2], cy]),
+            (Handle::BottomRight, [b[2], b[3]]),
+            (Handle::Bottom, [cx, b[3]]),
+            (Handle::BottomLeft, [b[0], b[3]]),
+            (Handle::Left, [b[0], cy]),
+        ];
+        for (h, pt) in &handles {
+            if cam.to_screen(*pt).distance(screen_pos) <= HANDLE_R + 3.0 {
+                return Some((id, *h, b));
+            }
+        }
+        None
+    }
+
+    /// Test if `screen_pos` is on a polygon vertex of the single selected
+    /// polygon; returns `(shape_id, vertex_index, all_points)`.
+    pub(super) fn hit_vertex(
+        &self,
+        screen_pos: Pos2,
+        cam: &super::Camera,
+    ) -> Option<(u32, usize, Vec<[f64; 2]>)> {
+        if self.selected.len() != 1 {
+            return None;
+        }
+        let id = *self.selected.first()?;
+        let s = self.get(id)?;
+        if s.kind != "polygon" {
+            return None;
+        }
+        for (i, pt) in s.points.iter().enumerate() {
+            if cam.to_screen(*pt).distance(screen_pos) <= HANDLE_R + 3.0 {
+                return Some((id, i, s.points.clone()));
+            }
+        }
+        None
+    }
+
+    /// Test if `screen_pos` is near a polygon edge; returns
+    /// `(shape_id, insert_index, insertion_point)`.
+    pub(super) fn hit_edge(
+        &self,
+        screen_pos: Pos2,
+        cam: &super::Camera,
+    ) -> Option<(u32, usize, [f64; 2])> {
+        if self.selected.len() != 1 {
+            return None;
+        }
+        let id = *self.selected.first()?;
+        let s = self.get(id)?;
+        if s.kind != "polygon" || s.points.len() < 3 {
+            return None;
+        }
+        let n = s.points.len();
+        let mut best: Option<(f32, usize, [f64; 2])> = None;
+        for i in 0..n {
+            let a = cam.to_screen(s.points[i]);
+            let b = cam.to_screen(s.points[(i + 1) % n]);
+            let ab = b - a;
+            let t = ((screen_pos - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+            let closest = a + ab * t;
+            let d = screen_pos.distance(closest);
+            if d <= SNAP && best.as_ref().is_none_or(|(bd, _, _)| d < *bd) {
+                let page_pt = [
+                    s.points[i][0] + (s.points[(i + 1) % n][0] - s.points[i][0]) * t as f64,
+                    s.points[i][1] + (s.points[(i + 1) % n][1] - s.points[i][1]) * t as f64,
+                ];
+                best = Some((d, (i + 1) % (n + 1), page_pt));
+            }
+        }
+        best.map(|(_, idx, pt)| (id, idx, pt))
+    }
+
+    /// Cancel any in-progress drag.
+    pub(super) fn cancel_drag(&mut self) {
+        self.drag = None;
+        self.resize = None;
+        self.vertex_drag = None;
+    }
+
+    /// Whether any drag is active.
+    pub(super) fn dragging(&self) -> bool {
+        self.drag.is_some() || self.resize.is_some() || self.vertex_drag.is_some()
+    }
+
     pub(super) fn reload(&mut self, dir: &std::path::Path, page: usize) {
         let mut list = planpaint::shapes(dir, Some(page)).unwrap_or_default();
         list.sort_by_key(|s| (s.z_order, s.id));
@@ -118,6 +341,8 @@ impl Shapes {
     }
 
     /// Draws every shape; selected ones brighter, protected ones dashed.
+    /// For the single selected rectangle, draws 8 resize handles.
+    /// For the single selected polygon, draws vertex circles.
     pub(super) fn draw(&self, painter: &egui::Painter, p: &Project) {
         for s in &self.list {
             let pts: Vec<Pos2> = s.points.iter().map(|&q| p.cam.to_screen(q)).collect();
@@ -135,7 +360,40 @@ impl Shapes {
                     Stroke::new(if selected { 2.5 } else { 1.5 }, colour),
                 ));
             }
-            if selected {
+            if selected && self.selected.len() == 1 {
+                if s.kind == "rect" {
+                    let b = s.bbox_pt;
+                    let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+                    for pt in [
+                        [b[0], b[1]],
+                        [cx, b[1]],
+                        [b[2], b[1]],
+                        [b[2], cy],
+                        [b[2], b[3]],
+                        [cx, b[3]],
+                        [b[0], b[3]],
+                        [b[0], cy],
+                    ] {
+                        let sp = p.cam.to_screen(pt);
+                        painter.rect_filled(
+                            Rect::from_center_size(sp, vec2(HANDLE_R * 2.0, HANDLE_R * 2.0)),
+                            1.0,
+                            Color32::WHITE,
+                        );
+                        painter.rect_stroke(
+                            Rect::from_center_size(sp, vec2(HANDLE_R * 2.0, HANDLE_R * 2.0)),
+                            1.0,
+                            Stroke::new(1.5, colour),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                } else {
+                    for q in &pts {
+                        painter.circle_filled(*q, HANDLE_R, Color32::WHITE);
+                        painter.circle_stroke(*q, HANDLE_R, Stroke::new(1.5, colour));
+                    }
+                }
+            } else if selected {
                 for q in &pts {
                     painter.rect_filled(Rect::from_center_size(*q, vec2(6.0, 6.0)), 0.0, colour);
                 }
@@ -501,6 +759,64 @@ impl App {
             ui.weak(
                 "Boyamak ya da korumak için Boya sekmesini kullanın; seçili şekillere uygulanır.",
             );
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!busy, egui::Button::new("⬆ Öne")).clicked()
+                    && let Some(&id) = p.shapes.selected.iter().next()
+                    && let Some(s) = p.shapes.get(id)
+                {
+                            let new_z = s.z_order + 1;
+                            let dir = p.dir.clone();
+                            let g = s.points.clone();
+                            let kind = s.kind;
+                            let geometry = if kind == "rect" {
+                                let b = s.bbox_pt;
+                                ShapeGeometry::Rect { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }
+                            } else {
+                                ShapeGeometry::Polygon { points: g }
+                            };
+                            action = Some(("Öne getir", Box::new(move |_| {
+                                let (s, r) = planpaint::transform_shape(&dir, Actor::User, id, geometry, None, Some(new_z), None).map_err(|e| e.to_string())?;
+                                Ok(Outcome::Message(format!("Şekil {} z={} ({})", s.id, s.z_order, r.op)))
+                            })));
+                }
+                if ui.add_enabled(!busy, egui::Button::new("⬇ Arkaya")).clicked()
+                    && let Some(&id) = p.shapes.selected.iter().next()
+                    && let Some(s) = p.shapes.get(id)
+                {
+                            let new_z = s.z_order - 1;
+                            let dir = p.dir.clone();
+                            let g = s.points.clone();
+                            let kind = s.kind;
+                            let geometry = if kind == "rect" {
+                                let b = s.bbox_pt;
+                                ShapeGeometry::Rect { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }
+                            } else {
+                                ShapeGeometry::Polygon { points: g }
+                            };
+                            action = Some(("Arkaya gönder", Box::new(move |_| {
+                                let (s, r) = planpaint::transform_shape(&dir, Actor::User, id, geometry, None, Some(new_z), None).map_err(|e| e.to_string())?;
+                                Ok(Outcome::Message(format!("Şekil {} z={} ({})", s.id, s.z_order, r.op)))
+                            })));
+                }
+                if ui.add_enabled(!busy, egui::Button::new("⎘ Kopyala")).clicked()
+                    && let Some(&id) = p.shapes.selected.iter().next()
+                    && let Some(s) = p.shapes.get(id)
+                {
+                    let dir = p.dir.clone();
+                    let page = p.page;
+                    let name = s.name.clone();
+                    let geometry = if s.kind == "rect" {
+                        let b = s.bbox_pt;
+                        ShapeGeometry::Rect { x0: b[0] + 10.0, y0: b[1] + 10.0, x1: b[2] + 10.0, y1: b[3] + 10.0 }
+                    } else {
+                        ShapeGeometry::Polygon { points: s.points.iter().map(|p| [p[0] + 10.0, p[1] + 10.0]).collect() }
+                    };
+                    action = Some(("Kopyala", Box::new(move |_| {
+                        let (s, r) = planpaint::create_shape(&dir, Actor::User, page, &name, 0, geometry, None).map_err(|e| e.to_string())?;
+                        Ok(Outcome::Message(format!("Şekil {} kopyalandı ({})", s.id, r.op)))
+                    })));
+                }
+            });
         }
         ui.separator();
         egui::ScrollArea::vertical()

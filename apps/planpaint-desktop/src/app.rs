@@ -1198,101 +1198,321 @@ impl App {
         let primary_drag = !space && !pan;
         match p.tool {
             Tool::Select => {
+                // --- shape editing drags (G5) ---
+                // Drag start: check for handle/vertex/shape hit before box select.
                 if response.drag_started_by(egui::PointerButton::Primary) && primary_drag {
-                    p.drag_from = ui
+                    let press = ui
                         .input(|i| i.pointer.press_origin())
-                        .or(response.interact_pointer_pos())
-                        .map(|q| p.cam.to_page(q));
-                }
-                if let (Some(a), Some(b)) = (
-                    p.drag_from.map(|q| p.cam.to_screen(q)),
-                    response.interact_pointer_pos(),
-                ) {
-                    let r = Rect::from_two_pos(a, b);
-                    let inside = b.x >= a.x;
-                    let colour = if inside { HOVER } else { MATCH };
-                    painter.rect_filled(r, 0.0, colour.gamma_multiply(0.08));
-                    if inside {
-                        painter.rect_stroke(
-                            r,
-                            0.0,
-                            Stroke::new(1.0, colour),
-                            egui::StrokeKind::Inside,
-                        );
-                    } else {
-                        for s in egui::Shape::dashed_line(
-                            &[
-                                r.left_top(),
-                                r.right_top(),
-                                r.right_bottom(),
-                                r.left_bottom(),
-                                r.left_top(),
-                            ],
-                            Stroke::new(1.0, colour),
-                            6.0,
-                            4.0,
-                        ) {
-                            painter.add(s);
+                        .or(response.interact_pointer_pos());
+                    if let Some(pos) = press {
+                        if let Some((id, handle, bbox)) = p.shapes.hit_handle(pos, &p.cam) {
+                            p.shapes.resize = Some(shapes::RectResize {
+                                id,
+                                handle,
+                                original: bbox,
+                                start_page: p.cam.to_page(pos),
+                            });
+                        } else if let Some((id, idx, pts)) = p.shapes.hit_vertex(pos, &p.cam) {
+                            p.shapes.vertex_drag = Some(shapes::VertexDrag {
+                                id,
+                                vertex_idx: idx,
+                                original_points: pts,
+                            });
+                        } else if !p.shapes.selected.is_empty()
+                            && p.shapes.hit(p.cam.to_page(pos)).is_some_and(|id| p.shapes.selected.contains(&id))
+                        {
+                            let page = p.cam.to_page(pos);
+                            let originals: Vec<(u32, planpaint::ShapeGeometry)> = p.shapes.selected.iter().filter_map(|&id| {
+                                let s = p.shapes.get(id)?;
+                                let g = if s.kind == "rect" {
+                                    let b = s.bbox_pt;
+                                    planpaint::ShapeGeometry::Rect { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }
+                                } else {
+                                    planpaint::ShapeGeometry::Polygon { points: s.points.clone() }
+                                };
+                                Some((id, g))
+                            }).collect();
+                            p.shapes.drag = Some(shapes::ShapeDrag { start_page: page, originals });
+                        } else {
+                            p.drag_from = Some(p.cam.to_page(pos));
                         }
                     }
                 }
-                if response.drag_stopped_by(egui::PointerButton::Primary)
+                // During drag: preview.
+                if let Some(pos) = response.interact_pointer_pos() {
+                    if let Some(ref rd) = p.shapes.resize {
+                        let cur = p.cam.to_page(pos);
+                        let b = shapes::apply_handle(rd.handle, rd.original, rd.start_page, cur, mods.shift);
+                        let pts = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
+                        let screen: Vec<Pos2> = pts.iter().map(|&q| p.cam.to_screen(q)).collect();
+                        let mut ring = screen.clone();
+                        ring.push(screen[0]);
+                        painter.add(egui::Shape::line(ring, Stroke::new(2.0, shapes::SHAPE_SELECTED_PUB)));
+                    }
+                    if let Some(ref vd) = p.shapes.vertex_drag {
+                        let cur = p.cam.to_page(pos);
+                        let mut pts = vd.original_points.clone();
+                        pts[vd.vertex_idx] = cur;
+                        let screen: Vec<Pos2> = pts.iter().map(|&q| p.cam.to_screen(q)).collect();
+                        let mut ring = screen.clone();
+                        ring.push(screen[0]);
+                        painter.add(egui::Shape::line(ring, Stroke::new(2.0, shapes::SHAPE_SELECTED_PUB)));
+                    }
+                    if let Some(ref sd) = p.shapes.drag {
+                        let cur = p.cam.to_page(pos);
+                        let dx = cur[0] - sd.start_page[0];
+                        let dy = cur[1] - sd.start_page[1];
+                        let (dx, dy) = if mods.shift {
+                            if dx.abs() >= dy.abs() { (dx, 0.0) } else { (0.0, dy) }
+                        } else {
+                            (dx, dy)
+                        };
+                        for (_, g) in &sd.originals {
+                            let moved = shapes::translate_geometry(g, dx, dy);
+                            let pts = moved.ring();
+                            let screen: Vec<Pos2> = pts.iter().map(|&q| p.cam.to_screen(q)).collect();
+                            let mut ring = screen.clone();
+                            ring.push(screen[0]);
+                            painter.add(egui::Shape::line(ring, Stroke::new(2.0, shapes::SHAPE_SELECTED_PUB)));
+                        }
+                    }
+                }
+                // Drag end: commit.
+                if response.drag_stopped_by(egui::PointerButton::Primary) {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        if let Some(rd) = p.shapes.resize.take() {
+                            let cur = p.cam.to_page(pos);
+                            let b = shapes::apply_handle(rd.handle, rd.original, rd.start_page, cur, mods.shift);
+                            let geometry = planpaint::ShapeGeometry::Rect { x0: b[0], y0: b[1], x1: b[2], y1: b[3] };
+                            let dir = p.dir.clone();
+                            let id = rd.id;
+                            let gn = p.generation;
+                            p.studio.busy = Some(("Yeniden boyutlandır", Instant::now(), None));
+                            self.engine.send(Cmd::Run { generation: gn, what: "Yeniden boyutlandır", job: None, changes: true, task: Box::new(move |_| {
+                                planpaint::transform_shape(&dir, planpaint::Actor::User, id, geometry, None, None, None).map_err(|e| e.to_string())?;
+                                Ok(Outcome::Message(format!("Şekil {id} yeniden boyutlandırıldı")))
+                            })});
+                        } else if let Some(vd) = p.shapes.vertex_drag.take() {
+                            let cur = p.cam.to_page(pos);
+                            let mut pts = vd.original_points;
+                            pts[vd.vertex_idx] = cur;
+                            let geometry = planpaint::ShapeGeometry::Polygon { points: pts };
+                            let dir = p.dir.clone();
+                            let id = vd.id;
+                            let gn = p.generation;
+                            p.studio.busy = Some(("Köşe taşı", Instant::now(), None));
+                            self.engine.send(Cmd::Run { generation: gn, what: "Köşe taşı", job: None, changes: true, task: Box::new(move |_| {
+                                planpaint::transform_shape(&dir, planpaint::Actor::User, id, geometry, None, None, None).map_err(|e| e.to_string())?;
+                                Ok(Outcome::Message(format!("Şekil {id} köşe güncellendi")))
+                            })});
+                        } else if let Some(sd) = p.shapes.drag.take() {
+                            let cur = p.cam.to_page(pos);
+                            let dx = cur[0] - sd.start_page[0];
+                            let dy = cur[1] - sd.start_page[1];
+                            let (dx, dy) = if mods.shift {
+                                if dx.abs() >= dy.abs() { (dx, 0.0) } else { (0.0, dy) }
+                            } else {
+                                (dx, dy)
+                            };
+                            if dx.abs() > 0.1 || dy.abs() > 0.1 {
+                                let pairs: Vec<(u32, planpaint::ShapeGeometry)> = sd.originals.into_iter().map(|(id, g)| (id, shapes::translate_geometry(&g, dx, dy))).collect();
+                                let dir = p.dir.clone();
+                                let gn = p.generation;
+                                p.studio.busy = Some(("Şekil taşı", Instant::now(), None));
+                                self.engine.send(Cmd::Run { generation: gn, what: "Şekil taşı", job: None, changes: true, task: Box::new(move |_| {
+                                    for (id, geometry) in pairs {
+                                        planpaint::transform_shape(&dir, planpaint::Actor::User, id, geometry, None, None, None).map_err(|e| e.to_string())?;
+                                    }
+                                    Ok(Outcome::Message("Şekiller taşındı".into()))
+                                })});
+                            }
+                        } else if let (Some(a), Some(b)) = (
+                            p.drag_from.take().map(|q| p.cam.to_screen(q)),
+                            Some(pos),
+                        )
+                            && let Some(v) = &p.view
+                        {
+                                let [x0, y0] = p.cam.to_page(a);
+                                let [x1, y1] = p.cam.to_page(b);
+                                let mode = if b.x >= a.x {
+                                    BoxSelect::Inside
+                                } else {
+                                    BoxSelect::Touching
+                                };
+                                let ids = v.hit_test_rect([x0, y0, x1, y1], mode);
+                                let combine = if mods.command {
+                                    Combine::Remove
+                                } else if mods.shift {
+                                    Combine::Add
+                                } else {
+                                    Combine::Replace
+                                };
+                                p.selection.apply(
+                                    ids.into_iter().filter(|id| p.by_id.contains_key(id)),
+                                    combine,
+                                );
+                        }
+                    } else {
+                        p.shapes.cancel_drag();
+                        p.drag_from = None;
+                    }
+                }
+                // Box select preview (only when no shape drag is active).
+                if !p.shapes.dragging()
                     && let (Some(a), Some(b)) = (
-                        p.drag_from.take().map(|q| p.cam.to_screen(q)),
+                        p.drag_from.map(|q| p.cam.to_screen(q)),
                         response.interact_pointer_pos(),
                     )
-                    && let Some(v) = &p.view
                 {
-                    let [x0, y0] = p.cam.to_page(a);
-                    let [x1, y1] = p.cam.to_page(b);
-                    let mode = if b.x >= a.x {
-                        BoxSelect::Inside
-                    } else {
-                        BoxSelect::Touching
-                    };
-                    let ids = v.hit_test_rect([x0, y0, x1, y1], mode);
-                    let combine = if mods.command {
-                        Combine::Remove
-                    } else if mods.shift {
-                        Combine::Add
-                    } else {
-                        Combine::Replace
-                    };
-                    p.selection.apply(
-                        ids.into_iter().filter(|id| p.by_id.contains_key(id)),
-                        combine,
-                    );
+                        let r = Rect::from_two_pos(a, b);
+                        let inside_sel = b.x >= a.x;
+                        let colour = if inside_sel { HOVER } else { MATCH };
+                        painter.rect_filled(r, 0.0, colour.gamma_multiply(0.08));
+                        if inside_sel {
+                            painter.rect_stroke(
+                                r,
+                                0.0,
+                                Stroke::new(1.0, colour),
+                                egui::StrokeKind::Inside,
+                            );
+                        } else {
+                            for s in egui::Shape::dashed_line(
+                                &[
+                                    r.left_top(),
+                                    r.right_top(),
+                                    r.right_bottom(),
+                                    r.left_bottom(),
+                                    r.left_top(),
+                                ],
+                                Stroke::new(1.0, colour),
+                                6.0,
+                                4.0,
+                            ) {
+                                painter.add(s);
+                            }
+                        }
                 }
-                let shape_hit = response
-                    .clicked_by(egui::PointerButton::Primary)
-                    .then(|| response.interact_pointer_pos())
-                    .flatten()
-                    .and_then(|pos| p.shapes.hit(p.cam.to_page(pos)));
-                if let Some(id) = shape_hit {
-                    p.shapes.click(id, mods.shift, mods.command);
-                    p.selection.clear();
-                    p.studio.right = RightTab::Shapes;
-                } else if response.clicked_by(egui::PointerButton::Primary)
-                    && let Some(pos) = response.interact_pointer_pos()
-                {
-                    if !mods.shift && !mods.command {
-                        p.shapes.selected.clear();
+                // Arrow keys: move selected shapes.
+                if !p.shapes.selected.is_empty() {
+                    let step = if mods.ctrl { 0.25 } else if mods.shift { 10.0 } else { 1.0 };
+                    let mut dx = 0.0f64;
+                    let mut dy = 0.0f64;
+                    ui.input(|i| {
+                        if i.key_pressed(egui::Key::ArrowLeft) { dx -= step; }
+                        if i.key_pressed(egui::Key::ArrowRight) { dx += step; }
+                        if i.key_pressed(egui::Key::ArrowUp) { dy -= step; }
+                        if i.key_pressed(egui::Key::ArrowDown) { dy += step; }
+                    });
+                    if dx != 0.0 || dy != 0.0 {
+                        let pairs: Vec<(u32, planpaint::ShapeGeometry)> = p.shapes.selected.iter().filter_map(|&id| {
+                            let s = p.shapes.get(id)?;
+                            let g = if s.kind == "rect" {
+                                let b = s.bbox_pt;
+                                planpaint::ShapeGeometry::Rect { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }
+                            } else {
+                                planpaint::ShapeGeometry::Polygon { points: s.points.clone() }
+                            };
+                            Some((id, shapes::translate_geometry(&g, dx, dy)))
+                        }).collect();
+                        let dir = p.dir.clone();
+                        let gn = p.generation;
+                        p.studio.busy = Some(("Şekil taşı", Instant::now(), None));
+                        self.engine.send(Cmd::Run { generation: gn, what: "Şekil taşı", job: None, changes: true, task: Box::new(move |_| {
+                            for (id, geometry) in pairs {
+                                planpaint::transform_shape(&dir, planpaint::Actor::User, id, geometry, None, None, None).map_err(|e| e.to_string())?;
+                            }
+                            Ok(Outcome::Message("Şekiller taşındı".into()))
+                        })});
                     }
-                    let again = p.last_click.is_some_and(|l| l.distance(pos) < 4.0);
-                    let combine = if mods.command {
-                        Combine::Remove
-                    } else if mods.shift {
-                        Combine::Add
-                    } else {
-                        Combine::Replace
-                    };
-                    let chain: Vec<u32> = hover_chain
-                        .iter()
-                        .copied()
-                        .filter(|id| p.by_id.contains_key(id))
-                        .collect();
-                    p.selection.click(&chain, combine, again);
-                    p.last_click = Some(pos);
+                    // Ctrl+D: duplicate.
+                    if ui.input(|i| i.key_pressed(egui::Key::D) && i.modifiers.command) {
+                        let shapes_to_dup: Vec<(usize, String, planpaint::ShapeGeometry)> = p.shapes.selected.iter().filter_map(|&id| {
+                            let s = p.shapes.get(id)?;
+                            let g = if s.kind == "rect" {
+                                let b = s.bbox_pt;
+                                planpaint::ShapeGeometry::Rect { x0: b[0] + 10.0, y0: b[1] + 10.0, x1: b[2] + 10.0, y1: b[3] + 10.0 }
+                            } else {
+                                planpaint::ShapeGeometry::Polygon { points: s.points.iter().map(|p| [p[0] + 10.0, p[1] + 10.0]).collect() }
+                            };
+                            Some((s.page, s.name.clone(), g))
+                        }).collect();
+                        let dir = p.dir.clone();
+                        let gn = p.generation;
+                        p.studio.busy = Some(("Kopyala", Instant::now(), None));
+                        self.engine.send(Cmd::Run { generation: gn, what: "Kopyala", job: None, changes: true, task: Box::new(move |_| {
+                            let mut count = 0;
+                            for (page, name, geometry) in shapes_to_dup {
+                                planpaint::create_shape(&dir, planpaint::Actor::User, page, &name, 0, geometry, None).map_err(|e| e.to_string())?;
+                                count += 1;
+                            }
+                            Ok(Outcome::Message(format!("{count} şekil kopyalandı")))
+                        })});
+                    }
+                    // Del: delete selected shapes.
+                    if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+                        let ids: Vec<u32> = p.shapes.selected.iter().copied().collect();
+                        let dir = p.dir.clone();
+                        let gn = p.generation;
+                        p.studio.busy = Some(("Şekil sil", Instant::now(), None));
+                        self.engine.send(Cmd::Run { generation: gn, what: "Şekil sil", job: None, changes: true, task: Box::new(move |_| {
+                            for id in &ids {
+                                planpaint::delete_shape(&dir, planpaint::Actor::User, *id, None).map_err(|e| e.to_string())?;
+                            }
+                            Ok(Outcome::Message(format!("{} şekil silindi", ids.len())))
+                        })});
+                    }
+                }
+                // Double-click on a polygon edge: insert vertex.
+                if response.double_clicked()
+                    && let Some(pos) = response.interact_pointer_pos()
+                    && let Some((id, insert_idx, pt)) = p.shapes.hit_edge(pos, &p.cam)
+                {
+                    if let Some(s) = p.shapes.get(id) {
+                        let mut pts = s.points.clone();
+                        pts.insert(insert_idx, pt);
+                        let geometry = planpaint::ShapeGeometry::Polygon { points: pts };
+                        let dir = p.dir.clone();
+                        let gn = p.generation;
+                        p.studio.busy = Some(("Köşe ekle", Instant::now(), None));
+                        self.engine.send(Cmd::Run { generation: gn, what: "Köşe ekle", job: None, changes: true, task: Box::new(move |_| {
+                            planpaint::transform_shape(&dir, planpaint::Actor::User, id, geometry, None, None, None).map_err(|e| e.to_string())?;
+                            Ok(Outcome::Message(format!("Şekil {id}: köşe eklendi")))
+                        })});
+                    }
+                }
+                // Click: shape or region selection (only when not ending a drag).
+                else {
+                    let shape_hit = response
+                        .clicked_by(egui::PointerButton::Primary)
+                        .then(|| response.interact_pointer_pos())
+                        .flatten()
+                        .and_then(|pos| p.shapes.hit(p.cam.to_page(pos)));
+                    if let Some(id) = shape_hit {
+                        p.shapes.click(id, mods.shift, mods.command);
+                        p.selection.clear();
+                        p.studio.right = RightTab::Shapes;
+                    } else if response.clicked_by(egui::PointerButton::Primary)
+                        && let Some(pos) = response.interact_pointer_pos()
+                    {
+                        if !mods.shift && !mods.command {
+                            p.shapes.selected.clear();
+                        }
+                        let again = p.last_click.is_some_and(|l| l.distance(pos) < 4.0);
+                        let combine = if mods.command {
+                            Combine::Remove
+                        } else if mods.shift {
+                            Combine::Add
+                        } else {
+                            Combine::Replace
+                        };
+                        let chain: Vec<u32> = hover_chain
+                            .iter()
+                            .copied()
+                            .filter(|id| p.by_id.contains_key(id))
+                            .collect();
+                        p.selection.click(&chain, combine, again);
+                        p.last_click = Some(pos);
+                    }
                 }
             }
             // Handled after the selection tools (clicks only).
@@ -1483,6 +1703,7 @@ impl App {
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             p.drag_from = None;
+            p.shapes.cancel_drag();
             if p.shapes.polygon.is_empty() {
                 p.selection.clear();
                 p.shapes.selected.clear();
