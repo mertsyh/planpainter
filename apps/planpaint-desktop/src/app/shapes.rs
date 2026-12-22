@@ -57,13 +57,17 @@ pub(super) fn apply_handle(
             if new_ratio > ratio {
                 let target_w = nh * ratio;
                 match handle {
-                    Handle::TopLeft | Handle::BottomLeft | Handle::Left => x0 = x1 - target_w.copysign(x1 - x0),
+                    Handle::TopLeft | Handle::BottomLeft | Handle::Left => {
+                        x0 = x1 - target_w.copysign(x1 - x0)
+                    }
                     _ => x1 = x0 + target_w.copysign(x1 - x0),
                 }
             } else {
                 let target_h = nw / ratio;
                 match handle {
-                    Handle::TopLeft | Handle::TopRight | Handle::Top => y0 = y1 - target_h.copysign(y1 - y0),
+                    Handle::TopLeft | Handle::TopRight | Handle::Top => {
+                        y0 = y1 - target_h.copysign(y1 - y0)
+                    }
                     _ => y1 = y0 + target_h.copysign(y1 - y0),
                 }
             }
@@ -73,11 +77,7 @@ pub(super) fn apply_handle(
 }
 
 /// Translate a geometry by `(dx, dy)` page points.
-pub(super) fn translate_geometry(
-    g: &ShapeGeometry,
-    dx: f64,
-    dy: f64,
-) -> ShapeGeometry {
+pub(super) fn translate_geometry(g: &ShapeGeometry, dx: f64, dy: f64) -> ShapeGeometry {
     match g {
         ShapeGeometry::Rect { x0, y0, x1, y1 } => ShapeGeometry::Rect {
             x0: x0 + dx,
@@ -764,41 +764,85 @@ impl App {
                     && let Some(&id) = p.shapes.selected.iter().next()
                     && let Some(s) = p.shapes.get(id)
                 {
-                            let new_z = s.z_order + 1;
-                            let dir = p.dir.clone();
-                            let g = s.points.clone();
-                            let kind = s.kind;
-                            let geometry = if kind == "rect" {
-                                let b = s.bbox_pt;
-                                ShapeGeometry::Rect { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }
-                            } else {
-                                ShapeGeometry::Polygon { points: g }
-                            };
-                            action = Some(("Öne getir", Box::new(move |_| {
-                                let (s, r) = planpaint::transform_shape(&dir, Actor::User, id, geometry, None, Some(new_z), None).map_err(|e| e.to_string())?;
-                                Ok(Outcome::Message(format!("Şekil {} z={} ({})", s.id, s.z_order, r.op)))
-                            })));
+                    let new_z = s.z_order + 1;
+                    let dir = p.dir.clone();
+                    let g = s.points.clone();
+                    let kind = s.kind;
+                    let geometry = if kind == "rect" {
+                        let b = s.bbox_pt;
+                        ShapeGeometry::Rect {
+                            x0: b[0],
+                            y0: b[1],
+                            x1: b[2],
+                            y1: b[3],
+                        }
+                    } else {
+                        ShapeGeometry::Polygon { points: g }
+                    };
+                    action = Some((
+                        "Öne getir",
+                        Box::new(move |_| {
+                            let (s, r) = planpaint::transform_shape(
+                                &dir,
+                                Actor::User,
+                                id,
+                                geometry,
+                                None,
+                                Some(new_z),
+                                None,
+                            )
+                            .map_err(|e| e.to_string())?;
+                            Ok(Outcome::Message(format!(
+                                "Şekil {} z={} ({})",
+                                s.id, s.z_order, r.op
+                            )))
+                        }),
+                    ));
                 }
-                if ui.add_enabled(!busy, egui::Button::new("⬇ Arkaya")).clicked()
+                if ui
+                    .add_enabled(!busy, egui::Button::new("⬇ Arkaya"))
+                    .clicked()
                     && let Some(&id) = p.shapes.selected.iter().next()
                     && let Some(s) = p.shapes.get(id)
                 {
-                            let new_z = s.z_order - 1;
-                            let dir = p.dir.clone();
-                            let g = s.points.clone();
-                            let kind = s.kind;
-                            let geometry = if kind == "rect" {
-                                let b = s.bbox_pt;
-                                ShapeGeometry::Rect { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }
-                            } else {
-                                ShapeGeometry::Polygon { points: g }
-                            };
-                            action = Some(("Arkaya gönder", Box::new(move |_| {
-                                let (s, r) = planpaint::transform_shape(&dir, Actor::User, id, geometry, None, Some(new_z), None).map_err(|e| e.to_string())?;
-                                Ok(Outcome::Message(format!("Şekil {} z={} ({})", s.id, s.z_order, r.op)))
-                            })));
+                    let new_z = s.z_order - 1;
+                    let dir = p.dir.clone();
+                    let g = s.points.clone();
+                    let kind = s.kind;
+                    let geometry = if kind == "rect" {
+                        let b = s.bbox_pt;
+                        ShapeGeometry::Rect {
+                            x0: b[0],
+                            y0: b[1],
+                            x1: b[2],
+                            y1: b[3],
+                        }
+                    } else {
+                        ShapeGeometry::Polygon { points: g }
+                    };
+                    action = Some((
+                        "Arkaya gönder",
+                        Box::new(move |_| {
+                            let (s, r) = planpaint::transform_shape(
+                                &dir,
+                                Actor::User,
+                                id,
+                                geometry,
+                                None,
+                                Some(new_z),
+                                None,
+                            )
+                            .map_err(|e| e.to_string())?;
+                            Ok(Outcome::Message(format!(
+                                "Şekil {} z={} ({})",
+                                s.id, s.z_order, r.op
+                            )))
+                        }),
+                    ));
                 }
-                if ui.add_enabled(!busy, egui::Button::new("⎘ Kopyala")).clicked()
+                if ui
+                    .add_enabled(!busy, egui::Button::new("⎘ Kopyala"))
+                    .clicked()
                     && let Some(&id) = p.shapes.selected.iter().next()
                     && let Some(s) = p.shapes.get(id)
                 {
@@ -807,14 +851,40 @@ impl App {
                     let name = s.name.clone();
                     let geometry = if s.kind == "rect" {
                         let b = s.bbox_pt;
-                        ShapeGeometry::Rect { x0: b[0] + 10.0, y0: b[1] + 10.0, x1: b[2] + 10.0, y1: b[3] + 10.0 }
+                        ShapeGeometry::Rect {
+                            x0: b[0] + 10.0,
+                            y0: b[1] + 10.0,
+                            x1: b[2] + 10.0,
+                            y1: b[3] + 10.0,
+                        }
                     } else {
-                        ShapeGeometry::Polygon { points: s.points.iter().map(|p| [p[0] + 10.0, p[1] + 10.0]).collect() }
+                        ShapeGeometry::Polygon {
+                            points: s
+                                .points
+                                .iter()
+                                .map(|p| [p[0] + 10.0, p[1] + 10.0])
+                                .collect(),
+                        }
                     };
-                    action = Some(("Kopyala", Box::new(move |_| {
-                        let (s, r) = planpaint::create_shape(&dir, Actor::User, page, &name, 0, geometry, None).map_err(|e| e.to_string())?;
-                        Ok(Outcome::Message(format!("Şekil {} kopyalandı ({})", s.id, r.op)))
-                    })));
+                    action = Some((
+                        "Kopyala",
+                        Box::new(move |_| {
+                            let (s, r) = planpaint::create_shape(
+                                &dir,
+                                Actor::User,
+                                page,
+                                &name,
+                                0,
+                                geometry,
+                                None,
+                            )
+                            .map_err(|e| e.to_string())?;
+                            Ok(Outcome::Message(format!(
+                                "Şekil {} kopyalandı ({})",
+                                s.id, r.op
+                            )))
+                        }),
+                    ));
                 }
             });
         }

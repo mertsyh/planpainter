@@ -60,16 +60,8 @@ impl ProjectLock {
 pub fn stale_lock_pid(dir: &Path) -> Option<u32> {
     let path = dir.join(LOCK);
     let text = fs::read_to_string(&path).ok()?;
-    let pid: u32 = text
-        .strip_prefix("pid ")?
-        .trim()
-        .parse()
-        .ok()?;
-    if process_alive(pid) {
-        None
-    } else {
-        Some(pid)
-    }
+    let pid: u32 = text.strip_prefix("pid ")?.trim().parse().ok()?;
+    if process_alive(pid) { None } else { Some(pid) }
 }
 
 #[cfg(windows)]
@@ -77,9 +69,7 @@ fn process_alive(pid: u32) -> bool {
     std::process::Command::new("cmd")
         .args(["/C", &format!("tasklist /FI \"PID eq {pid}\" /NH")])
         .output()
-        .is_ok_and(|o| {
-            String::from_utf8_lossy(&o.stdout).contains(&pid.to_string())
-        })
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
 }
 
 #[cfg(not(windows))]

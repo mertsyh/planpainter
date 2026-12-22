@@ -177,7 +177,11 @@ fn with_project(keys: &[&'static str]) -> Vec<&'static str> {
 
 fn shape_ids(args: &Args<'_>) -> Result<Vec<u32>, ToolError> {
     let err = || input("shapes must be an array of shape ids");
-    let list = args.0.get("shapes").and_then(Value::as_array).ok_or_else(err)?;
+    let list = args
+        .0
+        .get("shapes")
+        .and_then(Value::as_array)
+        .ok_or_else(err)?;
     if list.is_empty() || list.len() > MAX_SHAPES {
         return Err(input(format!("shapes must name 1 to {MAX_SHAPES} shapes")));
     }
@@ -264,10 +268,7 @@ fn shape_material(
     };
     Ok(PaintRequest::Shape(ShapePaint {
         shapes: shape_ids(args)?,
-        fill: ShapeFill::Material {
-            material,
-            settings,
-        },
+        fill: ShapeFill::Material { material, settings },
     }))
 }
 
@@ -484,9 +485,11 @@ impl Server {
                     let a = Args::new(item, &keys).map_err(at)?;
                     shape_material(&a, &dir, &mut expected).map_err(at)?
                 }
-                _ => return Err(at(input(
-                    "type must be solid, material, shape_solid or shape_material",
-                ))),
+                _ => {
+                    return Err(at(input(
+                        "type must be solid, material, shape_solid or shape_material",
+                    )));
+                }
             };
             requests.push(request);
         }

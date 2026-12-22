@@ -15,8 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-static BUDGET: std::sync::LazyLock<u64> =
-    std::sync::LazyLock::new(planpaint::system_budget_bytes);
+static BUDGET: std::sync::LazyLock<u64> = std::sync::LazyLock::new(planpaint::system_budget_bytes);
 
 fn decode_png_thumb(bytes: &[u8], max_side: u32) -> Option<egui::ColorImage> {
     let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -28,7 +27,12 @@ fn decode_png_thumb(bytes: &[u8], max_side: u32) -> Option<egui::ColorImage> {
     let data = &buf[..frame.buffer_size()];
     let rgb: Vec<[u8; 3]> = match frame.color_type {
         png::ColorType::Rgb => data.as_chunks::<3>().0.to_vec(),
-        png::ColorType::Rgba => data.as_chunks::<4>().0.iter().map(|c| [c[0], c[1], c[2]]).collect(),
+        png::ColorType::Rgba => data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| [c[0], c[1], c[2]])
+            .collect(),
         png::ColorType::Grayscale => data.iter().map(|&g| [g, g, g]).collect(),
         _ => return None,
     };
@@ -481,7 +485,10 @@ impl App {
             if p.studio.texture_thumbs.contains_key(&m.id) {
                 continue;
             }
-            let path = p.dir.join("assets").join(format!("{}.png", m.texture_sha256));
+            let path = p
+                .dir
+                .join("assets")
+                .join(format!("{}.png", m.texture_sha256));
             let Ok(bytes) = std::fs::read(&path) else {
                 continue;
             };
@@ -733,54 +740,54 @@ impl App {
                         .id_salt("mat_grid")
                         .max_height(row_h)
                         .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for m in &p.studio.materials {
-                            let selected = f.material == m.id;
-                            let (rect, resp) = ui.allocate_exact_size(
-                                thumb_size + vec2(4.0, 4.0),
-                                egui::Sense::click(),
-                            );
-                            if selected {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    3.0,
-                                    egui::Stroke::new(2.0, Color32::from_rgb(80, 160, 255)),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            let inner = rect.shrink(2.0);
-                            if let Some(tex) = p.studio.texture_thumbs.get(&m.id) {
-                                let uv = egui::Rect::from_min_max(
-                                    egui::pos2(0.0, 0.0),
-                                    egui::pos2(1.0, 1.0),
-                                );
-                                ui.painter().image(tex.id(), inner, uv, Color32::WHITE);
-                            } else {
-                                ui.painter().rect_filled(
-                                    inner,
-                                    2.0,
-                                    Color32::from_gray(60),
-                                );
-                                ui.painter().text(
-                                    inner.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    &m.id,
-                                    egui::FontId::proportional(10.0),
-                                    Color32::from_gray(180),
-                                );
-                            }
-                            if resp
-                                .on_hover_text(format!(
-                                    "{} · {} · {:.2}×{:.2} m",
-                                    m.id, m.category, m.tile_size_m[0], m.tile_size_m[1]
-                                ))
-                                .clicked()
-                            {
-                                picked = Some(m.id.clone());
-                            }
-                        }
-                    });
-                    });
+                            ui.horizontal_wrapped(|ui| {
+                                for m in &p.studio.materials {
+                                    let selected = f.material == m.id;
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        thumb_size + vec2(4.0, 4.0),
+                                        egui::Sense::click(),
+                                    );
+                                    if selected {
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            3.0,
+                                            egui::Stroke::new(2.0, Color32::from_rgb(80, 160, 255)),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
+                                    let inner = rect.shrink(2.0);
+                                    if let Some(tex) = p.studio.texture_thumbs.get(&m.id) {
+                                        let uv = egui::Rect::from_min_max(
+                                            egui::pos2(0.0, 0.0),
+                                            egui::pos2(1.0, 1.0),
+                                        );
+                                        ui.painter().image(tex.id(), inner, uv, Color32::WHITE);
+                                    } else {
+                                        ui.painter().rect_filled(
+                                            inner,
+                                            2.0,
+                                            Color32::from_gray(60),
+                                        );
+                                        ui.painter().text(
+                                            inner.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            &m.id,
+                                            egui::FontId::proportional(10.0),
+                                            Color32::from_gray(180),
+                                        );
+                                    }
+                                    if resp
+                                        .on_hover_text(format!(
+                                            "{} · {} · {:.2}×{:.2} m",
+                                            m.id, m.category, m.tile_size_m[0], m.tile_size_m[1]
+                                        ))
+                                        .clicked()
+                                    {
+                                        picked = Some(m.id.clone());
+                                    }
+                                }
+                            });
+                        });
                     if let Some(id) = picked {
                         if let Ok(d) = planpaint::material_defaults(&p.dir, &id) {
                             f.settings = d;
@@ -964,10 +971,7 @@ impl App {
                 ));
             }
             if ui
-                .add_enabled(
-                    can,
-                    egui::Button::new("Boyayı kaldır"),
-                )
+                .add_enabled(can, egui::Button::new("Boyayı kaldır"))
                 .on_hover_text("Seçili bölgeleri beyaz ile boyar (boyayı siler)")
                 .clicked()
             {
@@ -1150,25 +1154,25 @@ impl App {
             .clicked()
             && let Some(folder) = rfd::FileDialog::new().pick_folder()
         {
-                let dir = p.dir.clone();
-                action = Some((
-                    "Klasörden içe aktar",
-                    Box::new(move |_| {
-                        let (imported, skipped) = planpaint::import_texture_folder(
-                            &dir,
-                            planpaint::Actor::User,
-                            &folder,
-                            "desen",
-                            [1.0, 1.0],
-                        )
-                        .map_err(|e| e.to_string())?;
-                        Ok(Outcome::Message(format!(
-                            "{} malzeme içe aktarıldı, {} atlandı",
-                            imported.len(),
-                            skipped
-                        )))
-                    }),
-                ));
+            let dir = p.dir.clone();
+            action = Some((
+                "Klasörden içe aktar",
+                Box::new(move |_| {
+                    let (imported, skipped) = planpaint::import_texture_folder(
+                        &dir,
+                        planpaint::Actor::User,
+                        &folder,
+                        "desen",
+                        [1.0, 1.0],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    Ok(Outcome::Message(format!(
+                        "{} malzeme içe aktarıldı, {} atlandı",
+                        imported.len(),
+                        skipped
+                    )))
+                }),
+            ));
         }
         Self::busy_line(ui, p);
         if let Some((what, task)) = action {

@@ -29,6 +29,7 @@ mod style;
 mod tiles;
 mod view;
 
+pub use barrier::{add_barrier, clear_barriers, page_barriers, remove_barrier};
 pub use delivery::{
     DELIVERY_VERSION, DeliveryReport, FillUse, KindFills, UNPAINTED_MIN_PT2, UnpaintedRegion,
 };
@@ -56,7 +57,6 @@ pub use planpaint_raster::CropMask;
 pub use planpaint_raster::{Gray8, Rgb8};
 pub use quality::{CONTRAST_MIN, CONTRAST_WARN, PaintQuality, QualityReport};
 pub use scale::{ScaleHint, ScaleReport, calibration, page_scale, ratio};
-pub use barrier::{add_barrier, clear_barriers, page_barriers, remove_barrier};
 pub use shape::{ShapeInfo, create_shape, delete_shape, shapes, transform_shape};
 pub use style::{
     MAX_STYLE_PAINTS, MissingTexture, PROFILES, Profile, StylePaint, StyleReport, StyleRequest,

@@ -345,12 +345,11 @@ fn run(
                 changes,
                 task,
             }) => {
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    match job {
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job {
                         Some(j) => j.run(|| task(&engine)),
                         None => task(&engine),
-                    }
-                }));
+                    }));
                 match outcome {
                     Ok(result) => send(Event::Done {
                         generation,

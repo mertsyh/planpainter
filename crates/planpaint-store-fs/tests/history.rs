@@ -688,16 +688,8 @@ fn barrier_operations_round_trip_and_replay() {
     let dir = scratch("barrier");
     create(&dir, "p", PDF, "a.pdf").unwrap();
 
-    let add = |from: [f64; 2], to: [f64; 2]| OperationKind::AddBarrier {
-        page: 0,
-        from,
-        to,
-    };
-    let remove = |from: [f64; 2], to: [f64; 2]| OperationKind::RemoveBarrier {
-        page: 0,
-        from,
-        to,
-    };
+    let add = |from: [f64; 2], to: [f64; 2]| OperationKind::AddBarrier { page: 0, from, to };
+    let remove = |from: [f64; 2], to: [f64; 2]| OperationKind::RemoveBarrier { page: 0, from, to };
 
     // Add two barriers.
     append(&dir, Actor::User, add([10.0, 20.0], [30.0, 40.0]), None).unwrap();
@@ -716,13 +708,7 @@ fn barrier_operations_round_trip_and_replay() {
     assert!(text.contains(r#""type":"add_barrier""#), "{text}");
 
     // Remove one barrier.
-    append(
-        &dir,
-        Actor::User,
-        remove([10.0, 20.0], [30.0, 40.0]),
-        None,
-    )
-    .unwrap();
+    append(&dir, Actor::User, remove([10.0, 20.0], [30.0, 40.0]), None).unwrap();
     let h = load_history(&dir).unwrap();
     assert_eq!(h.barriers_for_page(0).len(), 1);
     assert_eq!(h.barriers_for_page(0)[0], [50.0, 60.0, 70.0, 80.0]);
@@ -765,20 +751,8 @@ fn barrier_operations_round_trip_and_replay() {
     assert_eq!(h.barriers_for_page(0).len(), 2);
 
     // Invalid coordinates are refused.
-    assert!(append(
-        &dir,
-        Actor::User,
-        add([f64::NAN, 0.0], [1.0, 1.0]),
-        None,
-    )
-    .is_err());
-    assert!(append(
-        &dir,
-        Actor::User,
-        add([2e7, 0.0], [1.0, 1.0]),
-        None,
-    )
-    .is_err());
+    assert!(append(&dir, Actor::User, add([f64::NAN, 0.0], [1.0, 1.0]), None,).is_err());
+    assert!(append(&dir, Actor::User, add([2e7, 0.0], [1.0, 1.0]), None,).is_err());
 
     fs::remove_dir_all(&dir).unwrap();
 }

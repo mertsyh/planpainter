@@ -95,12 +95,10 @@ struct Dependency {
 const PDFIUM_VERSION: &str = "chromium-8218";
 const PDFIUM_ARCHIVE_SHA256: &str =
     "b2618ee0062c49b784d42457f8ec9a7fa600f2068f3a3da29abed81966eae6ec";
-const PDFIUM_DLL_SHA256: &str =
-    "11d98455fb929224ae006ee7ff4166acd8e251a76bd258938e8baf8a4458d710";
+const PDFIUM_DLL_SHA256: &str = "11d98455fb929224ae006ee7ff4166acd8e251a76bd258938e8baf8a4458d710";
 
 fn setup_pdfium() -> Result<(), Box<dyn Error>> {
-    let local = std::env::var("LOCALAPPDATA")
-        .map_err(|_| "LOCALAPPDATA not set — Windows only")?;
+    let local = std::env::var("LOCALAPPDATA").map_err(|_| "LOCALAPPDATA not set — Windows only")?;
     let dest = PathBuf::from(&local)
         .join("planpaint-dev")
         .join("pdfium")
@@ -216,14 +214,19 @@ fn package() -> Result<(), Box<dyn Error>> {
     let pdfium_dir = std::env::var("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_default()
-        .join(format!("planpaint-dev/pdfium/{PDFIUM_VERSION}/bin/pdfium.dll"));
+        .join(format!(
+            "planpaint-dev/pdfium/{PDFIUM_VERSION}/bin/pdfium.dll"
+        ));
     if pdfium_dir.exists() {
         std::fs::copy(&pdfium_dir, dir.join("pdfium.dll"))?;
     } else {
         eprintln!("warning: pdfium.dll not found; run `cargo xtask setup-pdfium` first");
     }
     if PathBuf::from("THIRD_PARTY_NOTICES.txt").exists() {
-        std::fs::copy("THIRD_PARTY_NOTICES.txt", dir.join("THIRD_PARTY_NOTICES.txt"))?;
+        std::fs::copy(
+            "THIRD_PARTY_NOTICES.txt",
+            dir.join("THIRD_PARTY_NOTICES.txt"),
+        )?;
     }
     let zip_path = out.join("planpaint.zip");
     let _ = std::fs::remove_file(&zip_path);

@@ -188,10 +188,8 @@ pub fn import_texture_folder(
                 .is_some_and(|e| e == "png" || e == "jpg" || e == "jpeg")
         })
         .collect();
-    let existing: std::collections::HashSet<String> = materials(dir)?
-        .into_iter()
-        .map(|m| m.id)
-        .collect();
+    let existing: std::collections::HashSet<String> =
+        materials(dir)?.into_iter().map(|m| m.id).collect();
     let mut imported = Vec::new();
     let mut skipped = 0usize;
     for path in &entries {
@@ -228,7 +226,13 @@ pub fn material_id_from_path(path: &Path) -> String {
     };
     let id: String = stem
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect();
     let trimmed: String = id.trim_matches('-').chars().take(60).collect();
     trimmed

@@ -523,18 +523,10 @@ impl History {
         let mut barriers = Vec::new();
         for op in self.active() {
             match &op.kind {
-                OperationKind::AddBarrier {
-                    page: p,
-                    from,
-                    to,
-                } if *p == page => {
+                OperationKind::AddBarrier { page: p, from, to } if *p == page => {
                     barriers.push([from[0], from[1], to[0], to[1]]);
                 }
-                OperationKind::RemoveBarrier {
-                    page: p,
-                    from,
-                    to,
-                } if *p == page => {
+                OperationKind::RemoveBarrier { page: p, from, to } if *p == page => {
                     let b = [from[0], from[1], to[0], to[1]];
                     if let Some(i) = barriers.iter().position(|x| *x == b) {
                         barriers.remove(i);

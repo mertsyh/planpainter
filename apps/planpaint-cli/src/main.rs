@@ -422,7 +422,10 @@ fn barrier_cmd(mut args: Args) -> Result<(Value, String), Failure> {
             let barriers = planpaint::page_barriers(&dir, page)?;
             if barriers.is_empty() {
                 let empty: Vec<[f64; 4]> = Vec::new();
-                return Ok((json!({ "page": page + 1, "barriers": empty }), "no barriers".into()));
+                return Ok((
+                    json!({ "page": page + 1, "barriers": empty }),
+                    "no barriers".into(),
+                ));
             }
             let lines: Vec<String> = barriers
                 .iter()
@@ -473,12 +476,7 @@ fn barrier_cmd(mut args: Args) -> Result<(Value, String), Failure> {
         }
         "clear" => {
             args.finish(2).map_err(usage)?;
-            planpaint::clear_barriers(
-                &dir,
-                planpaint::Actor::User,
-                page,
-                None,
-            )?;
+            planpaint::clear_barriers(&dir, planpaint::Actor::User, page, None)?;
             let text = format!("barriers cleared on page {}", page + 1);
             Ok((json!({ "ok": true }), text))
         }

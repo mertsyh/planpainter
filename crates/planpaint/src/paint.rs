@@ -667,30 +667,38 @@ pub(crate) fn replay(
     budget_bytes: Option<u64>,
     mut f: impl FnMut(EffectivePaint) -> Result<()>,
 ) -> Result<()> {
-    replay_ops(dir, history, page, grid, true, budget_bytes, |op, area, mask| {
-        let fill = match &op.kind {
-            OperationKind::PaintSolid { color, opacity, .. } => PaintFill::Solid {
-                color: *color,
-                opacity: *opacity,
-            },
-            OperationKind::PaintMaterial {
-                material, settings, ..
-            } => PaintFill::Material {
-                material: material.clone(),
-                settings: *settings,
-            },
-            _ => return Ok(()),
-        };
-        f(EffectivePaint {
-            op: op.id.to_string(),
-            actor: op.actor,
-            analysis_revision: area.revision,
-            page: area.page,
-            dpi: area.dpi,
-            fill,
-            mask,
-        })
-    })
+    replay_ops(
+        dir,
+        history,
+        page,
+        grid,
+        true,
+        budget_bytes,
+        |op, area, mask| {
+            let fill = match &op.kind {
+                OperationKind::PaintSolid { color, opacity, .. } => PaintFill::Solid {
+                    color: *color,
+                    opacity: *opacity,
+                },
+                OperationKind::PaintMaterial {
+                    material, settings, ..
+                } => PaintFill::Material {
+                    material: material.clone(),
+                    settings: *settings,
+                },
+                _ => return Ok(()),
+            };
+            f(EffectivePaint {
+                op: op.id.to_string(),
+                actor: op.actor,
+                analysis_revision: area.revision,
+                page: area.page,
+                dpi: area.dpi,
+                fill,
+                mask,
+            })
+        },
+    )
 }
 
 /// Calls `f(on, mask, dpi)` for each active protect or unprotect operation
@@ -704,12 +712,18 @@ pub(crate) fn replay_protection(
     budget_bytes: Option<u64>,
     mut f: impl FnMut(bool, CropMask, f64) -> Result<()>,
 ) -> Result<()> {
-    replay_ops(dir, history, page, grid, false, budget_bytes, |op, area, mask| {
-        match op.kind {
+    replay_ops(
+        dir,
+        history,
+        page,
+        grid,
+        false,
+        budget_bytes,
+        |op, area, mask| match op.kind {
             OperationKind::Protect { on, .. } => f(on, mask, area.dpi),
             _ => Ok(()),
-        }
-    })
+        },
+    )
 }
 
 /// Resolves the area of every active operation that names regions with a
@@ -1184,13 +1198,27 @@ impl Engine {
         // Protected areas take precedence over every paint (task 4.4): the
         // final protection state, one bit a pixel, clears the grid there.
         let mut protected: Vec<u64> = Vec::new();
-        replay_protection(dir, history, Some(page), grid, Some(budget_bytes), |on, mask, mask_dpi| {
-            if protected.is_empty() {
-                protected = vec![0; top.len().div_ceil(64)];
-            }
-            planpaint_raster::compose::mark_bits(&mut protected, w, h, &mask, mask_dpi / dpi, on);
-            Ok(())
-        })?;
+        replay_protection(
+            dir,
+            history,
+            Some(page),
+            grid,
+            Some(budget_bytes),
+            |on, mask, mask_dpi| {
+                if protected.is_empty() {
+                    protected = vec![0; top.len().div_ceil(64)];
+                }
+                planpaint_raster::compose::mark_bits(
+                    &mut protected,
+                    w,
+                    h,
+                    &mask,
+                    mask_dpi / dpi,
+                    on,
+                );
+                Ok(())
+            },
+        )?;
         if !protected.is_empty() {
             for (i, t) in top.iter_mut().enumerate() {
                 if protected[i / 64] >> (i % 64) & 1 == 1 {
