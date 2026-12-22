@@ -3,7 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Plan Painter</title>
+<title>Plan Painter — Colorize Architectural Floor Plans Automatically</title>
+<meta name="description" content="Open-source architectural plan coloring engine. Load a PDF floor plan, detect rooms and walls, paint with real-scale materials like marble, wood and concrete. Desktop app, CLI and MCP server for AI agents. Built with Rust.">
+<meta name="keywords" content="architectural plan coloring, floor plan painting, PDF floor plan, architecture coloring software, plan rendering, MCP server, Claude MCP, AI architecture, room detection, material textures, architectural visualization, planpaint">
+<link rel="canonical" href="https://mertsyh.github.io/planpainter/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Plan Painter — Colorize Architectural Floor Plans">
+<meta property="og:description" content="Open-source engine that detects rooms, stairs and walls in PDF floor plans and paints them with real-scale textures. Desktop app + AI agent integration via MCP.">
+<meta property="og:image" content="https://mertsyh.github.io/planpainter/plan-painted.png">
+<meta property="og:url" content="https://mertsyh.github.io/planpainter/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Plan Painter — Colorize Architectural Floor Plans">
+<meta name="twitter:description" content="Open-source engine that detects rooms in PDF floor plans and paints them with real-scale materials. Built with Rust.">
+<meta name="twitter:image" content="https://mertsyh.github.io/planpainter/plan-painted.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -107,6 +119,35 @@ footer a{color:var(--muted);transition:color .2s}footer a:hover{color:var(--fg)}
   .perf-grid{grid-template-columns:1fr}
 }
 </style>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Plan Painter",
+  "applicationCategory": "DesignApplication",
+  "operatingSystem": "Windows",
+  "description": "Open-source architectural plan coloring engine. Detects rooms, stairs, walls, furniture in PDF floor plans and paints them with real-scale material textures like marble, wood and concrete.",
+  "url": "https://mertsyh.github.io/planpainter/",
+  "downloadUrl": "https://github.com/mertsyh/planpainter/releases/latest",
+  "softwareVersion": "0.1.0",
+  "license": "https://opensource.org/licenses/MIT",
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  },
+  "screenshot": "https://mertsyh.github.io/planpainter/plan-painted.png",
+  "featureList": [
+    "PDF floor plan region detection",
+    "Real-scale material textures (marble, wood, tile, concrete)",
+    "Style profiles for one-click painting",
+    "MCP server with 26 tools for AI agent integration",
+    "Claude Code, Claude Desktop and Codex support",
+    "PNG, TIFF and PDF export",
+    "Fully offline — no cloud, no account"
+  ]
+}
+</script>
 </head>
 <body>
 
@@ -121,9 +162,9 @@ footer a{color:var(--muted);transition:color .2s}footer a:hover{color:var(--fg)}
 </nav>
 
 <section class="hero">
-  <div class="tag">architectural plan painting engine</div>
+  <div class="tag">architectural plan coloring &amp; painting engine</div>
   <h1>Paint your<br>plans.</h1>
-  <p class="sub">PDF floor plans in, colored and textured plans out. Detect regions, assign materials, export.</p>
+  <p class="sub">Load PDF floor plans, automatically detect rooms and walls, colorize with real-scale materials. Export in one click.</p>
   <div class="cta-row">
     <a class="btn-pill" href="https://github.com/mertsyh/planpainter/releases/latest">Download for Windows</a>
     <a class="btn-ghost" href="https://github.com/mertsyh/planpainter">View source</a>
@@ -136,8 +177,8 @@ footer a{color:var(--muted);transition:color .2s}footer a:hover{color:var(--fg)}
 <div class="plan-reveal" id="planReveal">
   <div class="plan-sticky" id="planSticky">
     <div class="plan-frame" id="planFrame">
-      <img src="plan-before.png" alt="Floor plan — before" class="before">
-      <img src="plan-painted.png" alt="Floor plan — painted" class="after" id="planAfter">
+      <img src="plan-before.png" alt="Architectural floor plan before coloring — black and white PDF drawing" class="before">
+      <img src="plan-painted.png" alt="Architectural floor plan after coloring — rooms painted with marble, wood and concrete textures" class="after" id="planAfter">
       <div class="plan-divider" id="planDivider"></div>
       <div class="plan-label left">Before</div>
       <div class="plan-label right">After</div>
