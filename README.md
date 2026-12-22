@@ -5,12 +5,12 @@
 <h1 align="center">PlanPaint</h1>
 
 <p align="center">
-  <strong>Mimari plan boyama motoru</strong><br>
-  PDF planlarini renklendirin, malzeme dokular atayin, tek tikla disari aktarin.
+  <strong>Architectural plan painting engine</strong><br>
+  Colorize PDF floor plans, assign material textures, export in one click.
 </p>
 
 <p align="center">
-  <a href="#kurulum"><img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Windows"/></a>
+  <a href="#installation"><img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Windows"/></a>
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%2FApache--2.0-green?style=flat-square" alt="License"/></a>
   <img src="https://img.shields.io/badge/rust-1.88+-orange?style=flat-square&logo=rust" alt="Rust 1.88+"/>
   <img src="https://img.shields.io/badge/status-alpha-yellow?style=flat-square" alt="Alpha"/>
@@ -18,134 +18,125 @@
 
 ---
 
-<!--
-  Ekran goruntuleri ve GIF'ler icin:
-  assets/screenshots/ klasorune ekleyin, asagidaki yorumlari acin.
--->
+## What does it do?
 
-<!-- <p align="center">
-  <img src="assets/screenshots/demo.gif" width="720" alt="PlanPaint demo"/>
-</p> -->
-
-## Ne yapar?
-
-PlanPaint, PDF formatindaki mimari kat planlarini acip bolgeleri otomatik algilar, renk veya malzeme (ahsap, mermer, fayans vb.) atayarak profesyonel sunuma hazir ciktilar uretir.
+PlanPaint opens PDF architectural floor plans, automatically detects enclosed regions (rooms, stairs, walls, furniture), and lets you paint them with solid colors or real-scale material textures. Original lines, text, and dimensions are preserved.
 
 ```
-PDF yukle  -->  Bolgeleri algila  -->  Renk/malzeme ata  -->  PNG/PDF disa aktar
+Load PDF  →  Detect regions  →  Paint color/material  →  Export PNG/PDF
 ```
 
-### Ozellikler
+## AI agent integration
 
-| | |
-|---|---|
-| **Otomatik bolge algilama** | Odalari, merdivenleri, mobilyalari ve duvarlari otomatik tanir |
-| **Duz renk & malzeme boyama** | Tek renk veya gercekci doku (ahsap, mermer, fayans, beton...) |
-| **Cizgi koruma** | Boyama sirasinda orijinal cizgiler, yazilar ve olculer korunur |
-| **PDF & PNG/TIFF disa aktarma** | Kaydetme dialogu ile istediginiz konuma |
-| **Stil sistemi** | Onceden tanimli profiller ile tek tikla tum plani boyayin |
-| **Geri al / Yinele** | Sinursiz undo/redo gecmisi |
-| **MCP sunucusu** | AI ajanlar icin standart MCP arayuzu |
-| **Tamamen yerel** | Bulut baglantisi gerektirmez, verileriniz sizde kalir |
+PlanPaint ships with a built-in **MCP server** (`planpaint-mcp`) that exposes 26 tools over stdio — analyze, paint, style, undo/redo, export, and more. Any MCP-compatible agent (Claude Code, Codex, etc.) can paint an entire floor plan autonomously.
 
-## Kurulum
+### Claude Code / Claude Desktop
 
-### Gereksinimler
+Add this to your MCP config (`claude_desktop_config.json` or `.mcp.json`):
 
-- **Rust 1.88+** &mdash; [rustup.rs](https://rustup.rs)
-- **PDFium** &mdash; PDF acma icin gerekli (`pdfium.dll`)
-  - [PDFium releases](https://github.com/nicokoch/pdfium-lib/releases) sayfasindan indirin
-  - `pdfium.dll` dosyasini uygulama ile ayni klasore koyun veya `PLANPAINT_PDFIUM_DLL` ortam degiskenini ayarlayin
+```json
+{
+  "mcpServers": {
+    "planpaint": {
+      "command": "planpaint-mcp",
+      "args": ["--root", "C:/path/to/your/projects"]
+    }
+  }
+}
+```
 
-### Derleme ve calistirma
+### Codex
+
+```json
+{
+  "mcpServers": {
+    "planpaint": {
+      "command": "planpaint-mcp",
+      "args": ["--root", "C:/path/to/your/projects"]
+    }
+  }
+}
+```
+
+### What the agent does
+
+1. **Analyze** — detects rooms, stairs, walls, furniture, and fixtures from the PDF
+2. **Inspect** — views the overview and detail crops to identify every region
+3. **Paint** — applies colors and textures region by region, or a full style in one call
+4. **Check** — runs `check_delivery` to catch unpainted regions or inconsistent fills
+5. **Export** — produces the final PNG, TIFF, or PDF
+
+The server includes built-in painting instructions and style profiles. The agent decides what each region is and paints it — no manual mapping needed.
+
+## Installation
+
+### Download (recommended)
+
+1. Download **planpaint.zip** from the [latest release](https://github.com/mertsyh/planpainter/releases/latest).
+2. Extract the zip to a folder.
+3. Run `planpaint-desktop.exe`.
+
+The zip (~10 MB) contains everything: desktop app, CLI, MCP server, and PDFium.
+
+| Binary | Size |
+|--------|------|
+| `planpaint-desktop.exe` | 8.7 MB |
+| `planpaint-mcp.exe` | 2.7 MB |
+| `planpaint.exe` (CLI) | 2.6 MB |
+| `pdfium.dll` | 7.5 MB |
+
+No installer, no runtime dependencies, no cloud connection. Unzip and run.
+
+### Build from source
+
+<details>
+<summary>For developers</summary>
+
+**Requirements:**
+- **Rust 1.88+** — [rustup.rs](https://rustup.rs)
+- **PDFium** — `cargo xtask setup-pdfium` downloads it automatically
 
 ```bash
-# Repoyu klonlayin
 git clone https://github.com/mertsyh/planpainter.git
 cd planpainter
 
-# Desktop uygulamasini derleyin ve calistirin
+cargo xtask setup-pdfium
 cargo run --release -p planpaint-desktop
 ```
 
-### Hizli baslangic (CLI)
+</details>
 
-```bash
-# Proje olustur
-planpaint create proje-adi plan.pdf
-
-# Bolgeleri analiz et
-planpaint analyze proje-adi
-
-# Bir bolgeyi boya
-planpaint paint proje-adi --region 5 --color "#E0B080"
-
-# Disa aktar
-planpaint export proje-adi --format pdf
-```
-
-## Mimari
+## Architecture
 
 ```
 apps/
-  planpaint-desktop   Masaustu uygulamasi (egui + wgpu)
-  planpaint-cli       Komut satiri araci
-  planpaint-mcp       AI ajanlar icin MCP sunucusu
+  planpaint-desktop   Desktop GUI (egui + wgpu)
+  planpaint-cli       Command-line tool
+  planpaint-mcp       MCP server for AI agents (stdio, JSON-RPC 2.0)
 
 crates/
-  planpaint           Ana facade — public API
-  planpaint-domain    Is kurallari, tip tanimlari
-  planpaint-vision    Goruntu analizi, bolge algilama
-  planpaint-raster    Piksel islemleri, boya birlestirme
-  planpaint-store-fs  Dosya sistemi deposu
-  planpaint-pdf-*     PDF okuma ve yazma
+  planpaint           Facade — single public API
+  planpaint-domain    Business rules, type definitions (zero external deps)
+  planpaint-vision    Image analysis, region detection
+  planpaint-raster    Pixel operations, paint compositing
+  planpaint-store-fs  File-system project store
+  planpaint-pdf-*     PDF reading (PDFium) and writing
 ```
 
-Bagimliliklar her zaman iceriye dogru akar — domain katmani hicbir dis kutupaneye bagimli degildir.
+Dependencies always flow inward — the domain layer depends on nothing external.
 
-## Desteklenen malzemeler
+## Contributing
 
-Klasorden toplu icerik aktarimi ile istediginiz dokuyu ekleyebilirsiniz. Ornek kategoriler:
-
-| Kategori | Ornek |
-|----------|-------|
-| Ahsap | Mese, Ceviz, Kayun, Bambu |
-| Fayans | Kare, Metro, Mozaik |
-| Mermer | Beyaz, Gri, Siyah |
-| Beton | Duz, Cilali |
-| Tugla | Kirmizi, Krem |
-| Metal | Celik, Bakir |
-| Deri, Kumas, Tas, Terrazzo... | |
-
-> Tum malzemeler [ambientCG](https://ambientcg.com) kaynaklarindan CC0 lisanslidir.
-
-## Ekran goruntuleri
-
-<!--
-  Asagidaki alana ekran goruntuleri ekleyin:
-
-  ![Plan yukleme](assets/screenshots/import.png)
-  ![Boyama](assets/screenshots/painting.png)
-  ![Disa aktarma](assets/screenshots/export.png)
--->
-
-> Ekran goruntuleri yaklnda eklenecek. Uygulamayi derleyip kendiniz deneyebilirsiniz!
-
-## Katkida bulunma
-
-Katki rehberi icin [CONTRIBUTING.md](CONTRIBUTING.md) dosyasina bakin.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```bash
-# Testleri calistirin
 cargo test --workspace
-
-# Lint kontrolu
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-## Lisans
+## License
 
-Iki lisanstan birini secebilirsiniz:
+Licensed under either of:
 
 - [MIT](LICENSE-MIT)
 - [Apache License 2.0](LICENSE-APACHE)
@@ -153,5 +144,5 @@ Iki lisanstan birini secebilirsiniz:
 ---
 
 <p align="center">
-  <sub>Rust ile yazildi</sub>
+  <sub>Built with Rust</sub>
 </p>
