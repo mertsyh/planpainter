@@ -168,6 +168,72 @@ pub fn define_material(
     })
 }
 
+/// Imports every PNG/JPEG from `folder` as a material whose id is derived
+/// from the file name. Already-defined ids are skipped. Returns one report
+/// per imported material plus a count of skipped files.
+pub fn import_texture_folder(
+    dir: &Path,
+    actor: Actor,
+    folder: &Path,
+    category: &str,
+    tile_size_m: [f64; 2],
+) -> Result<(Vec<MaterialReport>, usize)> {
+    let entries: Vec<_> = std::fs::read_dir(folder)
+        .map_err(|e| err(ErrorKind::Io, format!("{}: {e}", folder.display())))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .map(|e| e.to_ascii_lowercase())
+                .is_some_and(|e| e == "png" || e == "jpg" || e == "jpeg")
+        })
+        .collect();
+    let existing: std::collections::HashSet<String> = materials(dir)?
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    let mut imported = Vec::new();
+    let mut skipped = 0usize;
+    for path in &entries {
+        let id = material_id_from_path(path);
+        if id.is_empty() || existing.contains(&id) {
+            skipped += 1;
+            continue;
+        }
+        let request = MaterialRequest {
+            id,
+            category: category.into(),
+            tile_size_m,
+            origin_url: None,
+            license: None,
+            defaults: PatternSettings::default(),
+        };
+        match define_material(dir, actor, path, request, None) {
+            Ok(r) => imported.push(r),
+            Err(_) => skipped += 1,
+        }
+    }
+    Ok((imported, skipped))
+}
+
+/// Material id from a file path: lower-case, letters/digits/hyphens.
+pub fn material_id_from_path(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = match stem.split_once('_') {
+        Some((asset, rest)) if rest.to_ascii_lowercase().contains("color") => asset.to_string(),
+        _ => stem,
+    };
+    let id: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let trimmed: String = id.trim_matches('-').chars().take(60).collect();
+    trimmed
+}
+
 /// The active materials, newest definition per id, sorted by id.
 pub fn materials(dir: &Path) -> Result<Vec<MaterialReport>> {
     let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;

@@ -35,7 +35,8 @@ pub use delivery::{
 pub use history::{HistoryEntry, HistoryReport, history};
 pub use job::{Job, Stage};
 pub use material::{
-    BlendMode, MaterialReport, MaterialRequest, SettingsReport, define_material, materials,
+    BlendMode, MaterialReport, MaterialRequest, SettingsReport, define_material,
+    import_texture_folder, material_id_from_path, materials,
 };
 pub use paint::{
     Composition, EXPORT_MIN_DPI, EffectivePaint, Layers, LegendEntry, MAX_BATCH, MaterialPaint,

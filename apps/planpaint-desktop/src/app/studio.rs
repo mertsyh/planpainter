@@ -1085,6 +1085,32 @@ impl App {
                 ));
             }
         });
+        ui.separator();
+        if ui
+            .add_enabled(!busy, egui::Button::new("📁 Klasörden içe aktar…"))
+            .clicked()
+            && let Some(folder) = rfd::FileDialog::new().pick_folder()
+        {
+                let dir = p.dir.clone();
+                action = Some((
+                    "Klasörden içe aktar",
+                    Box::new(move |_| {
+                        let (imported, skipped) = planpaint::import_texture_folder(
+                            &dir,
+                            planpaint::Actor::User,
+                            &folder,
+                            "desen",
+                            [1.0, 1.0],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok(Outcome::Message(format!(
+                            "{} malzeme içe aktarıldı, {} atlandı",
+                            imported.len(),
+                            skipped
+                        )))
+                    }),
+                ));
+        }
         Self::busy_line(ui, p);
         if let Some((what, task)) = action {
             self.run_task(what, true, None, task);
