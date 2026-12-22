@@ -17,4 +17,5 @@ path = "src/main.rs"
 [dependencies]
 planpaint = { path = "../../crates/planpaint" }
 eframe = { version = "0.38.1", default-features = false, features = ["wgpu"] }
+png = "0.18"
 rfd = { version = "0.18", default-features = false }

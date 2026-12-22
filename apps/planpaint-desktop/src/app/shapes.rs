@@ -375,8 +375,7 @@ impl App {
         let mut action: Option<(&'static str, Task)> = None;
         let mut zoom = None;
         let mut picked: Option<(u32, bool)> = None;
-        ui.heading("Şekiller");
-        ui.weak("Dikdörtgen: sürükleyin (Shift: kare). Çokgen: tıklayın; ilk noktaya, Enter'a ya da çift tıklayınca kapanır; Backspace son noktayı siler; Shift 45°'ye kilitler.");
+        ui.weak("▭ sürükle (Shift: kare) · ⬠ tıkla; ilk noktaya / Enter / çift tık kapanır; Backspace geri; Shift 45°");
         ui.horizontal(|ui| {
             ui.selectable_value(&mut p.tool, Tool::Rect, "▭ Dikdörtgen");
             ui.selectable_value(&mut p.tool, Tool::Polygon, "⬠ Çokgen");

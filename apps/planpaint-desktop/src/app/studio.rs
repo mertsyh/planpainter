@@ -11,11 +11,43 @@ use planpaint::{
     PatternSettings, Protection, RatioSource, Rgb, ScaleHint, ScaleReport, ShapeFill, ShapePaint,
     SolidPaint, StyleReport, StyleRequest,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const BUDGET: u64 = planpaint::DEFAULT_BUDGET_BYTES;
+
+fn decode_png_thumb(bytes: &[u8], max_side: u32) -> Option<egui::ColorImage> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder.read_info().ok()?;
+    let info = reader.info();
+    let (w, h) = (info.width, info.height);
+    let mut buf = vec![0u8; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut buf).ok()?;
+    let data = &buf[..frame.buffer_size()];
+    let rgb: Vec<[u8; 3]> = match frame.color_type {
+        png::ColorType::Rgb => data.as_chunks::<3>().0.to_vec(),
+        png::ColorType::Rgba => data.as_chunks::<4>().0.iter().map(|c| [c[0], c[1], c[2]]).collect(),
+        png::ColorType::Grayscale => data.iter().map(|&g| [g, g, g]).collect(),
+        _ => return None,
+    };
+    if rgb.len() != (w * h) as usize {
+        return None;
+    }
+    let scale = (max_side as f64 / w.max(h) as f64).min(1.0);
+    let tw = ((w as f64 * scale).round() as u32).max(1);
+    let th = ((h as f64 * scale).round() as u32).max(1);
+    let mut pixels = Vec::with_capacity((tw * th) as usize);
+    for ty in 0..th {
+        let sy = ((ty as f64 / scale) as u32).min(h - 1);
+        for tx in 0..tw {
+            let sx = ((tx as f64 / scale) as u32).min(w - 1);
+            let [r, g, b] = rgb[(sy * w + sx) as usize];
+            pixels.push(egui::Color32::from_rgb(r, g, b));
+        }
+    }
+    Some(egui::ColorImage::new([tw as usize, th as usize], pixels))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RightTab {
@@ -94,7 +126,7 @@ struct ExportForm {
 pub(super) struct Studio {
     pub(super) right: RightTab,
     pub(super) left: LeftTab,
-    history: Option<HistoryReport>,
+    pub(super) history: Option<HistoryReport>,
     materials: Vec<MaterialReport>,
     pub(super) scale: Option<ScaleReport>,
     /// Regions of the shown analysis under active protection.
@@ -112,6 +144,8 @@ pub(super) struct Studio {
     /// A task or an error the canvas raised, run or shown after it.
     pub(super) pending: Option<(&'static str, Task)>,
     pub(super) pending_error: Option<String>,
+    /// Texture thumbnails keyed by material id.
+    texture_thumbs: HashMap<String, egui::TextureHandle>,
 }
 
 impl Studio {
@@ -161,6 +195,7 @@ impl Studio {
             busy: None,
             pending: None,
             pending_error: None,
+            texture_thumbs: HashMap::new(),
         }
     }
 
@@ -362,6 +397,26 @@ impl App {
         }
     }
 
+    /// Loads texture thumbnails for materials not yet cached.
+    pub(super) fn load_texture_thumbs(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.project.as_mut() else {
+            return;
+        };
+        for m in &p.studio.materials {
+            if p.studio.texture_thumbs.contains_key(&m.id) {
+                continue;
+            }
+            let path = p.dir.join("assets").join(format!("{}.png", m.texture_sha256));
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            if let Some(img) = decode_png_thumb(&bytes, 48) {
+                let handle = ctx.load_texture(&m.id, img, egui::TextureOptions::LINEAR);
+                p.studio.texture_thumbs.insert(m.id.clone(), handle);
+            }
+        }
+    }
+
     pub(super) fn on_done(
         &mut self,
         generation: u64,
@@ -520,7 +575,6 @@ impl App {
         let has_scale = p.studio.scale.is_some();
         let f = &mut p.studio.paint;
         let mut action: Option<(&'static str, Task)> = None;
-        ui.heading("Boya");
         if !shape_ids.is_empty() {
             ui.label(format!("{} şekil seçili", shape_ids.len()));
         } else if ids.is_empty() {
@@ -570,28 +624,67 @@ impl App {
                 if p.studio.materials.is_empty() {
                     ui.weak("Projede tanımlı malzeme yok; aşağıdan bir doku ile tanımlayın.");
                 } else {
-                    egui::ComboBox::from_id_salt("material")
-                        .selected_text(&f.material)
-                        .width(220.0)
-                        .show_ui(ui, |ui| {
-                            for m in &p.studio.materials {
-                                if ui
-                                    .selectable_label(
-                                        f.material == m.id,
-                                        format!(
-                                            "{} · {} · {:.2} m",
-                                            m.id, m.category, m.tile_size_m[0]
-                                        ),
-                                    )
-                                    .clicked()
-                                {
-                                    f.material = m.id.clone();
-                                    if let Ok(d) = planpaint::material_defaults(&p.dir, &m.id) {
-                                        f.settings = d;
-                                    }
-                                }
+                    let thumb_size = vec2(48.0, 48.0);
+                    let mut picked = None;
+                    let row_h = 52.0 * 3.0 + 8.0;
+                    egui::ScrollArea::vertical()
+                        .id_salt("mat_grid")
+                        .max_height(row_h)
+                        .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for m in &p.studio.materials {
+                            let selected = f.material == m.id;
+                            let (rect, resp) = ui.allocate_exact_size(
+                                thumb_size + vec2(4.0, 4.0),
+                                egui::Sense::click(),
+                            );
+                            if selected {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    3.0,
+                                    egui::Stroke::new(2.0, Color32::from_rgb(80, 160, 255)),
+                                    egui::StrokeKind::Inside,
+                                );
                             }
-                        });
+                            let inner = rect.shrink(2.0);
+                            if let Some(tex) = p.studio.texture_thumbs.get(&m.id) {
+                                let uv = egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                );
+                                ui.painter().image(tex.id(), inner, uv, Color32::WHITE);
+                            } else {
+                                ui.painter().rect_filled(
+                                    inner,
+                                    2.0,
+                                    Color32::from_gray(60),
+                                );
+                                ui.painter().text(
+                                    inner.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    &m.id,
+                                    egui::FontId::proportional(10.0),
+                                    Color32::from_gray(180),
+                                );
+                            }
+                            if resp
+                                .on_hover_text(format!(
+                                    "{} · {} · {:.2}×{:.2} m",
+                                    m.id, m.category, m.tile_size_m[0], m.tile_size_m[1]
+                                ))
+                                .clicked()
+                            {
+                                picked = Some(m.id.clone());
+                            }
+                        }
+                    });
+                    });
+                    if let Some(id) = picked {
+                        if let Ok(d) = planpaint::material_defaults(&p.dir, &id) {
+                            f.settings = d;
+                        }
+                        f.material = id;
+                    }
                 }
                 let s = &mut f.settings;
                 egui::Grid::new("pattern").num_columns(2).show(ui, |ui| {
@@ -942,7 +1035,6 @@ impl App {
         let mut select: Option<Vec<u32>> = None;
         let mut pick_library = false;
         let mut load_error: Option<String> = None;
-        ui.heading("Stil");
         let profile = &PROFILES[st.profile.min(PROFILES.len() - 1)];
         egui::ComboBox::from_id_salt("profile")
             .selected_text(format!("{} · {}", profile.id, profile.description))
@@ -1280,7 +1372,6 @@ impl App {
         };
         let mut undo_n = None;
         let mut redo_n = None;
-        ui.heading("Geçmiş");
         let busy = p.studio.busy.is_some();
         let Some(h) = &p.studio.history else {
             ui.weak("Geçmiş okunamadı.");
@@ -1368,7 +1459,6 @@ impl App {
         };
         let mut run = false;
         let mut focus: Option<(Option<u32>, [f64; 4])> = None;
-        ui.heading("Teslim kontrolü");
         let busy = p.studio.busy.is_some();
         if ui
             .add_enabled(!busy, egui::Button::new("Kontrol et"))

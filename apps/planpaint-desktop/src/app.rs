@@ -8,7 +8,7 @@ use crate::engine::{Cmd, EngineHandle, Event, Outcome};
 use crate::selection::{Combine, Selection};
 use crate::settings::{self, Settings};
 use crate::viewport::{Camera, Layer, Tiles};
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, pos2, vec2};
 use planpaint::{
     AnalysisInfo, AnalysisReport, BoxSelect, Job, ProjectInfo, RegionKind, RegionState, RegionView,
     Stage,
@@ -37,6 +37,17 @@ fn kind_tr(k: RegionKind) -> &'static str {
         RegionKind::Strip => "şerit",
         RegionKind::Wall => "duvar",
         RegionKind::Symbol => "sembol",
+    }
+}
+
+fn kind_icon(k: RegionKind) -> &'static str {
+    match k {
+        RegionKind::Room => "\u{2302}",
+        RegionKind::Stair => "\u{2514}",
+        RegionKind::Furniture => "\u{25AA}",
+        RegionKind::Strip => "\u{2500}",
+        RegionKind::Wall => "\u{2590}",
+        RegionKind::Symbol => "\u{2726}",
     }
 }
 
@@ -140,7 +151,7 @@ struct Filter {
 impl Default for Filter {
     fn default() -> Self {
         Self {
-            kinds: [true; 6],
+            kinds: [true, true, false, false, false, false],
             states: [true; 4],
             text: String::new(),
         }
@@ -589,7 +600,11 @@ impl App {
         let mut go_home = false;
         let mut page_to = None;
         ui.horizontal(|ui| {
-            if ui.button("← Projeler").clicked() {
+            if ui.add(egui::Button::new(RichText::new("←").size(16.0))
+                .min_size(vec2(28.0, 24.0)))
+                .on_hover_text("Projelere dön")
+                .clicked()
+            {
                 go_home = true;
             }
             ui.separator();
@@ -610,28 +625,38 @@ impl App {
                     }
                 });
             ui.separator();
-            ui.selectable_value(&mut p.tool, Tool::Select, "Seç")
-                .on_hover_text("Tıkla: seç · tekrar tıkla: üst bölge · Shift: ekle/çıkar · Ctrl: çıkar\nSürükle: kutu (soldan sağa: tamamen içindekiler, sağdan sola: değenler)");
-            ui.selectable_value(&mut p.tool, Tool::Barrier, "Bariyer çiz")
-                .on_hover_text("Sürükle: bariyer çiz (Shift: yatay/dikey) · tıkla: kesikli öneriyi kabul et · sağ tık: sil\nBariyerler bir sonraki analizde kullanılır");
-            ui.selectable_value(&mut p.tool, Tool::Rect, "▭")
-                .on_hover_text("Dikdörtgen şekil: sürükle (Shift: kare)");
-            ui.selectable_value(&mut p.tool, Tool::Polygon, "⬠")
-                .on_hover_text("Çokgen şekil: tıkla; ilk noktaya, Enter'a ya da çift tıklayınca kapanır\nBackspace: son noktayı sil · Shift: 0°/45°/90° · köşelere ve çizgilere yapışır");
+            let tsz = vec2(28.0, 24.0);
+            if ui.selectable_label(p.tool == Tool::Select, RichText::new("✧").size(16.0))
+                .on_hover_text("Seç\nTıkla: seç · tekrar tıkla: üst bölge · Shift: ekle/çıkar · Ctrl: çıkar\nSürükle: kutu (soldan sağa: tamamen içindekiler, sağdan sola: değenler)")
+                .clicked() { p.tool = Tool::Select; }
+            if ui.selectable_label(p.tool == Tool::Barrier, RichText::new("╱").size(16.0))
+                .on_hover_text("Bariyer\nSürükle: bariyer çiz (Shift: yatay/dikey) · tıkla: kesikli öneriyi kabul et · sağ tık: sil")
+                .clicked() { p.tool = Tool::Barrier; }
+            if ui.selectable_label(p.tool == Tool::Rect, RichText::new("▭").size(16.0))
+                .on_hover_text("Dikdörtgen\nSürükle (Shift: kare)")
+                .clicked() { p.tool = Tool::Rect; }
+            if ui.selectable_label(p.tool == Tool::Polygon, RichText::new("⬠").size(16.0))
+                .on_hover_text("Çokgen\nTıkla; ilk noktaya, Enter'a ya da çift tıklayınca kapanır\nBackspace: son noktayı sil · Shift: 0°/45°/90°")
+                .clicked() { p.tool = Tool::Polygon; }
             ui.separator();
-            if ui.button("Sığdır").clicked() {
+            if ui.add(egui::Button::new(RichText::new("\u{229e}").size(16.0))
+                .min_size(tsz))
+                .on_hover_text("Sayfayı sığdır")
+                .clicked()
+            {
                 p.fitted = false;
             }
-            ui.menu_button("Katmanlar", |ui| {
+            ui.menu_button(RichText::new("\u{2630}").size(16.0), |ui| {
+                ui.set_min_width(200.0);
                 let l = &mut self.layers;
                 ui.checkbox(&mut l.drawing, "Çizim");
                 ui.checkbox(&mut l.paint, "Boya");
-                ui.checkbox(&mut l.boundaries, "Bölge sınırları (yalnız ekranda)");
-                ui.checkbox(&mut l.ids, "Bölge numaraları (yalnız ekranda)");
+                ui.checkbox(&mut l.boundaries, "Bölge sınırları");
+                ui.checkbox(&mut l.ids, "Bölge numaraları");
                 ui.checkbox(&mut l.barriers, "Bariyerler");
                 ui.checkbox(&mut l.proposals, "Bariyer önerileri");
-                ui.checkbox(&mut l.shapes, "Şekiller (çerçeveler yalnız ekranda)");
-            });
+                ui.checkbox(&mut l.shapes, "Şekiller");
+            }).response.on_hover_text("Katmanlar");
         });
         if go_home {
             self.project = None;
@@ -648,7 +673,6 @@ impl App {
             return;
         };
         let mut load = None;
-        ui.heading("Analiz");
         let revs: Vec<(u64, String)> = p
             .page_analyses()
             .map(|a| {
@@ -798,9 +822,9 @@ impl App {
             return;
         };
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut p.studio.left, LeftTab::Analyze, "Analiz");
-            ui.selectable_value(&mut p.studio.left, LeftTab::Scale, "Ölçek");
-            ui.selectable_value(&mut p.studio.left, LeftTab::Export, "Dışa aktar");
+            ui.selectable_value(&mut p.studio.left, LeftTab::Analyze, "⬡ Analiz");
+            ui.selectable_value(&mut p.studio.left, LeftTab::Scale, "⌗ Ölçek");
+            ui.selectable_value(&mut p.studio.left, LeftTab::Export, "↗ Aktar");
         });
         ui.separator();
         match p.studio.left {
@@ -815,12 +839,12 @@ impl App {
             return;
         };
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut p.studio.right, RightTab::Regions, "Bölgeler");
-            ui.selectable_value(&mut p.studio.right, RightTab::Paint, "Boya");
-            ui.selectable_value(&mut p.studio.right, RightTab::Style, "Stil");
-            ui.selectable_value(&mut p.studio.right, RightTab::History, "Geçmiş");
-            ui.selectable_value(&mut p.studio.right, RightTab::Check, "Kontrol");
-            ui.selectable_value(&mut p.studio.right, RightTab::Shapes, "Şekil");
+            ui.selectable_value(&mut p.studio.right, RightTab::Regions, "▦ Bölgeler");
+            ui.selectable_value(&mut p.studio.right, RightTab::Paint, "◉ Boya");
+            ui.selectable_value(&mut p.studio.right, RightTab::Style, "◧ Stil");
+            ui.selectable_value(&mut p.studio.right, RightTab::History, "↺ Geçmiş");
+            ui.selectable_value(&mut p.studio.right, RightTab::Check, "✓ Kontrol");
+            ui.selectable_value(&mut p.studio.right, RightTab::Shapes, "△ Şekil");
         });
         ui.separator();
         match p.studio.right {
@@ -838,7 +862,6 @@ impl App {
             return;
         };
         let f = &mut self.filter;
-        ui.heading("Bölgeler");
         let Some(report) = &p.report else {
             ui.weak(if p.loading_revision.is_some() {
                 "Yükleniyor…"
@@ -847,12 +870,32 @@ impl App {
             });
             return;
         };
+        // Painted region ids derived from active history paint operations.
+        let painted: std::collections::BTreeSet<u32> = p
+            .studio
+            .history
+            .as_ref()
+            .map(|h| {
+                h.operations
+                    .iter()
+                    .filter(|e| {
+                        e.active && (e.kind == "paint_solid" || e.kind == "paint_material")
+                    })
+                    .flat_map(|e| e.regions.iter().copied())
+                    .collect()
+            })
+            .unwrap_or_default();
+
         ui.add(
-            egui::TextEdit::singleline(&mut f.text).hint_text("Plandaki yazıyla ara (ör. ofis)"),
+            egui::TextEdit::singleline(&mut f.text)
+                .hint_text("Ara (ör. ofis)")
+                .desired_width(f32::INFINITY),
         );
+        ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             for (i, k) in RegionKind::ALL.iter().enumerate() {
-                ui.toggle_value(&mut f.kinds[i], kind_tr(*k));
+                let label = format!("{} {}", kind_icon(*k), kind_tr(*k));
+                ui.toggle_value(&mut f.kinds[i], label);
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -877,20 +920,29 @@ impl App {
             })
             .map(|(i, _)| i)
             .collect();
+        let n_painted = shown
+            .iter()
+            .filter(|&&i| painted.contains(&report.regions[i].id))
+            .count();
         ui.horizontal(|ui| {
-            ui.label(format!("{} / {}", shown.len(), report.regions.len()));
-            if ui.button("Görünenleri seç").clicked() {
+            ui.label(format!(
+                "{} gösterilen · {} boyalı / {}",
+                shown.len(),
+                n_painted,
+                report.regions.len()
+            ));
+            if ui.small_button("Hepsini seç").clicked() {
                 p.selection.apply(
                     shown.iter().map(|&i| report.regions[i].id),
                     Combine::Replace,
                 );
             }
-            if ui.button("Temizle").clicked() {
+            if ui.small_button("✕").on_hover_text("Seçimi temizle").clicked() {
                 p.selection.clear();
             }
         });
         ui.separator();
-        let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+        let row_h = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
         let mut clicked = None;
         egui::ScrollArea::vertical()
             .id_salt("regions")
@@ -898,24 +950,48 @@ impl App {
             .show_rows(ui, row_h, shown.len(), |ui, range| {
                 for &i in &shown[range] {
                     let r = &report.regions[i];
-                    let words = if r.words.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · {}", r.words.join(" "))
-                    };
-                    let text = format!(
-                        "#{} {} · {:.0} pt²{words}",
-                        r.id,
-                        kind_tr(r.kind),
-                        r.area_pt2
-                    );
-                    let resp = ui.selectable_label(p.selection.contains(r.id), text);
-                    if resp.clicked() {
-                        clicked = Some((r.id, r.bbox_pt, ui.input(|i| i.modifiers)));
-                    }
-                    if resp.hovered() {
-                        p.hover = Some(r.id);
-                    }
+                    let is_painted = painted.contains(&r.id);
+                    let is_protected = p.studio.protected.contains(&r.id);
+                    let selected = p.selection.contains(r.id);
+                    ui.horizontal(|ui| {
+                        // Paint status dot.
+                        let (dot_rect, _) =
+                            ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+                        if is_painted {
+                            ui.painter()
+                                .circle_filled(dot_rect.center(), 4.0, Color32::from_rgb(80, 190, 100));
+                        } else {
+                            ui.painter().circle_stroke(
+                                dot_rect.center(),
+                                4.0,
+                                Stroke::new(1.0, Color32::from_gray(140)),
+                            );
+                        }
+                        if is_protected {
+                            ui.painter()
+                                .circle_stroke(dot_rect.center(), 5.0, Stroke::new(1.5, PROTECTED));
+                        }
+                        let icon = kind_icon(r.kind);
+                        let words = if r.words.is_empty() {
+                            String::new()
+                        } else {
+                            let w = r.words.join(" ");
+                            if w.chars().count() > 20 {
+                                let trunc: String = w.chars().take(18).collect();
+                                format!(" {trunc}…")
+                            } else {
+                                format!(" {w}")
+                            }
+                        };
+                        let text = format!("{icon} #{}{words}", r.id);
+                        let resp = ui.selectable_label(selected, text);
+                        if resp.clicked() {
+                            clicked = Some((r.id, r.bbox_pt, ui.input(|i| i.modifiers)));
+                        }
+                        if resp.hovered() {
+                            p.hover = Some(r.id);
+                        }
+                    });
                 }
             });
         if let Some((id, bbox, m)) = clicked {
@@ -1530,6 +1606,7 @@ impl eframe::App for App {
         let t0 = Instant::now();
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
+        self.load_texture_thumbs(&ctx);
         self.handle_drops(&ctx);
         self.history_keys(&ctx);
         // Set again by the list or the canvas when the pointer is on a region.
