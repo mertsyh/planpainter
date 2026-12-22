@@ -58,3 +58,10 @@ jobs:
 
       - name: Check licenses, advisories and bans
         run: cargo deny check licenses advisories bans
+
+      - name: Release build size check
+        shell: pwsh
+        run: |
+          cargo build --release -p planpaint-desktop -p planpaint-cli -p planpaint-mcp
+          Get-ChildItem target/release/*.exe | Where-Object { $_.Name -match 'planpaint' } |
+            ForEach-Object { "$($_.Name): $([math]::Round($_.Length / 1MB, 1)) MB" }
