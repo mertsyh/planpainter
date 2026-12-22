@@ -963,6 +963,52 @@ impl App {
                     }),
                 ));
             }
+            if ui
+                .add_enabled(
+                    can,
+                    egui::Button::new("Boyayı kaldır"),
+                )
+                .on_hover_text("Seçili bölgeleri beyaz ile boyar (boyayı siler)")
+                .clicked()
+            {
+                let children = if f.include_children {
+                    ChildPolicy::Include
+                } else {
+                    ChildPolicy::Exclude
+                };
+                let dir = p.dir.clone();
+                let ids = ids.clone();
+                let requests: Vec<PaintRequest> = if !shape_ids.is_empty() {
+                    vec![PaintRequest::Shape(ShapePaint {
+                        shapes: shape_ids.clone(),
+                        fill: ShapeFill::Solid {
+                            color: Rgb([255, 255, 255]),
+                            opacity: Opacity::FULL,
+                        },
+                    })]
+                } else {
+                    vec![PaintRequest::Solid(SolidPaint {
+                        analysis_revision: revision,
+                        regions: ids,
+                        children,
+                        color: Rgb([255, 255, 255]),
+                        opacity: Opacity::FULL,
+                    })]
+                };
+                action = Some((
+                    "Boyayı kaldır",
+                    Box::new(move |e: &planpaint::Engine| {
+                        let r = e
+                            .paint_batch(&dir, Actor::User, requests, None)
+                            .map_err(|e| e.to_string())?;
+                        let area: f64 = r.iter().map(|o| o.area_pt2).sum();
+                        Ok(Outcome::Message(format!(
+                            "Boya kaldırıldı: {} bölge · {area:.0} pt²",
+                            r.len()
+                        )))
+                    }),
+                ));
+            }
         });
         ui.separator();
         ui.strong("Koruma");
