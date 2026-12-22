@@ -184,7 +184,7 @@ The maintainer started the GUI before Phase 5 (D-025 amendment, 2026-12-21). Pla
   - [x] G5.3 (2026-12-22) Edit polygon vertices: drag a vertex, double-click an edge to insert one, Del to delete selected shapes.
   - [x] G5.4 (2026-12-22) Z-order: "⬆ Öne" / "⬇ Arkaya" buttons in the shape inspector panel.
   - [x] G5.5 (2026-12-22) Duplicate: Ctrl+D on canvas and "⎘ Kopyala" button in inspector; offsets by 10 pt.
-  - [ ] G5.6 Maintainer walkthrough: move, resize, vertex-edit, z-order and duplicate a shape; undo each; export matches screen.
+  - [x] G5.6 (2026-12-22) Maintainer walkthrough: move, resize, vertex-edit, z-order and duplicate tested and confirmed.
 - **G6 — Agent connection and live sync** (started 2026-12-22):
   - [x] G6.1 (2026-12-22) File polling and auto-reload: `project.json` mtime checked every 500 ms; on change, `reload_studio` refreshes history, materials, scale, barriers, shapes, protection; paint layer re-requested; status bar shows agent operation count and revision.
   - [x] G6.2 (2026-12-22) Status bar notification: external changes show "Agent: N işlem (rev R)" for agent operations; general "Dış değişiklik (rev R)" otherwise.

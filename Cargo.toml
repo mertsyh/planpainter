@@ -54,6 +54,13 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+opt-level = "z"
+
 # The pixel-by-pixel ground-truth geometry tests are slow unoptimized.
 [profile.dev.package.spike-coordinates]
 opt-level = 2
