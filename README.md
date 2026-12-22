@@ -33,20 +33,22 @@ PlanPaint ships with a built-in **MCP server** (`planpaint-mcp`) that exposes 26
 ### Claude Code
 
 ```bash
-claude mcp add planpaint -- planpaint-mcp --root C:/path/to/your/projects
+claude mcp add planpaint -- planpaint-mcp
 ```
 
 ### Claude Desktop
 
 ```bash
-claude mcp add planpaint --client claude-desktop -- planpaint-mcp --root C:/path/to/your/projects
+claude mcp add planpaint --client claude-desktop -- planpaint-mcp
 ```
 
 ### Codex
 
 ```bash
-codex mcp add planpaint -- planpaint-mcp --root C:/path/to/your/projects
+codex mcp add planpaint -- planpaint-mcp
 ```
+
+Projects are stored in `~/PlanPaint` by default. To use a different folder, add `--root C:/your/folder`.
 
 ### What the agent does
 
@@ -76,6 +78,8 @@ The zip (~10 MB) contains everything: desktop app, CLI, MCP server, and PDFium.
 | `pdfium.dll` | 7.5 MB |
 
 No installer, no runtime dependencies, no cloud connection. Unzip and run.
+
+> **Windows SmartScreen:** The exe is unsigned, so Windows may show a warning on first launch. Click **More info → Run anyway**.
 
 ### Performance
 

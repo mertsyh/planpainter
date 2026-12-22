@@ -92,11 +92,11 @@ struct Dependency {
     kind: Option<String>,
 }
 
-const PDFIUM_VERSION: &str = "chromium-8179";
+const PDFIUM_VERSION: &str = "chromium-8218";
 const PDFIUM_ARCHIVE_SHA256: &str =
-    "836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6";
+    "b2618ee0062c49b784d42457f8ec9a7fa600f2068f3a3da29abed81966eae6ec";
 const PDFIUM_DLL_SHA256: &str =
-    "b9324fe77556753e24443b8ff1d03b39a3aa01ccd6e56e7debb82922438e8965";
+    "11d98455fb929224ae006ee7ff4166acd8e251a76bd258938e8baf8a4458d710";
 
 fn setup_pdfium() -> Result<(), Box<dyn Error>> {
     let local = std::env::var("LOCALAPPDATA")
@@ -116,7 +116,7 @@ fn setup_pdfium() -> Result<(), Box<dyn Error>> {
     }
 
     let url = format!(
-        "https://github.com/ArtifexSoftware/pdfium-binaries/releases/download/{}/pdfium-win-x64.tgz",
+        "https://github.com/bblanchon/pdfium-binaries/releases/download/{}/pdfium-win-x64.tgz",
         PDFIUM_VERSION.replace('-', "/")
     );
     println!("Downloading {url}");
@@ -216,7 +216,7 @@ fn package() -> Result<(), Box<dyn Error>> {
     let pdfium_dir = std::env::var("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_default()
-        .join("planpaint-dev/pdfium/chromium-8179/bin/pdfium.dll");
+        .join(format!("planpaint-dev/pdfium/{PDFIUM_VERSION}/bin/pdfium.dll"));
     if pdfium_dir.exists() {
         std::fs::copy(&pdfium_dir, dir.join("pdfium.dll"))?;
     } else {

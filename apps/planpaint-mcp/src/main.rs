@@ -37,10 +37,11 @@ const MAX_PROJECTS: usize = 1000;
 const MAX_NAME: usize = 100;
 
 const USAGE: &str = "\
-usage: planpaint-mcp --root <projects-dir> [--pdfium <pdfium.dll>]
+usage: planpaint-mcp [--root <projects-dir>] [--pdfium <pdfium.dll>]
 
 Serves MCP over stdio. Projects are directories directly under the root
-(create them with `planpaint create`). PDFium comes from --pdfium or
+(create them with `planpaint create`). Without --root, defaults to
+~/PlanPaint (created if missing). PDFium comes from --pdfium or
 PLANPAINT_PDFIUM_DLL and is started on the first tool that needs it.";
 
 /// A failed tool call, reported to the client as `isError` with this kind.
@@ -723,10 +724,21 @@ fn main() -> ExitCode {
             }
         }
     }
-    let Some(root) = root else {
-        eprintln!("--root is required\n\n{USAGE}");
-        return ExitCode::from(2);
+    let root = match root {
+        Some(r) => r,
+        None => {
+            let home = std::env::var("USERPROFILE")
+                .or_else(|_| std::env::var("HOME"))
+                .unwrap_or_else(|_| ".".into());
+            PathBuf::from(home).join("PlanPaint")
+        }
     };
+    if !root.is_dir() {
+        if let Err(e) = std::fs::create_dir_all(&root) {
+            eprintln!("cannot create root {}: {e}", root.display());
+            return ExitCode::from(2);
+        }
+    }
     let root = match root.canonicalize() {
         Ok(r) if r.is_dir() => r,
         _ => {
