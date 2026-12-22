@@ -6,7 +6,7 @@ use crate::{Args, CONTRACT, Server, ToolError, ToolResult, input};
 use planpaint::{
     Actor, BlendMode, ChildPolicy, DEFAULT_BUDGET_BYTES, ExportFormat, Layers, MAX_BATCH,
     MAX_STYLE_PAINTS, MaterialPaint, Opacity, PaintRequest, PatternSettings, RatioSource, Rgb,
-    SolidPaint, StyleRequest,
+    ShapeFill, ShapePaint, SolidPaint, StyleRequest,
 };
 use serde_json::{Map, Value, json};
 
@@ -145,6 +145,20 @@ const MATERIAL_KEYS: &[&str] = &[
     "analysis_revision",
     "expected_revision",
 ];
+const SHAPE_SOLID_KEYS: &[&str] = &["shapes", "color", "opacity", "expected_revision"];
+const SHAPE_MATERIAL_KEYS: &[&str] = &[
+    "shapes",
+    "material",
+    "opacity",
+    "rotation_degrees",
+    "scale_percent",
+    "blend",
+    "tone",
+    "grain",
+    "offset_m",
+    "expected_revision",
+];
+const MAX_SHAPES: usize = 1_000;
 
 /// Keys of one batch item: no project or expected revision of its own.
 fn item_keys(keys: &[&'static str]) -> Vec<&'static str> {
@@ -159,6 +173,102 @@ fn with_project(keys: &[&'static str]) -> Vec<&'static str> {
     std::iter::once("project")
         .chain(keys.iter().copied())
         .collect()
+}
+
+fn shape_ids(args: &Args<'_>) -> Result<Vec<u32>, ToolError> {
+    let err = || input("shapes must be an array of shape ids");
+    let list = args.0.get("shapes").and_then(Value::as_array).ok_or_else(err)?;
+    if list.is_empty() || list.len() > MAX_SHAPES {
+        return Err(input(format!("shapes must name 1 to {MAX_SHAPES} shapes")));
+    }
+    list.iter()
+        .map(|v| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(err)
+        })
+        .collect()
+}
+
+fn shape_solid(args: &Args<'_>) -> Result<PaintRequest, ToolError> {
+    let color = args
+        .string("color")?
+        .and_then(Rgb::from_hex)
+        .ok_or_else(|| input("color must be \"#RRGGBB\""))?;
+    Ok(PaintRequest::Shape(ShapePaint {
+        shapes: shape_ids(args)?,
+        fill: ShapeFill::Solid {
+            color,
+            opacity: args.opacity()?.unwrap_or(Opacity::FULL),
+        },
+    }))
+}
+
+fn shape_material(
+    args: &Args<'_>,
+    dir: &std::path::Path,
+    expected: &mut Option<u64>,
+) -> Result<PaintRequest, ToolError> {
+    let material = args
+        .string("material")?
+        .ok_or_else(|| input("material (an id from list_materials) is required"))?
+        .to_string();
+    let opacity = args.opacity()?;
+    let rotation = args.number("rotation_degrees")?;
+    let scale = args.number("scale_percent")?;
+    let blend = args
+        .string("blend")?
+        .map(|b| BlendMode::parse(b).ok_or_else(|| input("blend must be multiply or normal")))
+        .transpose()?;
+    let tone = args
+        .string("tone")?
+        .map(|t| Rgb::from_hex(t).ok_or_else(|| input("tone must be \"#RRGGBB\"")))
+        .transpose()?;
+    let grain = args.flag("grain")?;
+    let offset = match args.0.get("offset_m") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v
+            .as_array()
+            .map(|a| a.iter().map(Value::as_f64).collect::<Vec<_>>())
+        {
+            Some(a) if a.len() == 2 && a.iter().all(|x| x.is_some_and(f64::is_finite)) => {
+                Some([a[0].unwrap(), a[1].unwrap()])
+            }
+            _ => return Err(input("offset_m must be [dx, dy] in metres")),
+        },
+    };
+    let settings = if opacity.is_some()
+        || rotation.is_some()
+        || scale.is_some()
+        || blend.is_some()
+        || tone.is_some()
+        || grain.is_some()
+        || offset.is_some()
+    {
+        if expected.is_none() {
+            *expected = Some(planpaint::history(dir)?.revision);
+        }
+        let d = planpaint::material_defaults(dir, &material)?;
+        Some(PatternSettings {
+            opacity: opacity.unwrap_or(d.opacity),
+            rotation_degrees: rotation.unwrap_or(d.rotation_degrees),
+            scale_percent: scale.unwrap_or(d.scale_percent),
+            blend: blend.unwrap_or(d.blend),
+            tone: tone.or(d.tone),
+            grain: grain.unwrap_or(d.grain),
+            offset_m: offset.unwrap_or(d.offset_m),
+            ..d
+        })
+    } else {
+        None
+    };
+    Ok(PaintRequest::Shape(ShapePaint {
+        shapes: shape_ids(args)?,
+        fill: ShapeFill::Material {
+            material,
+            settings,
+        },
+    }))
 }
 
 fn solid(args: &Args<'_>) -> Result<PaintRequest, ToolError> {
@@ -284,6 +394,54 @@ impl Server {
         Ok((op(name, &r[0]), None))
     }
 
+    pub(crate) fn paint_shape_solid(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(arguments, &with_project(SHAPE_SOLID_KEYS))?;
+        let name = args.project()?;
+        let request = shape_solid(&args)?;
+        let expected = args.expected()?;
+        let dir = self.dir(name)?;
+        let r = self
+            .engine()?
+            .paint_batch(&dir, Actor::Agent, vec![request], expected)?;
+        Ok((op(name, &r[0]), None))
+    }
+
+    pub(crate) fn paint_shape_material(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(arguments, &with_project(SHAPE_MATERIAL_KEYS))?;
+        let name = args.project()?;
+        let mut expected = args.expected()?;
+        let dir = self.dir(name)?;
+        let request = shape_material(&args, &dir, &mut expected)?;
+        let r = self
+            .engine()?
+            .paint_batch(&dir, Actor::Agent, vec![request], expected)?;
+        Ok((op(name, &r[0]), None))
+    }
+
+    pub(crate) fn protect_shapes(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(arguments, &["project", "shapes", "expected_revision"])?;
+        let name = args.project()?;
+        let shapes = shape_ids(&args)?;
+        let expected = args.expected()?;
+        let dir = self.dir(name)?;
+        let r = planpaint::protect_shapes(&dir, Actor::Agent, &shapes, true, expected)?;
+        Ok((op(name, &r), None))
+    }
+
+    pub(crate) fn list_shapes(&mut self, arguments: &Value) -> ToolResult {
+        let args = Args::new(arguments, &["project", "page"])?;
+        let name = args.project()?;
+        let page = args
+            .uint("page", None, 1, u64::from(u32::MAX))?
+            .map(|p| p as usize - 1);
+        let dir = self.dir(name)?;
+        let shapes = planpaint::shapes(&dir, page)?;
+        Ok((
+            json!({"contract": CONTRACT, "project": name, "shapes": shapes}),
+            None,
+        ))
+    }
+
     /// Several paints, all or nothing (task 4.2).
     pub(crate) fn paint_batch(&mut self, arguments: &Value) -> ToolResult {
         let args = Args::new(arguments, &["project", "paints", "expected_revision"])?;
@@ -317,7 +475,18 @@ impl Server {
                     let a = Args::new(item, &keys).map_err(at)?;
                     material(&a, &dir, &mut expected).map_err(at)?
                 }
-                _ => return Err(at(input("type must be solid or material"))),
+                Some("shape_solid") => {
+                    let keys = item_keys(SHAPE_SOLID_KEYS);
+                    shape_solid(&Args::new(item, &keys).map_err(at)?).map_err(at)?
+                }
+                Some("shape_material") => {
+                    let keys = item_keys(SHAPE_MATERIAL_KEYS);
+                    let a = Args::new(item, &keys).map_err(at)?;
+                    shape_material(&a, &dir, &mut expected).map_err(at)?
+                }
+                _ => return Err(at(input(
+                    "type must be solid, material, shape_solid or shape_material",
+                ))),
             };
             requests.push(request);
         }
@@ -906,6 +1075,44 @@ pub(crate) fn tools(project: &Value) -> Vec<Value> {
                     "required": ["from", "to", "length_m"], "additionalProperties": false},
                 "expected_revision": expected}),
             &[],
+        ),
+        obj(
+            "list_shapes",
+            "The manual shapes (rectangles and polygons) in the project, with id, page, name, kind, points, bbox, area and who created them.",
+            json!({"page": page}),
+            &[],
+        ),
+        obj(
+            "paint_shape_solid",
+            "Paint manual shapes with a colour.",
+            json!({"shapes": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": MAX_SHAPES,
+                    "description": "Shape ids from list_shapes or list_regions."},
+                "color": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+                "opacity": {"type": "number", "minimum": 0, "maximum": 1, "default": 1},
+                "expected_revision": expected}),
+            &["shapes", "color"],
+        ),
+        obj(
+            "paint_shape_material",
+            "Paint manual shapes with a material texture.",
+            json!({"shapes": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": MAX_SHAPES,
+                    "description": "Shape ids from list_shapes or list_regions."},
+                "material": {"type": "string"},
+                "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+                "rotation_degrees": {"type": "number"}, "scale_percent": {"type": "number"},
+                "blend": {"enum": ["multiply", "normal"]},
+                "tone": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+                "grain": {"type": "boolean"},
+                "offset_m": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "expected_revision": expected}),
+            &["shapes", "material"],
+        ),
+        obj(
+            "protect_shapes",
+            "Protect manual shapes from paint. Only the user can lift protection.",
+            json!({"shapes": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": MAX_SHAPES},
+                "expected_revision": expected}),
+            &["shapes"],
         ),
         obj(
             "get_painted_preview",

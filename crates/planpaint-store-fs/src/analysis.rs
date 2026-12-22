@@ -667,12 +667,33 @@ pub fn save_analysis(
 /// Loads and fully verifies one analysis: record against its identity bytes,
 /// size limits, asset digests, region validation and label-map consistency.
 pub fn load_analysis(dir: &Path, revision: u64) -> Result<StoredAnalysis> {
+    load_analysis_budget(dir, revision, None)
+}
+
+/// Like [`load_analysis`] but refuses to allocate when the label map and
+/// regions would exceed `budget_bytes`.
+pub fn load_analysis_budget(
+    dir: &Path,
+    revision: u64,
+    budget_bytes: Option<u64>,
+) -> Result<StoredAnalysis> {
     let project = crate::open(dir)?;
     let r = read_record(dir, revision)?;
     if r.facts.render.source != project.source.sha256 {
         return Err(invalid("the analysis belongs to another source PDF"));
     }
     let (width, height) = (r.facts.render.width, r.facts.render.height);
+    if let Some(budget) = budget_bytes {
+        // Label map: 4 bytes/pixel; regions metadata: ~128 bytes each.
+        let label_bytes = u64::from(width) * u64::from(height) * 4;
+        let region_bytes = r.dto.region_count * 128;
+        let need = label_bytes.saturating_add(region_bytes);
+        if need > budget {
+            return Err(invalid(format!(
+                "analysis needs {need} bytes, more than the budget of {budget}"
+            )));
+        }
+    }
     let label_sha = parse_sha(&r.dto.label_map_sha256, "label_map_sha256")?;
     let regions_sha = parse_sha(&r.dto.regions_sha256, "regions_sha256")?;
     let regions = decode_regions(&get_asset(dir, &regions_sha, "json", MAX_REGIONS_BYTES)?)?;

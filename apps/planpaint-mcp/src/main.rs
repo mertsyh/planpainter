@@ -205,7 +205,11 @@ impl Server {
             "get_detail_view" => self.get_detail_view(arguments),
             "paint_solid" => self.paint_solid(arguments),
             "paint_material" => self.paint_material(arguments),
+            "paint_shape_solid" => self.paint_shape_solid(arguments),
+            "paint_shape_material" => self.paint_shape_material(arguments),
             "paint_batch" => self.paint_batch(arguments),
+            "list_shapes" => self.list_shapes(arguments),
+            "protect_shapes" => self.protect_shapes(arguments),
             "list_styles" => self.list_styles(arguments),
             "apply_style" => self.apply_style(arguments),
             "check_delivery" => self.check_delivery(arguments),
@@ -418,6 +422,10 @@ impl Server {
                 Value::Null
             },
         );
+        let shapes = planpaint::shapes(&dir, None).unwrap_or_default();
+        if !shapes.is_empty() {
+            o.insert("shapes".into(), json!(shapes));
+        }
         proposals_into(o, &report);
         Ok((v, None))
     }
@@ -567,7 +575,7 @@ fn analysis_tools(project: &Value, revision: &Value) -> Value {
         },
         {
             "name": "list_regions",
-            "description": "Page through the regions of an analysis: id, state, kind (room, stair, furniture, strip, wall, symbol: a hint), parent (children are furniture, fixtures, stair treads and other shapes drawn inside a region), area, bbox and anchor in page points, words, proposals. States are hints from the segmenter; you decide what each region is.",
+            "description": "Page through the regions of an analysis: id, state, kind (room, stair, furniture, strip, wall, symbol: a hint), parent (children are furniture, fixtures, stair treads and other shapes drawn inside a region), area, bbox and anchor in page points, words, proposals. States are hints from the segmenter; you decide what each region is. Also lists manual shapes (rectangles and polygons) when any exist.",
             "inputSchema": {"type": "object", "properties": {
                 "project": project,
                 "revision": revision,

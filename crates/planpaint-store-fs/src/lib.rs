@@ -28,7 +28,7 @@ mod tiff;
 
 pub use analysis::{
     AnalysisSummary, MAX_ANALYSIS_PIXELS, StoredAnalysis, list_analyses, load_analysis,
-    save_analysis,
+    load_analysis_budget, save_analysis,
 };
 pub use cache::{FsRenderCache, cache_key};
 pub use export::{

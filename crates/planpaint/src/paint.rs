@@ -628,7 +628,7 @@ pub fn effective_paints(dir: &Path) -> Result<Vec<EffectivePaint>> {
         dpi: SHAPE_REPORT_DPI,
         size_pt: None,
     };
-    replay(dir, &history, None, grid, |p| {
+    replay(dir, &history, None, grid, None, |p| {
         out.push(p);
         Ok(())
     })?;
@@ -664,9 +664,10 @@ pub(crate) fn replay(
     history: &History,
     page: Option<usize>,
     grid: ShapeGrid,
+    budget_bytes: Option<u64>,
     mut f: impl FnMut(EffectivePaint) -> Result<()>,
 ) -> Result<()> {
-    replay_ops(dir, history, page, grid, true, |op, area, mask| {
+    replay_ops(dir, history, page, grid, true, budget_bytes, |op, area, mask| {
         let fill = match &op.kind {
             OperationKind::PaintSolid { color, opacity, .. } => PaintFill::Solid {
                 color: *color,
@@ -700,9 +701,10 @@ pub(crate) fn replay_protection(
     history: &History,
     page: Option<usize>,
     grid: ShapeGrid,
+    budget_bytes: Option<u64>,
     mut f: impl FnMut(bool, CropMask, f64) -> Result<()>,
 ) -> Result<()> {
-    replay_ops(dir, history, page, grid, false, |op, area, mask| {
+    replay_ops(dir, history, page, grid, false, budget_bytes, |op, area, mask| {
         match op.kind {
             OperationKind::Protect { on, .. } => f(on, mask, area.dpi),
             _ => Ok(()),
@@ -720,6 +722,7 @@ fn replay_ops(
     page: Option<usize>,
     grid: ShapeGrid,
     defer_shapes: bool,
+    budget_bytes: Option<u64>,
     mut f: impl FnMut(&planpaint_domain::Operation, &Area, CropMask) -> Result<()>,
 ) -> Result<()> {
     let listed = planpaint_store_fs::list_analyses(dir).map_err(store_err)?;
@@ -799,7 +802,10 @@ fn replay_ops(
         }
         if cached.as_ref().is_none_or(|c| c.revision != rev) {
             drop(cached.take()); // free the old label map before loading
-            cached = Some(load_stored(dir, Some(rev))?);
+            cached = Some(
+                planpaint_store_fs::load_analysis_budget(dir, rev, budget_bytes)
+                    .map_err(store_err)?,
+            );
         }
         let stored = cached.as_ref().expect("just loaded");
         let ids: Vec<u32> = targets.iter().map(|t| t.region).collect();
@@ -1069,7 +1075,7 @@ impl Engine {
                 f64::from(base.height()) * 72.0 / dpi,
             )),
         };
-        replay(dir, history, Some(page), grid, |p| {
+        replay(dir, history, Some(page), grid, Some(budget_bytes), |p| {
             let shown = match p.fill {
                 PaintFill::Solid { .. } => layers.solid,
                 PaintFill::Material { .. } => layers.material,
@@ -1178,7 +1184,7 @@ impl Engine {
         // Protected areas take precedence over every paint (task 4.4): the
         // final protection state, one bit a pixel, clears the grid there.
         let mut protected: Vec<u64> = Vec::new();
-        replay_protection(dir, history, Some(page), grid, |on, mask, mask_dpi| {
+        replay_protection(dir, history, Some(page), grid, Some(budget_bytes), |on, mask, mask_dpi| {
             if protected.is_empty() {
                 protected = vec![0; top.len().div_ceil(64)];
             }
