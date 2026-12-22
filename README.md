@@ -10,7 +10,14 @@
 </p>
 
 <p align="center">
-  <a href="#installation"><img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Windows"/></a>
+  <a href="https://github.com/mertsyh/planpainter/releases/latest"><img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_Download-planpaint.zip-blue?style=for-the-badge" alt="Download"/></a>
+</p>
+
+<p align="center">
+  Windows · ~10 MB · No install needed — unzip and run
+</p>
+
+<p align="center">
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%2FApache--2.0-green?style=flat-square" alt="License"/></a>
   <img src="https://img.shields.io/badge/rust-1.88+-orange?style=flat-square&logo=rust" alt="Rust 1.88+"/>
   <img src="https://img.shields.io/badge/status-alpha-yellow?style=flat-square" alt="Alpha"/>
