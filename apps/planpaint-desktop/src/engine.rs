@@ -345,16 +345,25 @@ fn run(
                 changes,
                 task,
             }) => {
-                let outcome = match job {
-                    Some(j) => j.run(|| task(&engine)),
-                    None => task(&engine),
-                };
-                send(Event::Done {
-                    generation,
-                    what,
-                    changes,
-                    outcome,
-                });
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    match job {
+                        Some(j) => j.run(|| task(&engine)),
+                        None => task(&engine),
+                    }
+                }));
+                match outcome {
+                    Ok(result) => send(Event::Done {
+                        generation,
+                        what,
+                        changes,
+                        outcome: result,
+                    }),
+                    Err(_) => send(Event::Error {
+                        generation,
+                        what: "İç hata (panik)",
+                        message: format!("{what}: beklenmeyen hata oluştu"),
+                    }),
+                }
             }
             Work::Cmd(Cmd::Create {
                 generation,

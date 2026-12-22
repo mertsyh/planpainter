@@ -58,6 +58,23 @@ const STATES: [RegionState; 4] = [
     RegionState::Ink,
 ];
 
+#[cfg(windows)]
+fn is_pid_alive(pid: u32) -> bool {
+    use std::process::Command;
+    Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+        .output()
+        .is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .contains(&pid.to_string())
+        })
+}
+
+#[cfg(not(windows))]
+fn is_pid_alive(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
 fn state_tr(s: RegionState) -> &'static str {
     match s {
         RegionState::Candidate => "aday",
@@ -265,6 +282,8 @@ pub struct App {
     cpu_ms: Vec<f32>,
     /// The last task's result, for the status bar.
     notice: Option<String>,
+    /// Lock file handle kept open to prevent concurrent instances.
+    _lock: Option<std::fs::File>,
 }
 
 impl App {
@@ -303,6 +322,7 @@ impl App {
             bench,
             cpu_ms: Vec::new(),
             notice: None,
+            _lock: None,
         };
         if let Some((dir, page)) = open {
             app.open(dir, page);
@@ -311,6 +331,44 @@ impl App {
     }
 
     fn open(&mut self, dir: PathBuf, page: usize) {
+        let lock_path = dir.join("desktop.lock");
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(f) => {
+                let _ = std::io::Write::write_all(
+                    &mut &f,
+                    format!("{}", std::process::id()).as_bytes(),
+                );
+                self._lock = Some(f);
+            }
+            Err(_) => {
+                let stale = std::fs::read_to_string(&lock_path)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .is_some_and(|pid| !is_pid_alive(pid));
+                if stale {
+                    let _ = std::fs::remove_file(&lock_path);
+                    if let Ok(f) = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&lock_path)
+                    {
+                        let _ = std::io::Write::write_all(
+                            &mut &f,
+                            format!("{}", std::process::id()).as_bytes(),
+                        );
+                        self._lock = Some(f);
+                    }
+                } else {
+                    self.error =
+                        Some("Bu proje başka bir PlanPaint penceresinde açık.".into());
+                    return;
+                }
+            }
+        }
         self.generation += 1;
         self.busy = Some(format!("Açılıyor: {}", dir.display()));
         self.error = None;
@@ -1936,6 +1994,10 @@ impl Bench {
 
 impl Drop for App {
     fn drop(&mut self) {
+        if let Some(p) = &self.project {
+            let _ = std::fs::remove_file(p.dir.join("desktop.lock"));
+        }
+        self._lock.take();
         self.engine.shutdown();
     }
 }
