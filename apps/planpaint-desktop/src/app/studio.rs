@@ -8,8 +8,8 @@ use eframe::egui::{self, Color32, RichText, vec2};
 use planpaint::{
     Actor, BlendMode, ChildPolicy, DeliveryReport, ExportFormat, HistoryReport, Job, Layers,
     MaterialPaint, MaterialReport, MaterialRequest, Opacity, PROFILES, PaintRequest,
-    PatternSettings, Protection, RatioSource, Rgb, ScaleHint, ScaleReport, SolidPaint, StyleReport,
-    StyleRequest,
+    PatternSettings, Protection, RatioSource, Rgb, ScaleHint, ScaleReport, ShapeFill, ShapePaint,
+    SolidPaint, StyleReport, StyleRequest,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -24,6 +24,7 @@ pub(super) enum RightTab {
     Style,
     History,
     Check,
+    Shapes,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,6 +109,9 @@ pub(super) struct Studio {
     calibration_m: f64,
     export: ExportForm,
     pub(super) busy: Option<(&'static str, Instant, Option<Job>)>,
+    /// A task or an error the canvas raised, run or shown after it.
+    pub(super) pending: Option<(&'static str, Task)>,
+    pub(super) pending_error: Option<String>,
 }
 
 impl Studio {
@@ -155,6 +159,8 @@ impl Studio {
                 result: None,
             },
             busy: None,
+            pending: None,
+            pending_error: None,
         }
     }
 
@@ -341,6 +347,8 @@ impl App {
         s.history = planpaint::history(&p.dir).ok();
         s.materials = planpaint::materials(&p.dir).unwrap_or_default();
         s.scale = planpaint::page_scale(&p.dir, p.page).ok().flatten();
+        p.shapes.reload(&p.dir, p.page);
+        let s = &mut p.studio;
         s.protected = s
             .history
             .as_ref()
@@ -503,13 +511,17 @@ impl App {
             return;
         };
         let ids: Vec<u32> = p.selection.ids().iter().copied().collect();
+        // Selected shapes take precedence (ADR 0008).
+        let shape_ids: Vec<u32> = p.shapes.selected.iter().copied().collect();
         let revision = p.report.as_ref().map(|r| r.revision);
         let has_scale = p.studio.scale.is_some();
         let f = &mut p.studio.paint;
         let mut action: Option<(&'static str, Task)> = None;
         ui.heading("Boya");
-        if ids.is_empty() {
-            ui.weak("Boyamak için önce bölge seçin (tıkla, kutu ya da listeden).");
+        if !shape_ids.is_empty() {
+            ui.label(format!("{} şekil seçili", shape_ids.len()));
+        } else if ids.is_empty() {
+            ui.weak("Boyamak için önce bölge ya da şekil seçin (tıkla, kutu ya da listeden).");
         } else {
             ui.label(format!("{} bölge seçili", ids.len()));
         }
@@ -655,7 +667,7 @@ impl App {
         }
         ui.add_space(6.0);
         let busy = p.studio.busy.is_some();
-        let can = !ids.is_empty() && !busy && revision.is_some();
+        let can = !busy && (!shape_ids.is_empty() || (!ids.is_empty() && revision.is_some()));
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
@@ -672,6 +684,33 @@ impl App {
                 let dir = p.dir.clone();
                 let ids = ids.clone();
                 let requests: Vec<PaintRequest> = match f.mode {
+                    _ if !shape_ids.is_empty() => {
+                        let fill = |f: &PaintForm| match f.mode {
+                            FillMode::Solid => ShapeFill::Solid {
+                                color: Rgb(f.color),
+                                opacity: Opacity::new(f.opacity).unwrap_or(Opacity::FULL),
+                            },
+                            FillMode::Material => ShapeFill::Material {
+                                material: f.material.clone(),
+                                settings: Some(f.settings),
+                            },
+                        };
+                        let groups: Vec<Vec<u32>> =
+                            if f.mode == FillMode::Material && f.settings.grain {
+                                shape_ids.iter().map(|&i| vec![i]).collect()
+                            } else {
+                                vec![shape_ids.clone()]
+                            };
+                        groups
+                            .into_iter()
+                            .map(|shapes| {
+                                PaintRequest::Shape(ShapePaint {
+                                    shapes,
+                                    fill: fill(f),
+                                })
+                            })
+                            .collect()
+                    }
                     FillMode::Solid => {
                         f.recent.retain(|c| *c != f.color);
                         f.recent.insert(0, f.color);
@@ -735,6 +774,7 @@ impl App {
                 if ui.add_enabled(can, egui::Button::new(label)).clicked() {
                     let dir = p.dir.clone();
                     let ids = ids.clone();
+                    let shapes = shape_ids.clone();
                     let children = if f.include_children {
                         ChildPolicy::Include
                     } else {
@@ -743,6 +783,12 @@ impl App {
                     action = Some((
                         if on { "Koru" } else { "Korumayı kaldır" },
                         Box::new(move |_| {
+                            if !shapes.is_empty() {
+                                let r =
+                                    planpaint::protect_shapes(&dir, Actor::User, &shapes, on, None)
+                                        .map_err(|e| e.to_string())?;
+                                return Ok(Outcome::Message(format!("Şekil koruması: {}", r.op)));
+                            }
                             let r = planpaint::protect(
                                 &dir,
                                 Actor::User,

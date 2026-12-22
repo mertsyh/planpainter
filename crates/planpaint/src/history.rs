@@ -24,6 +24,9 @@ pub struct HistoryEntry {
     /// The analysis revision of the targets, for operations naming regions.
     pub analysis_revision: Option<u64>,
     pub regions: Vec<u32>,
+    /// Manual shapes the operation paints, protects, creates or changes
+    /// (ADR 0008).
+    pub shapes: Vec<u32>,
     /// A one-line description, e.g. `colour #D8C2A3 at 100 %`.
     pub summary: String,
 }
@@ -65,6 +68,14 @@ fn summary(kind: &OperationKind) -> String {
         OperationKind::DefineMaterial(m) => format!("material {:?} ({})", m.id, m.category),
         OperationKind::Protect { on: true, .. } => "protected from paint".into(),
         OperationKind::Protect { on: false, .. } => "protection lifted".into(),
+        OperationKind::CreateShape(s) => format!(
+            "shape {} on page {} ({:.0} pt2)",
+            s.id,
+            s.page + 1,
+            s.geometry.area()
+        ),
+        OperationKind::TransformShape { id, .. } => format!("shape {id} changed"),
+        OperationKind::DeleteShape { id } => format!("shape {id} deleted"),
     }
 }
 
@@ -89,6 +100,12 @@ pub fn history(dir: &Path) -> Result<HistoryReport> {
                 active: active.contains(&op.id),
                 analysis_revision: targets.first().map(|t| t.analysis_revision),
                 regions: targets.iter().map(|t| t.region).collect(),
+                shapes: match &op.kind {
+                    OperationKind::CreateShape(s) => vec![s.id],
+                    OperationKind::TransformShape { id, .. }
+                    | OperationKind::DeleteShape { id } => vec![*id],
+                    k => k.shapes().to_vec(),
+                },
                 summary: summary(&op.kind),
             }
         })

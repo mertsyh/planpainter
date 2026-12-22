@@ -23,6 +23,7 @@ mod paint;
 mod pdf;
 mod quality;
 pub(crate) mod scale;
+mod shape;
 mod style;
 mod tiles;
 mod view;
@@ -37,13 +38,14 @@ pub use material::{
 };
 pub use paint::{
     Composition, EXPORT_MIN_DPI, EffectivePaint, Layers, LegendEntry, MAX_BATCH, MaterialPaint,
-    OpReport, PaintFill, PaintLayer, PaintRequest, Protection, SolidPaint, approve_regions,
-    effective_paints, material_defaults, protect, redo, redo_as, undo, undo_as,
+    OpReport, PaintFill, PaintLayer, PaintRequest, Protection, ShapeFill, ShapePaint, SolidPaint,
+    approve_regions, effective_paints, material_defaults, protect, protect_shapes, redo, redo_as,
+    undo, undo_as,
 };
 pub use pdf::{PageCheck, PdfExport};
 pub use planpaint_domain::BarrierSource;
 pub use planpaint_domain::{Actor, ChildPolicy, DrawingScale, Opacity, RatioSource, Rgb};
-pub use planpaint_domain::{Anchor, PatternSettings};
+pub use planpaint_domain::{Anchor, ManualShape, PatternSettings, ShapeGeometry};
 pub use planpaint_domain::{
     Layout, PageEvidence, Project, RenderProfile, Rotation, Stroke, TextChar, VectorPath, Window,
     Word,
@@ -52,6 +54,7 @@ pub use planpaint_raster::CropMask;
 pub use planpaint_raster::{Gray8, Rgb8};
 pub use quality::{CONTRAST_MIN, CONTRAST_WARN, PaintQuality, QualityReport};
 pub use scale::{ScaleHint, ScaleReport, calibration, page_scale, ratio};
+pub use shape::{ShapeInfo, create_shape, delete_shape, shapes, transform_shape};
 pub use style::{
     MAX_STYLE_PAINTS, MissingTexture, PROFILES, Profile, StylePaint, StyleReport, StyleRequest,
     Surface, profile,

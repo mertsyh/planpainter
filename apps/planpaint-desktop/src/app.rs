@@ -1,6 +1,7 @@
 //! The application: a start screen with projects, and the project view with
 //! the analyze panel, the canvas and the region list (task G2).
 
+mod shapes;
 mod studio;
 
 use crate::engine::{Cmd, EngineHandle, Event};
@@ -101,6 +102,9 @@ enum Tool {
     Calibrate,
     /// Dragging moves the pattern offset of the paint form.
     Offset,
+    /// Manual shapes (ADR 0008).
+    Rect,
+    Polygon,
 }
 
 struct Layers {
@@ -110,6 +114,7 @@ struct Layers {
     ids: bool,
     barriers: bool,
     proposals: bool,
+    shapes: bool,
 }
 
 impl Default for Layers {
@@ -121,6 +126,7 @@ impl Default for Layers {
             ids: false,
             barriers: true,
             proposals: false,
+            shapes: true,
         }
     }
 }
@@ -198,6 +204,7 @@ struct Project {
     min_area: u32,
     running: Option<Running>,
     studio: Studio,
+    shapes: shapes::Shapes,
 }
 
 impl Project {
@@ -385,6 +392,7 @@ impl App {
                         min_area: 20,
                         running: None,
                         studio: Studio::new(&name),
+                        shapes: shapes::Shapes::default(),
                     });
                     self.reload_studio();
                     if let Some(r) = newest {
@@ -606,7 +614,11 @@ impl App {
             ui.selectable_value(&mut p.tool, Tool::Select, "Seç")
                 .on_hover_text("Tıkla: seç · tekrar tıkla: üst bölge · Shift: ekle/çıkar · Ctrl: çıkar\nSürükle: kutu (soldan sağa: tamamen içindekiler, sağdan sola: değenler)");
             ui.selectable_value(&mut p.tool, Tool::Barrier, "Bariyer çiz")
-                .on_hover_text("Sürükle: bariyer çiz (Shift: yatay/dikey) · sağ tık: sil\nBariyerler bir sonraki analizde kullanılır");
+                .on_hover_text("Sürükle: bariyer çiz (Shift: yatay/dikey) · tıkla: kesikli öneriyi kabul et · sağ tık: sil\nBariyerler bir sonraki analizde kullanılır");
+            ui.selectable_value(&mut p.tool, Tool::Rect, "▭")
+                .on_hover_text("Dikdörtgen şekil: sürükle (Shift: kare)");
+            ui.selectable_value(&mut p.tool, Tool::Polygon, "⬠")
+                .on_hover_text("Çokgen şekil: tıkla; ilk noktaya, Enter'a ya da çift tıklayınca kapanır\nBackspace: son noktayı sil · Shift: 0°/45°/90° · köşelere ve çizgilere yapışır");
             ui.separator();
             if ui.button("Sığdır").clicked() {
                 p.fitted = false;
@@ -619,6 +631,7 @@ impl App {
                 ui.checkbox(&mut l.ids, "Bölge numaraları (yalnız ekranda)");
                 ui.checkbox(&mut l.barriers, "Bariyerler");
                 ui.checkbox(&mut l.proposals, "Bariyer önerileri");
+                ui.checkbox(&mut l.shapes, "Şekiller (çerçeveler yalnız ekranda)");
             });
         });
         if go_home {
@@ -783,6 +796,7 @@ impl App {
             ui.selectable_value(&mut p.studio.right, RightTab::Style, "Stil");
             ui.selectable_value(&mut p.studio.right, RightTab::History, "Geçmiş");
             ui.selectable_value(&mut p.studio.right, RightTab::Check, "Kontrol");
+            ui.selectable_value(&mut p.studio.right, RightTab::Shapes, "Şekil");
         });
         ui.separator();
         match p.studio.right {
@@ -791,6 +805,7 @@ impl App {
             RightTab::Style => self.style_tab(ui),
             RightTab::History => self.history_tab(ui),
             RightTab::Check => self.check_tab(ui),
+            RightTab::Shapes => self.shape_tab(ui),
         }
     }
 
@@ -1119,9 +1134,21 @@ impl App {
                         combine,
                     );
                 }
-                if response.clicked_by(egui::PointerButton::Primary)
+                let shape_hit = response
+                    .clicked_by(egui::PointerButton::Primary)
+                    .then(|| response.interact_pointer_pos())
+                    .flatten()
+                    .and_then(|pos| p.shapes.hit(p.cam.to_page(pos)));
+                if let Some(id) = shape_hit {
+                    p.shapes.click(id, mods.shift, mods.command);
+                    p.selection.clear();
+                    p.studio.right = RightTab::Shapes;
+                } else if response.clicked_by(egui::PointerButton::Primary)
                     && let Some(pos) = response.interact_pointer_pos()
                 {
+                    if !mods.shift && !mods.command {
+                        p.shapes.selected.clear();
+                    }
                     let again = p.last_click.is_some_and(|l| l.distance(pos) < 4.0);
                     let combine = if mods.command {
                         Combine::Remove
@@ -1141,6 +1168,18 @@ impl App {
             }
             // Handled after the selection tools (clicks only).
             Tool::Calibrate => {}
+            Tool::Rect => {
+                if let Some(g) = App::rect_tool(p, ui, &response, &painter, mods.shift) {
+                    p.studio.pending = Some(("Şekil ekle", App::create_shape_task(p, g)));
+                }
+            }
+            Tool::Polygon => match App::polygon_tool(p, ui, &response, &painter, mods.shift) {
+                Some(Ok(g)) => {
+                    p.studio.pending = Some(("Şekil ekle", App::create_shape_task(p, g)));
+                }
+                Some(Err(e)) => p.studio.pending_error = Some(e),
+                None => {}
+            },
             Tool::Offset => {
                 if response.drag_started_by(egui::PointerButton::Primary) && primary_drag {
                     p.drag_from = ui
@@ -1205,6 +1244,21 @@ impl App {
                         p.barriers.push([x0, y0, x1, y1]);
                     }
                 }
+                if self.layers.proposals
+                    && response.clicked_by(egui::PointerButton::Primary)
+                    && let Some(pos) = response.interact_pointer_pos()
+                    && let Some(r) = &p.report
+                    && let Some(pr) = r.proposals.iter().find(|pr| {
+                        let b = pr.barrier;
+                        let (a, c) = (p.cam.to_screen([b[0], b[1]]), p.cam.to_screen([b[2], b[3]]));
+                        let ab = c - a;
+                        let t = ((pos - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+                        pos.distance(a + ab * t) < 8.0
+                    })
+                    && !p.barriers.contains(&pr.barrier)
+                {
+                    p.barriers.push(pr.barrier);
+                }
                 if response.secondary_clicked()
                     && let Some(pos) = response.interact_pointer_pos()
                 {
@@ -1260,7 +1314,12 @@ impl App {
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             p.drag_from = None;
-            p.selection.clear();
+            if p.shapes.polygon.is_empty() {
+                p.selection.clear();
+                p.shapes.selected.clear();
+            } else {
+                p.shapes.polygon.clear();
+            }
         }
 
         // Overlays: proposals, barriers, ids, selection and hover outlines.
@@ -1278,6 +1337,9 @@ impl App {
                     painter.add(s);
                 }
             }
+        }
+        if self.layers.shapes {
+            p.shapes.draw(&painter, p);
         }
         if self.layers.barriers {
             for b in &p.barriers {
@@ -1426,6 +1488,14 @@ impl eframe::App for App {
                     .default_size(320.0)
                     .show(ui, |ui| self.right_panel(ui));
                 egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+                if let Some(p) = self.project.as_mut() {
+                    if let Some(e) = p.studio.pending_error.take() {
+                        self.error = Some(e);
+                    }
+                    if let Some((what, task)) = p.studio.pending.take() {
+                        self.run_task(what, true, None, task);
+                    }
+                }
             }
         }
         let cpu = t0.elapsed().as_secs_f32() * 1000.0;

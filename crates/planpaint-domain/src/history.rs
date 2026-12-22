@@ -6,7 +6,10 @@
 //! newest child of the head, so editing after an undo starts a new branch and
 //! keeps the old one.
 
-use crate::{DrawingScale, Material, PatternSettings, RegionRef, SourceKind, is_slug};
+use crate::{
+    DrawingScale, ManualShape, Material, PatternSettings, RegionRef, ShapeGeometry, SourceKind,
+    is_slug,
+};
 use std::fmt;
 
 /// Most targets one operation may name.
@@ -97,6 +100,8 @@ pub enum OperationKind {
     /// Fill regions with a solid colour (task 3.2 derives the painted area).
     PaintSolid {
         targets: Vec<RegionRef>,
+        /// Manual shapes painted instead of regions (ADR 0008).
+        shapes: Vec<u32>,
         children: ChildPolicy,
         color: Rgb,
         opacity: Opacity,
@@ -111,6 +116,7 @@ pub enum OperationKind {
     /// the material's defaults with this paint's overrides applied.
     PaintMaterial {
         targets: Vec<RegionRef>,
+        shapes: Vec<u32>,
         children: ChildPolicy,
         material: String,
         settings: PatternSettings,
@@ -123,9 +129,21 @@ pub enum OperationKind {
     /// to every paint, earlier or later. Only a user may lift protection.
     Protect {
         targets: Vec<RegionRef>,
+        shapes: Vec<u32>,
         children: ChildPolicy,
         on: bool,
     },
+    /// Adds a manual shape (ADR 0008).
+    CreateShape(Box<ManualShape>),
+    /// Replaces a shape's geometry, and its name or z order when given.
+    TransformShape {
+        id: u32,
+        geometry: ShapeGeometry,
+        name: Option<String>,
+        z_order: Option<i32>,
+    },
+    /// Removes a shape; its paints stop showing.
+    DeleteShape { id: u32 },
 }
 
 impl OperationKind {
@@ -139,6 +157,9 @@ impl OperationKind {
             Self::DefineMaterial(_) => "define_material",
             Self::Protect { on: true, .. } => "protect",
             Self::Protect { on: false, .. } => "unprotect",
+            Self::CreateShape(_) => "create_shape",
+            Self::TransformShape { .. } => "transform_shape",
+            Self::DeleteShape { .. } => "delete_shape",
         }
     }
 
@@ -160,6 +181,17 @@ impl OperationKind {
         if let Self::DefineMaterial(m) = self {
             return m.validate().map_err(|_| HistoryError::Material);
         }
+        match self {
+            Self::CreateShape(s) => return s.validate().map_err(|_| HistoryError::Shape),
+            Self::TransformShape { geometry, name, .. } => {
+                return match name {
+                    Some(n) if crate::shape::validate_name(n).is_err() => Err(HistoryError::Shape),
+                    _ => geometry.validate().map_err(|_| HistoryError::Shape),
+                };
+            }
+            Self::DeleteShape { .. } => return Ok(()),
+            _ => {}
+        }
         if let Self::PaintMaterial {
             material, settings, ..
         } = self
@@ -168,9 +200,14 @@ impl OperationKind {
             return Err(HistoryError::Material);
         }
         let targets = self.targets();
-        if targets.is_empty()
-            || targets.len() > MAX_TARGETS
+        let shapes = self.shapes();
+        // Regions or shapes, never both (ADR 0008); approvals name regions.
+        let named = targets.len().max(shapes.len());
+        if named == 0
+            || (!targets.is_empty() && !shapes.is_empty())
+            || named > MAX_TARGETS
             || targets.windows(2).any(|w| w[0] >= w[1])
+            || shapes.windows(2).any(|w| w[0] >= w[1])
         {
             return Err(HistoryError::Targets);
         }
@@ -200,7 +237,17 @@ impl OperationKind {
             | Self::PaintMaterial { targets, .. }
             | Self::Protect { targets, .. }
             | Self::ApproveRegions { targets } => targets,
-            Self::SetScale { .. } | Self::DefineMaterial(_) => &[],
+            _ => &[],
+        }
+    }
+
+    /// The manual shapes the operation paints or protects.
+    pub fn shapes(&self) -> &[u32] {
+        match self {
+            Self::PaintSolid { shapes, .. }
+            | Self::PaintMaterial { shapes, .. }
+            | Self::Protect { shapes, .. } => shapes,
+            _ => &[],
         }
     }
 }
@@ -265,6 +312,13 @@ pub enum HistoryError {
     Material,
     /// A material's source kind does not match the actor.
     Provenance,
+    /// An invalid manual shape (ADR 0008).
+    Shape,
+    /// A shape id that is reused, missing, or shapes of one operation on
+    /// several pages.
+    ShapeRef,
+    /// An agent moving or deleting a user's shape or a protected shape.
+    AgentShape,
 }
 
 impl fmt::Display for HistoryError {
@@ -278,6 +332,13 @@ impl fmt::Display for HistoryError {
             Self::Scale => "invalid drawing scale",
             Self::Material => "invalid material definition",
             Self::Provenance => "a material's source must match who records it",
+            Self::Shape => "invalid manual shape",
+            Self::ShapeRef => {
+                "shape ids must be new when created, exist when named, and be on one page"
+            }
+            Self::AgentShape => {
+                "an agent may not move or delete a user's shape or a protected shape"
+            }
         })
     }
 }
@@ -292,6 +353,86 @@ pub struct History {
 }
 
 impl History {
+    /// Checks operations about to be appended after the head against the
+    /// shapes they name (ADR 0008): a created id is new across the whole
+    /// log; a changed, deleted, painted or protected shape exists at that
+    /// point and named shapes share a page; an agent changes or deletes
+    /// neither a user's shape nor a protected one.
+    pub fn check_shapes(&self, new: &[Operation]) -> Result<(), HistoryError> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut max_id = self
+            .ops
+            .iter()
+            .filter_map(|o| match &o.kind {
+                OperationKind::CreateShape(s) => Some(s.id),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        // id -> (page, creator), and the protected ids, at the head.
+        let mut live: BTreeMap<u32, (u32, Actor)> = BTreeMap::new();
+        let mut protected: BTreeSet<u32> = BTreeSet::new();
+        let mut apply = |op: &Operation,
+                         live: &mut BTreeMap<u32, (u32, Actor)>,
+                         check: bool|
+         -> Result<(), HistoryError> {
+            match &op.kind {
+                OperationKind::CreateShape(s) => {
+                    if check && s.id <= max_id {
+                        return Err(HistoryError::ShapeRef);
+                    }
+                    max_id = max_id.max(s.id);
+                    live.insert(s.id, (s.page, op.actor));
+                }
+                OperationKind::TransformShape { id, .. } | OperationKind::DeleteShape { id } => {
+                    let Some(&(_, creator)) = live.get(id) else {
+                        return if check {
+                            Err(HistoryError::ShapeRef)
+                        } else {
+                            Ok(())
+                        };
+                    };
+                    if check
+                        && op.actor == Actor::Agent
+                        && (creator == Actor::User || protected.contains(id))
+                    {
+                        return Err(HistoryError::AgentShape);
+                    }
+                    if matches!(op.kind, OperationKind::DeleteShape { .. }) {
+                        live.remove(id);
+                    }
+                }
+                kind => {
+                    let shapes = kind.shapes();
+                    if check && !shapes.is_empty() {
+                        let mut pages = shapes.iter().map(|id| live.get(id).map(|s| s.0));
+                        let first = pages.next().flatten().ok_or(HistoryError::ShapeRef)?;
+                        if pages.any(|p| p != Some(first)) {
+                            return Err(HistoryError::ShapeRef);
+                        }
+                    }
+                    if let OperationKind::Protect { on, .. } = kind {
+                        for id in shapes {
+                            if *on {
+                                protected.insert(*id);
+                            } else {
+                                protected.remove(id);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+        for op in self.active() {
+            apply(op, &mut live, false)?;
+        }
+        for op in new {
+            apply(op, &mut live, true)?;
+        }
+        Ok(())
+    }
+
     pub fn new(ops: Vec<Operation>, head: Option<OpId>) -> Result<Self, HistoryError> {
         for (i, op) in ops.iter().enumerate() {
             if op.id != OpId(i as u64 + 1) || op.parent.is_some_and(|p| p >= op.id) {
@@ -357,6 +498,61 @@ impl History {
 mod tests {
     use super::*;
 
+    #[test]
+    fn shape_operations_validate() {
+        let shape = |geometry| {
+            OperationKind::CreateShape(Box::new(ManualShape {
+                id: 1,
+                page: 0,
+                name: "ofis".into(),
+                z_order: 0,
+                geometry,
+            }))
+        };
+        let rect = ShapeGeometry::Rect {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 5.0,
+            y1: 5.0,
+        };
+        assert_eq!(shape(rect.clone()).validate(), Ok(()));
+        let bow = ShapeGeometry::Polygon {
+            points: vec![[0.0, 0.0], [5.0, 5.0], [5.0, 0.0], [0.0, 5.0]],
+        };
+        assert_eq!(shape(bow).validate(), Err(HistoryError::Shape));
+        let paint = |targets: Vec<RegionRef>, shapes: Vec<u32>| OperationKind::PaintSolid {
+            targets,
+            shapes,
+            children: ChildPolicy::Exclude,
+            color: Rgb([1, 2, 3]),
+            opacity: Opacity::FULL,
+        };
+        let r = RegionRef {
+            analysis_revision: 1,
+            region: 2,
+        };
+        assert_eq!(paint(vec![], vec![1, 2]).validate(), Ok(()));
+        assert_eq!(
+            paint(vec![r], vec![1]).validate(),
+            Err(HistoryError::Targets)
+        );
+        assert_eq!(
+            paint(vec![], vec![2, 1]).validate(),
+            Err(HistoryError::Targets)
+        );
+        assert_eq!(paint(vec![], vec![]).validate(), Err(HistoryError::Targets));
+        assert_eq!(
+            OperationKind::TransformShape {
+                id: 1,
+                geometry: rect,
+                name: Some("a	b".into()),
+                z_order: None
+            }
+            .validate(),
+            Err(HistoryError::Shape)
+        );
+    }
+
     fn paint(id: u64, parent: Option<u64>) -> Operation {
         Operation {
             id: OpId(id),
@@ -369,6 +565,7 @@ mod tests {
                     analysis_revision: 1,
                     region: 2,
                 }],
+                shapes: vec![],
                 children: ChildPolicy::Include,
                 color: Rgb([1, 2, 3]),
                 opacity: Opacity::FULL,

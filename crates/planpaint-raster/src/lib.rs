@@ -7,6 +7,7 @@
 
 pub mod compose;
 pub mod morph;
+pub mod polygon;
 pub mod trace;
 
 use planpaint_domain::Window;

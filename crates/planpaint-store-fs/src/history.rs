@@ -13,9 +13,9 @@ use crate::{
     Error, HISTORY, MANIFEST, Result, io, read_bounded, read_manifest_dto, write_manifest,
 };
 use planpaint_domain::{
-    Actor, Anchor, BlendMode, ChildPolicy, DrawingScale, History, Material, MaterialSource, OpId,
-    Opacity, Operation, OperationKind, PatternSettings, Point, RatioSource, RegionRef, Rgb, Sha256,
-    SourceKind,
+    Actor, Anchor, BlendMode, ChildPolicy, DrawingScale, History, ManualShape, Material,
+    MaterialSource, OpId, Opacity, Operation, OperationKind, PatternSettings, Point, RatioSource,
+    RegionRef, Rgb, Sha256, ShapeGeometry, SourceKind,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -88,6 +88,8 @@ struct PaintSolidParams {
     color: String,
     opacity: f64,
     children: ChildrenDto,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shapes: Vec<u32>,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +100,60 @@ struct NoParams {}
 #[serde(deny_unknown_fields)]
 struct ProtectParams {
     children: ChildrenDto,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shapes: Vec<u32>,
+}
+
+/// A shape outline (ADR 0008): `{"rect": [x0, y0, x1, y1]}` or
+/// `{"polygon": [[x, y], ...]}`, page points.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum GeometryDto {
+    Rect([f64; 4]),
+    Polygon(Vec<[f64; 2]>),
+}
+
+impl GeometryDto {
+    fn of(g: &ShapeGeometry) -> Self {
+        match g {
+            ShapeGeometry::Rect { x0, y0, x1, y1 } => Self::Rect([*x0, *y0, *x1, *y1]),
+            ShapeGeometry::Polygon { points } => Self::Polygon(points.clone()),
+        }
+    }
+
+    fn geometry(self) -> ShapeGeometry {
+        match self {
+            Self::Rect([x0, y0, x1, y1]) => ShapeGeometry::Rect { x0, y0, x1, y1 },
+            Self::Polygon(points) => ShapeGeometry::Polygon { points },
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateShapeParams {
+    shape: u32,
+    page: u32,
+    name: String,
+    z_order: i32,
+    geometry: GeometryDto,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TransformShapeParams {
+    shape: u32,
+    geometry: GeometryDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    z_order: Option<i32>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteShapeParams {
+    shape: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,6 +162,8 @@ struct PaintMaterialParams {
     material: String,
     children: ChildrenDto,
     settings: SettingsDto,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shapes: Vec<u32>,
 }
 
 fn children_dto(c: &ChildPolicy) -> ChildrenDto {
@@ -337,6 +395,7 @@ fn to_line(op: &Operation) -> Result<String> {
     let (targets, parameters) = match &op.kind {
         OperationKind::PaintSolid {
             targets,
+            shapes,
             children,
             color,
             opacity,
@@ -350,12 +409,16 @@ fn to_line(op: &Operation) -> Result<String> {
                     ChildPolicy::Exclude => ChildrenDto::Exclude,
                     ChildPolicy::Select(ids) => ChildrenDto::Select(ids.clone()),
                 },
+                shapes: shapes.clone(),
             })
             .map_err(|e| bad(e.to_string()))?,
         ),
         OperationKind::ApproveRegions { targets } => (targets, serde_json::json!({})),
         OperationKind::Protect {
-            targets, children, ..
+            targets,
+            shapes,
+            children,
+            ..
         } => (
             targets,
             serde_json::to_value(ProtectParams {
@@ -364,11 +427,13 @@ fn to_line(op: &Operation) -> Result<String> {
                     ChildPolicy::Exclude => ChildrenDto::Exclude,
                     ChildPolicy::Select(ids) => ChildrenDto::Select(ids.clone()),
                 },
+                shapes: shapes.clone(),
             })
             .map_err(|e| bad(e.to_string()))?,
         ),
         OperationKind::PaintMaterial {
             targets,
+            shapes,
             children,
             material,
             settings,
@@ -378,6 +443,7 @@ fn to_line(op: &Operation) -> Result<String> {
                 material: material.clone(),
                 children: children_dto(children),
                 settings: SettingsDto::from_settings(settings),
+                shapes: shapes.clone(),
             })
             .map_err(|e| bad(e.to_string()))?,
         ),
@@ -388,6 +454,37 @@ fn to_line(op: &Operation) -> Result<String> {
         OperationKind::SetScale { page, scale } => (
             &Vec::new(),
             serde_json::to_value(scale_params(*page, scale)).map_err(|e| bad(e.to_string()))?,
+        ),
+        OperationKind::CreateShape(shape) => (
+            &Vec::new(),
+            serde_json::to_value(CreateShapeParams {
+                shape: shape.id,
+                page: shape.page,
+                name: shape.name.clone(),
+                z_order: shape.z_order,
+                geometry: GeometryDto::of(&shape.geometry),
+            })
+            .map_err(|e| bad(e.to_string()))?,
+        ),
+        OperationKind::TransformShape {
+            id,
+            geometry,
+            name,
+            z_order,
+        } => (
+            &Vec::new(),
+            serde_json::to_value(TransformShapeParams {
+                shape: *id,
+                geometry: GeometryDto::of(geometry),
+                name: name.clone(),
+                z_order: *z_order,
+            })
+            .map_err(|e| bad(e.to_string()))?,
+        ),
+        OperationKind::DeleteShape { id } => (
+            &Vec::new(),
+            serde_json::to_value(DeleteShapeParams { shape: *id })
+                .map_err(|e| bad(e.to_string()))?,
         ),
     };
     let line = Line {
@@ -445,6 +542,7 @@ fn from_line(text: &str) -> Result<Operation> {
                 serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
             OperationKind::PaintSolid {
                 targets,
+                shapes: p.shapes,
                 children: match p.children {
                     ChildrenDto::Include => ChildPolicy::Include,
                     ChildrenDto::Exclude => ChildPolicy::Exclude,
@@ -461,6 +559,7 @@ fn from_line(text: &str) -> Result<Operation> {
                 serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
             OperationKind::Protect {
                 targets,
+                shapes: p.shapes,
                 children: children_of(p.children),
                 on: kind == "protect",
             }
@@ -475,6 +574,7 @@ fn from_line(text: &str) -> Result<Operation> {
                 serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
             OperationKind::PaintMaterial {
                 targets,
+                shapes: p.shapes,
                 children: children_of(p.children),
                 material: p.material,
                 settings: p.settings.to_settings()?,
@@ -495,6 +595,39 @@ fn from_line(text: &str) -> Result<Operation> {
             let p: ScaleParams =
                 serde_json::from_value(line.parameters).map_err(|e| bad(e.to_string()))?;
             parse_scale(p)?
+        }
+        kind @ ("create_shape" | "transform_shape" | "delete_shape") => {
+            if !targets.is_empty() {
+                return Err(bad(format!("{kind} names no regions")));
+            }
+            let params = line.parameters;
+            let parse_err = |e: serde_json::Error| bad(e.to_string());
+            match kind {
+                "create_shape" => {
+                    let p: CreateShapeParams = serde_json::from_value(params).map_err(parse_err)?;
+                    OperationKind::CreateShape(Box::new(ManualShape {
+                        id: p.shape,
+                        page: p.page,
+                        name: p.name,
+                        z_order: p.z_order,
+                        geometry: p.geometry.geometry(),
+                    }))
+                }
+                "transform_shape" => {
+                    let p: TransformShapeParams =
+                        serde_json::from_value(params).map_err(parse_err)?;
+                    OperationKind::TransformShape {
+                        id: p.shape,
+                        geometry: p.geometry.geometry(),
+                        name: p.name,
+                        z_order: p.z_order,
+                    }
+                }
+                _ => {
+                    let p: DeleteShapeParams = serde_json::from_value(params).map_err(parse_err)?;
+                    OperationKind::DeleteShape { id: p.shape }
+                }
+            }
         }
         // Never guess at a type written by a newer engine.
         t => return Err(bad(format!("unknown operation type {t:?}"))),
@@ -610,6 +743,7 @@ pub fn append_many(
     let time = now_ms();
     let mut ids = Vec::with_capacity(kinds.len());
     let mut lines = String::new();
+    let mut ops = Vec::with_capacity(kinds.len());
     for kind in kinds {
         let op = Operation {
             id,
@@ -624,7 +758,11 @@ pub fn append_many(
         ids.push(id);
         parent = Some(id);
         id = OpId(id.0 + 1);
+        ops.push(op);
     }
+    // Shape ids and owners against the log as it is under the lock (Codex
+    // G4 review).
+    history.check_shapes(&ops).map_err(|e| bad(e.to_string()))?;
     // Refuse a commit the reader would refuse afterwards (Codex 3A review).
     if complete + lines.len() as u64 > MAX_HISTORY_BYTES {
         return Err(bad(format!(

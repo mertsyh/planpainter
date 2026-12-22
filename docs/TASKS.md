@@ -169,7 +169,16 @@ The maintainer started the GUI before Phase 5 (D-025 amendment, 2026-12-21). Pla
   - [x] G3.8 Export tab: PDF (neutral or original ink, dpi shown, alignment summary), PNG or TIFF (dpi, layers, quality report), "show in folder". Never annotations.
   - [x] G3.9 Fix: barrier and box drags keep their start in page points from the press position, so zooming or panning during a drag no longer moves the start.
   - [ ] G3.10 Maintainer walkthrough (done-when): Frej plan 09 painted to the bohem result and exported from the GUI only, delivery check ok. Prepared project and guide: `D:\planpaint-projeler\frej-09-g3\G3-deneme.md` (the bohem analysis copied in: today's `segment/5` splits plan 09 into 7498 regions instead of 7488, so region ids differ).
-- **G4–G7**: see the plan; tasks are added when each phase starts.
+- **G4** Barriers and manual shapes (started 2026-12-22)
+  - [x] G4.1 ADR 0008 (proposed): rectangles and simple polygons in page points; `create_shape`, `transform_shape`, `delete_shape`; paints and protection name `shapes` instead of regions; shape paints follow the current outline and compose above region paints by z order; agents may not move or delete a user's shape.
+  - [x] G4.2 Domain and store: `ManualShape`, `ShapeGeometry` (at most 1024 points; crossing edges, repeated points and fold-backs refused), the three operations and the optional `shapes` parameter; old lines load unchanged and region paints are written as before.
+  - [x] G4.3 Raster: `polygon_mask` (even-odd at pixel centres) and `union`. Facade: `shapes`, `create_shape`, `transform_shape`, `delete_shape`, `protect_shapes`, `PaintRequest::Shape`; replay draws shape masks on the composition's own grid, so previews, PNG/TIFF/PDF exports, protection and the delivery check all see them (test `tests/shapes.rs`: paint, move, protect, PDF alignment, delete, undo, agent refusal).
+  - [x] G4.4 Desktop: rectangle tool (Shift: square) and polygon tool (close on the first point, Enter or double click; Backspace; Shift 0°/45°/90°; snap to shape corners and region edges; crossing polygons refused), shapes drawn and selected above regions, Shape tab (list, name, z order, exact x, y, width, height in pt or m, delete), Paint tab paints and protects selected shapes; Barrier tool accepts a dashed gap proposal with a click.
+  - [ ] G4.5 Barriers in `history.jsonl` (the plan's done-when): barriers are still inputs stored with each analysis, not history operations.
+  - [ ] G4.6 MCP: `list_regions` lists shapes and agents can paint them (planned with G6).
+  - [ ] G4.7 Maintainer walkthrough: draw, paint, move, undo and export shapes.
+  - Codex review (`docs/CODEX_G4_REVIEW.md`): 9 High; 6 fixed (PDF pages of shape paints, shape ids and owners checked in the store under the lock, protected shapes out of agents' reach, one bounded mask buffer, polygons capped at 1024 points, z orders kept per shape), 3 backlog (ink bleed into protected ink, grain axis of near-square shapes across grids, protection overlay drawn from the replayed mask).
+- **G5–G7**: see the plan; tasks are added when each phase starts.
 
 ## Task reporting format
 

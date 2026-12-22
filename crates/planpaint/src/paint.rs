@@ -8,7 +8,7 @@
 
 use crate::{Engine, Error, ErrorKind, Result, err, load_stored, store_err, vision_err};
 use planpaint_domain::{
-    Actor, Anchor, BlendMode, ChildPolicy, History, Material, Opacity, OperationKind,
+    Actor, Anchor, BlendMode, ChildPolicy, History, ManualShape, Material, Opacity, OperationKind,
     PatternSettings, RegionRef, Rgb, Sha256,
 };
 use planpaint_raster::CropMask;
@@ -128,6 +128,30 @@ pub(crate) fn current_revision(dir: &Path, expected: Option<u64>) -> Result<u64>
 pub enum PaintRequest {
     Solid(SolidPaint),
     Material(MaterialPaint),
+    /// Paints manual shapes (ADR 0008).
+    Shape(ShapePaint),
+}
+
+/// A paint of manual shapes (ADR 0008): it follows the shapes' current
+/// outlines and composes above region paints, by z order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShapePaint {
+    /// Shape ids on one page (any order, duplicates removed).
+    pub shapes: Vec<u32>,
+    pub fill: ShapeFill,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShapeFill {
+    Solid {
+        color: Rgb,
+        opacity: Opacity,
+    },
+    Material {
+        material: String,
+        /// The material's defaults if `None`.
+        settings: Option<PatternSettings>,
+    },
 }
 
 /// Most paints in one batch.
@@ -225,6 +249,7 @@ impl Engine {
             let slot = match p {
                 PaintRequest::Solid(s) => &mut s.analysis_revision,
                 PaintRequest::Material(m) => &mut m.analysis_revision,
+                PaintRequest::Shape(_) => continue,
             };
             if slot.is_none() {
                 *slot = latest;
@@ -235,6 +260,7 @@ impl Engine {
             let checked = match p {
                 PaintRequest::Solid(p) => self.plan_solid(dir, p),
                 PaintRequest::Material(p) => self.plan_material(dir, p),
+                PaintRequest::Shape(p) => plan_shape(dir, p),
             };
             planned.push(checked.map_err(|mut e| {
                 if !single {
@@ -269,6 +295,7 @@ impl Engine {
             paint.children,
             |_, targets, children| {
                 Ok(OperationKind::PaintSolid {
+                    shapes: vec![],
                     targets,
                     children,
                     color,
@@ -299,6 +326,7 @@ impl Engine {
                     ));
                 }
                 Ok(OperationKind::PaintMaterial {
+                    shapes: vec![],
                     targets,
                     children,
                     material: id,
@@ -342,6 +370,85 @@ impl Engine {
             area_pt2: pt2(pixels, stored.dpi),
         })
     }
+}
+
+/// Checks a shape paint and builds its operation, without recording it.
+fn plan_shape(dir: &Path, paint: ShapePaint) -> Result<Planned> {
+    let (page, shapes, area_pt2) = crate::shape::resolve(dir, &paint.shapes)?;
+    let kind = match paint.fill {
+        ShapeFill::Solid { color, opacity } => OperationKind::PaintSolid {
+            targets: Vec::new(),
+            shapes,
+            children: ChildPolicy::Exclude,
+            color,
+            opacity,
+        },
+        ShapeFill::Material { material, settings } => {
+            let m = active_material(dir, &material)?;
+            let settings = settings.unwrap_or(m.defaults);
+            settings.validate().map_err(|e| err(ErrorKind::Input, e))?;
+            if crate::page_scale(dir, page as usize)?.is_none() {
+                return Err(err(
+                    ErrorKind::Input,
+                    format!(
+                        "page {} has no drawing scale; set it before painting materials",
+                        page + 1
+                    ),
+                ));
+            }
+            OperationKind::PaintMaterial {
+                targets: Vec::new(),
+                shapes,
+                children: ChildPolicy::Exclude,
+                material,
+                settings,
+            }
+        }
+    };
+    Ok(Planned {
+        kind,
+        analysis_revision: 0,
+        pixels: 0,
+        area_pt2,
+    })
+}
+
+/// Protects manual shapes from paint, or lifts that protection (users
+/// only), like [`protect`] for regions (ADR 0008).
+pub fn protect_shapes(
+    dir: &Path,
+    actor: Actor,
+    shapes: &[u32],
+    on: bool,
+    expected_revision: Option<u64>,
+) -> Result<OpReport> {
+    if actor == Actor::Agent && !on {
+        return Err(err(
+            ErrorKind::Approval,
+            "only the user may lift protection",
+        ));
+    }
+    let revision = current_revision(dir, expected_revision)?;
+    let (_, shapes, area_pt2) = crate::shape::resolve(dir, shapes)?;
+    let (op, project_revision) = planpaint_store_fs::append(
+        dir,
+        actor,
+        OperationKind::Protect {
+            targets: Vec::new(),
+            shapes,
+            children: ChildPolicy::Exclude,
+            on,
+        },
+        Some(revision),
+    )
+    .map_err(history_err)?;
+    Ok(OpReport {
+        op: op.to_string(),
+        project_revision,
+        analysis_revision: 0,
+        pixels: 0,
+        area_pt2,
+    })
 }
 
 /// The active definition of material `id`.
@@ -407,6 +514,7 @@ pub fn protect(
         dir,
         actor,
         OperationKind::Protect {
+            shapes: vec![],
             targets,
             children: request.children,
             on: request.on,
@@ -516,23 +624,49 @@ pub fn redo_as(dir: &Path, actor: Actor, expected_revision: Option<u64>) -> Resu
 pub fn effective_paints(dir: &Path) -> Result<Vec<EffectivePaint>> {
     let history = planpaint_store_fs::load_history(dir).map_err(history_err)?;
     let mut out = Vec::new();
-    replay(dir, &history, None, |p| {
+    let grid = ShapeGrid {
+        dpi: SHAPE_REPORT_DPI,
+        size_pt: None,
+    };
+    replay(dir, &history, None, grid, |p| {
         out.push(p);
         Ok(())
     })?;
     Ok(out)
 }
 
-/// Calls `f` for each active paint (on `page`, if given), oldest first.
-/// Analyses on other pages are never loaded, and one analysis is kept at a
-/// time, so memory stays at one label map plus one mask (Codex 3A review).
+/// The grid shape paints are reported on outside a composition.
+const SHAPE_REPORT_DPI: f64 = 150.0;
+
+/// The grid shapes are drawn on: its dpi and, when known, the page size
+/// in points (otherwise taken from an analysis of the page).
+#[derive(Clone, Copy)]
+pub(crate) struct ShapeGrid {
+    pub dpi: f64,
+    pub size_pt: Option<(f64, f64)>,
+}
+
+/// Where a replayed operation's mask lies. Shape operations have no
+/// analysis (`revision` 0) and are drawn on the grid the caller asked for.
+pub(crate) struct Area {
+    pub revision: u64,
+    pub page: usize,
+    pub dpi: f64,
+}
+
+/// Calls `f` for each active paint (on `page`, if given): region paints
+/// oldest first, then shape paints by z order and age (ADR 0008), drawn at
+/// `grid`. Analyses on other pages are never loaded, and one analysis
+/// is kept at a time, so memory stays at one label map plus one mask (Codex
+/// 3A review).
 pub(crate) fn replay(
     dir: &Path,
     history: &History,
     page: Option<usize>,
+    grid: ShapeGrid,
     mut f: impl FnMut(EffectivePaint) -> Result<()>,
 ) -> Result<()> {
-    replay_ops(dir, history, page, |op, stored, mask| {
+    replay_ops(dir, history, page, grid, true, |op, area, mask| {
         let fill = match &op.kind {
             OperationKind::PaintSolid { color, opacity, .. } => PaintFill::Solid {
                 color: *color,
@@ -549,9 +683,9 @@ pub(crate) fn replay(
         f(EffectivePaint {
             op: op.id.to_string(),
             actor: op.actor,
-            analysis_revision: stored.revision,
-            page: stored.page,
-            dpi: stored.dpi,
+            analysis_revision: area.revision,
+            page: area.page,
+            dpi: area.dpi,
             fill,
             mask,
         })
@@ -559,34 +693,54 @@ pub(crate) fn replay(
 }
 
 /// Calls `f(on, mask, dpi)` for each active protect or unprotect operation
-/// (on `page`, if given), oldest first (task 4.4).
+/// (on `page`, if given), oldest first (task 4.4), shapes drawn at
+/// `grid`.
 pub(crate) fn replay_protection(
     dir: &Path,
     history: &History,
     page: Option<usize>,
+    grid: ShapeGrid,
     mut f: impl FnMut(bool, CropMask, f64) -> Result<()>,
 ) -> Result<()> {
-    replay_ops(dir, history, page, |op, stored, mask| match op.kind {
-        OperationKind::Protect { on, .. } => f(on, mask, stored.dpi),
-        _ => Ok(()),
+    replay_ops(dir, history, page, grid, false, |op, area, mask| {
+        match op.kind {
+            OperationKind::Protect { on, .. } => f(on, mask, area.dpi),
+            _ => Ok(()),
+        }
     })
 }
 
 /// Resolves the area of every active operation that names regions with a
-/// child policy (paints and protection), oldest first.
+/// child policy, or shapes (paints and protection), oldest first. With
+/// `defer_shapes`, shape operations come after all region operations, by
+/// their highest z order and then their age.
 fn replay_ops(
     dir: &Path,
     history: &History,
     page: Option<usize>,
-    mut f: impl FnMut(&planpaint_domain::Operation, &StoredAnalysis, CropMask) -> Result<()>,
+    grid: ShapeGrid,
+    defer_shapes: bool,
+    mut f: impl FnMut(&planpaint_domain::Operation, &Area, CropMask) -> Result<()>,
 ) -> Result<()> {
-    let pages: BTreeMap<u64, usize> = planpaint_store_fs::list_analyses(dir)
-        .map_err(store_err)?
-        .into_iter()
-        .map(|s| (s.revision, s.page))
+    let listed = planpaint_store_fs::list_analyses(dir).map_err(store_err)?;
+    let pages: BTreeMap<u64, usize> = listed.iter().map(|s| (s.revision, s.page)).collect();
+    // Page sizes in points, from any analysis of the page, bound shape
+    // masks to the page (a far-off shape must not allocate a huge canvas).
+    let sizes: BTreeMap<usize, (f64, f64)> = listed
+        .iter()
+        .map(|s| {
+            let k = 72.0 / s.dpi;
+            (s.page, (f64::from(s.width) * k, f64::from(s.height) * k))
+        })
         .collect();
+    let size_of = |page: usize| grid.size_pt.or_else(|| sizes.get(&page).copied());
+    let shapes_now = crate::shape::current(history);
+    // (z order, age, operation, its live shapes at that z order).
+    let mut deferred: Vec<(i32, usize, &planpaint_domain::Operation, Vec<&ManualShape>)> =
+        Vec::new();
     let mut cached: Option<StoredAnalysis> = None;
-    for op in history.active() {
+    let active = history.active();
+    for (index, op) in active.iter().enumerate() {
         let (targets, children) = match &op.kind {
             OperationKind::PaintSolid {
                 targets, children, ..
@@ -599,6 +753,34 @@ fn replay_ops(
             } => (targets, children),
             _ => continue,
         };
+        if targets.is_empty() {
+            // A shape operation (ADR 0008): shapes deleted since are skipped.
+            let live: Vec<&ManualShape> = op
+                .kind
+                .shapes()
+                .iter()
+                .filter_map(|id| shapes_now.get(id).map(|(s, _)| s))
+                .collect();
+            let Some(first) = live.first() else {
+                continue;
+            };
+            if page.is_some_and(|p| p != first.page as usize) {
+                continue;
+            }
+            if defer_shapes {
+                // Each z order of the paint's shapes composes at its own
+                // place (Codex G4 review): a low shape of a paint never
+                // covers a higher shape painted separately.
+                let zs: BTreeSet<i32> = live.iter().map(|s| s.z_order).collect();
+                for z in zs {
+                    let group = live.iter().copied().filter(|s| s.z_order == z).collect();
+                    deferred.push((z, index, op, group));
+                }
+            } else {
+                emit_shapes(op, &live, grid.dpi, size_of(first.page as usize), &mut f)?;
+            }
+            continue;
+        }
         let rev = targets[0].analysis_revision;
         if targets.iter().any(|t| t.analysis_revision != rev) {
             return Err(err(
@@ -624,9 +806,45 @@ fn replay_ops(
         let mask =
             planpaint_vision::paint::paint_mask(&stored.labels, &stored.regions, &ids, children)
                 .map_err(|e| err(ErrorKind::Project, format!("{}: {e}", op.id)))?;
-        f(op, stored, mask)?;
+        let area = Area {
+            revision: stored.revision,
+            page: stored.page,
+            dpi: stored.dpi,
+        };
+        f(op, &area, mask)?;
+    }
+    drop(cached);
+    deferred.sort_by_key(|&(z, index, _, _)| (z, index));
+    for (_, _, op, live) in deferred {
+        let size = live.first().and_then(|s| size_of(s.page as usize));
+        emit_shapes(op, &live, grid.dpi, size, &mut f)?;
     }
     Ok(())
+}
+
+fn emit_shapes(
+    op: &planpaint_domain::Operation,
+    live: &[&ManualShape],
+    dpi: f64,
+    size_pt: Option<(f64, f64)>,
+    f: &mut impl FnMut(&planpaint_domain::Operation, &Area, CropMask) -> Result<()>,
+) -> Result<()> {
+    let Some(first) = live.first() else {
+        return Ok(());
+    };
+    // Without a known page size there is no canvas to bound the mask.
+    let Some(size_pt) = size_pt else {
+        return Ok(());
+    };
+    let Some(mask) = crate::shape::mask(live, dpi, size_pt)? else {
+        return Ok(());
+    };
+    let area = Area {
+        revision: 0,
+        page: first.page as usize,
+        dpi,
+    };
+    f(op, &area, mask)
 }
 
 /// Which logical layers a composition shows (task 3.8, PROJECT_SPEC §5.6).
@@ -844,7 +1062,14 @@ impl Engine {
         // the record (Codex 3B review).
         let mut sizes: BTreeMap<[u8; 32], (u32, u32)> = BTreeMap::new();
         let mut legend: Vec<LegendEntry> = Vec::new();
-        replay(dir, history, Some(page), |p| {
+        let grid = ShapeGrid {
+            dpi,
+            size_pt: Some((
+                f64::from(base.width()) * 72.0 / dpi,
+                f64::from(base.height()) * 72.0 / dpi,
+            )),
+        };
+        replay(dir, history, Some(page), grid, |p| {
             let shown = match p.fill {
                 PaintFill::Solid { .. } => layers.solid,
                 PaintFill::Material { .. } => layers.material,
@@ -953,7 +1178,7 @@ impl Engine {
         // Protected areas take precedence over every paint (task 4.4): the
         // final protection state, one bit a pixel, clears the grid there.
         let mut protected: Vec<u64> = Vec::new();
-        replay_protection(dir, history, Some(page), |on, mask, mask_dpi| {
+        replay_protection(dir, history, Some(page), grid, |on, mask, mask_dpi| {
             if protected.is_empty() {
                 protected = vec![0; top.len().div_ceil(64)];
             }

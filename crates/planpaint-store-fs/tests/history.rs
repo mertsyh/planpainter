@@ -19,6 +19,7 @@ const PDF: &[u8] = b"%PDF-1.7\n% not parsed\n%%EOF\n";
 
 fn paint(region: u32, color: [u8; 3]) -> OperationKind {
     OperationKind::PaintSolid {
+        shapes: vec![],
         targets: vec![RegionRef {
             analysis_revision: 1,
             region,
@@ -49,6 +50,7 @@ fn append_undo_redo_and_branch() {
         (OpId(1), 1)
     );
     let kind = OperationKind::PaintSolid {
+        shapes: vec![],
         targets: vec![
             RegionRef {
                 analysis_revision: 1,
@@ -203,6 +205,7 @@ fn invalid_operations_are_not_written() {
     let dir = scratch("invalid");
     create(&dir, "p", PDF, "a.pdf").unwrap();
     let empty = OperationKind::PaintSolid {
+        shapes: vec![],
         targets: vec![],
         children: ChildPolicy::Include,
         color: Rgb([0, 0, 0]),
@@ -487,6 +490,7 @@ fn protection_round_trips_and_agents_cannot_lift_it() {
     let dir = scratch("protect");
     create(&dir, "p", PDF, "a.pdf").unwrap();
     let protect = |on| OperationKind::Protect {
+        shapes: vec![],
         targets: vec![RegionRef {
             analysis_revision: 1,
             region: 3,
@@ -530,5 +534,151 @@ fn agents_undo_and_redo_only_their_own_operations() {
         Err(Error::NotTheAgents(_))
     ));
     assert_eq!(redo(&dir, None).unwrap().0, OpId(1));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shapes_round_trip_and_old_lines_still_load() {
+    use planpaint_domain::{ManualShape, PatternSettings, ShapeGeometry};
+    let dir = scratch("shapes");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    let ops = vec![
+        OperationKind::CreateShape(Box::new(ManualShape {
+            id: 1,
+            page: 0,
+            name: "açık ofis".into(),
+            z_order: 2,
+            geometry: ShapeGeometry::Polygon {
+                points: vec![[10.0, 10.0], [90.5, 10.0], [50.0, 70.25]],
+            },
+        })),
+        OperationKind::TransformShape {
+            id: 1,
+            geometry: ShapeGeometry::Rect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 5.0,
+                y1: 4.0,
+            },
+            name: None,
+            z_order: Some(-1),
+        },
+        OperationKind::PaintSolid {
+            targets: vec![],
+            shapes: vec![1],
+            children: ChildPolicy::Exclude,
+            color: Rgb([1, 2, 3]),
+            opacity: Opacity::FULL,
+        },
+        OperationKind::PaintMaterial {
+            targets: vec![],
+            shapes: vec![1],
+            children: ChildPolicy::Exclude,
+            material: "oak".into(),
+            settings: PatternSettings::default(),
+        },
+        OperationKind::Protect {
+            targets: vec![],
+            shapes: vec![1],
+            children: ChildPolicy::Exclude,
+            on: true,
+        },
+        OperationKind::DeleteShape { id: 1 },
+    ];
+    for kind in &ops {
+        append(&dir, Actor::User, kind.clone(), None).unwrap();
+    }
+    let h = load_history(&dir).unwrap();
+    let back: Vec<OperationKind> = h.active().iter().map(|o| o.kind.clone()).collect();
+    assert_eq!(back, ops);
+    let text = fs::read_to_string(dir.join(HISTORY)).unwrap();
+    assert!(text.contains(r#""geometry":{"polygon":[[10.0,10.0],[90.5,10.0],[50.0,70.25]]}"#));
+    // Region paints keep their old form: no `shapes` key.
+    append(&dir, Actor::User, paint(2, [1, 2, 3]), None).unwrap();
+    let last = fs::read_to_string(dir.join(HISTORY)).unwrap();
+    assert!(!last.lines().last().unwrap().contains("shapes"));
+    // A crossing polygon is refused before it is written.
+    let bow = OperationKind::CreateShape(Box::new(ManualShape {
+        id: 2,
+        page: 0,
+        name: String::new(),
+        z_order: 0,
+        geometry: ShapeGeometry::Polygon {
+            points: vec![[0.0, 0.0], [5.0, 5.0], [5.0, 0.0], [0.0, 5.0]],
+        },
+    }));
+    assert!(append(&dir, Actor::User, bow, None).is_err());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shape_ids_and_owners_are_checked_under_the_lock() {
+    use planpaint_domain::{ManualShape, ShapeGeometry};
+    let dir = scratch("shape-owner");
+    create(&dir, "p", PDF, "a.pdf").unwrap();
+    let make = |id| {
+        OperationKind::CreateShape(Box::new(ManualShape {
+            id,
+            page: 0,
+            name: String::new(),
+            z_order: 0,
+            geometry: ShapeGeometry::Rect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 4.0,
+                y1: 4.0,
+            },
+        }))
+    };
+    let paint = |shapes: Vec<u32>| OperationKind::PaintSolid {
+        targets: vec![],
+        shapes,
+        children: ChildPolicy::Exclude,
+        color: Rgb([1, 2, 3]),
+        opacity: Opacity::FULL,
+    };
+    append(&dir, Actor::User, make(1), None).unwrap();
+    // Agents may not delete a user's shape, even through the store.
+    assert!(
+        append(
+            &dir,
+            Actor::Agent,
+            OperationKind::DeleteShape { id: 1 },
+            None
+        )
+        .is_err()
+    );
+    // Ids are never reused, also after an undo.
+    assert!(append(&dir, Actor::User, make(1), None).is_err());
+    undo(&dir, None).unwrap();
+    assert!(append(&dir, Actor::User, make(1), None).is_err());
+    append(&dir, Actor::Agent, make(2), None).unwrap();
+    // Paints name existing shapes only.
+    assert!(append(&dir, Actor::User, paint(vec![1]), None).is_err());
+    append(&dir, Actor::Agent, paint(vec![2]), None).unwrap();
+    // A protected agent shape is out of the agent's reach too.
+    let protect = OperationKind::Protect {
+        targets: vec![],
+        shapes: vec![2],
+        children: ChildPolicy::Exclude,
+        on: true,
+    };
+    append(&dir, Actor::User, protect, None).unwrap();
+    assert!(
+        append(
+            &dir,
+            Actor::Agent,
+            OperationKind::DeleteShape { id: 2 },
+            None
+        )
+        .is_err()
+    );
+    append(
+        &dir,
+        Actor::User,
+        OperationKind::DeleteShape { id: 2 },
+        None,
+    )
+    .unwrap();
     fs::remove_dir_all(&dir).unwrap();
 }

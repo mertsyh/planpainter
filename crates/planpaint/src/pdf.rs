@@ -387,6 +387,9 @@ impl Engine {
             .into_iter()
             .map(|s| (s.revision, s.page))
             .collect();
+        // Pages with region paints, and pages with paints of live shapes
+        // (ADR 0008).
+        let shapes = crate::shape::current(&history);
         let painted: BTreeSet<usize> = history
             .active()
             .into_iter()
@@ -396,8 +399,14 @@ impl Engine {
                     OperationKind::PaintSolid { .. } | OperationKind::PaintMaterial { .. }
                 )
             })
-            .filter_map(|op| op.kind.targets().first().map(|t| t.analysis_revision))
-            .filter_map(|rev| analysis_pages.get(&rev).copied())
+            .filter_map(|op| match op.kind.targets().first() {
+                Some(t) => analysis_pages.get(&t.analysis_revision).copied(),
+                None => op
+                    .kind
+                    .shapes()
+                    .iter()
+                    .find_map(|id| shapes.get(id).map(|(s, _)| s.page as usize)),
+            })
             .collect();
         if painted.is_empty() {
             return Err(err(ErrorKind::Input, "nothing is painted"));

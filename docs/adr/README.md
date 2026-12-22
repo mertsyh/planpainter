@@ -11,3 +11,4 @@ Detailed Architecture Decision Records live in this directory as `NNNN-short-tit
 | [0005](0005-crate-structure.md) | Crate structure | D-021 | Proposed |
 | [0006](0006-mcp-scope-and-transport.md) | MCP filesystem scope and transport | D-027 | Proposed |
 | [0007](0007-gui-stack.md) | Desktop GUI stack | D-009 | Accepted |
+| [0008](0008-manual-shapes.md) | Manual shapes | — | Proposed |

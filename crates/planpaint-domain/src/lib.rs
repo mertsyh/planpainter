@@ -16,6 +16,7 @@ pub mod material;
 pub mod project;
 pub mod render;
 pub mod scale;
+pub mod shape;
 pub mod space;
 
 pub use analysis::{
@@ -34,4 +35,7 @@ pub use material::{
 pub use project::{Project, Sha256, SourceDocument};
 pub use render::{Layout, ProfileError, RenderFacts, RenderIdentity, RenderProfile};
 pub use scale::{DrawingScale, RatioSource, ScaleError, scale_notes};
+pub use shape::{
+    MAX_SHAPE_COORD, MAX_SHAPE_NAME, MAX_SHAPE_POINTS, ManualShape, ShapeError, ShapeGeometry,
+};
 pub use space::{Affine, Page, PdfUser, Point, Raster, Tile};
