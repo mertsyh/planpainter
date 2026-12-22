@@ -25,6 +25,12 @@
 
 ---
 
+<p align="center">
+  <img src="docs/planpaint-demo.gif" width="700" alt="PlanPaint demo — original PDF to painted plan"/>
+</p>
+
+---
+
 ## What does it do?
 
 PlanPaint opens PDF architectural floor plans, automatically detects enclosed regions (rooms, stairs, walls, furniture), and lets you paint them with solid colors or real-scale material textures. Original lines, text, and dimensions are preserved.
