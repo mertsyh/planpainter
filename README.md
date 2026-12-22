@@ -30,32 +30,22 @@ Load PDF  →  Detect regions  →  Paint color/material  →  Export PNG/PDF
 
 PlanPaint ships with a built-in **MCP server** (`planpaint-mcp`) that exposes 26 tools over stdio — analyze, paint, style, undo/redo, export, and more. Any MCP-compatible agent (Claude Code, Codex, etc.) can paint an entire floor plan autonomously.
 
-### Claude Code / Claude Desktop
+### Claude Code
 
-Add this to your MCP config (`claude_desktop_config.json` or `.mcp.json`):
+```bash
+claude mcp add planpaint -- planpaint-mcp --root C:/path/to/your/projects
+```
 
-```json
-{
-  "mcpServers": {
-    "planpaint": {
-      "command": "planpaint-mcp",
-      "args": ["--root", "C:/path/to/your/projects"]
-    }
-  }
-}
+### Claude Desktop
+
+```bash
+claude mcp add planpaint --client claude-desktop -- planpaint-mcp --root C:/path/to/your/projects
 ```
 
 ### Codex
 
-```json
-{
-  "mcpServers": {
-    "planpaint": {
-      "command": "planpaint-mcp",
-      "args": ["--root", "C:/path/to/your/projects"]
-    }
-  }
-}
+```bash
+codex mcp add planpaint -- planpaint-mcp --root C:/path/to/your/projects
 ```
 
 ### What the agent does
