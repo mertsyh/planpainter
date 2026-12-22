@@ -274,7 +274,10 @@ fn run(
             return send(Event::Error {
                 generation: 0,
                 what: "PDFium başlatılamadı",
-                message: e.to_string(),
+                message: format!(
+                    "{e}\n\nÇözüm: cargo xtask setup-pdfium\n\
+                     ya da pdfium.dll'i exe'nin yanına koyun."
+                ),
             });
         }
     };

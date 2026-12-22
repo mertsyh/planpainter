@@ -54,6 +54,48 @@ impl ProjectLock {
     }
 }
 
+/// Reads the PID from an existing lock file and checks whether that process
+/// is still running. Returns `Some(pid)` when the lock is stale (the
+/// process is gone); `None` when it is held or there is no lock.
+pub fn stale_lock_pid(dir: &Path) -> Option<u32> {
+    let path = dir.join(LOCK);
+    let text = fs::read_to_string(&path).ok()?;
+    let pid: u32 = text
+        .strip_prefix("pid ")?
+        .trim()
+        .parse()
+        .ok()?;
+    if process_alive(pid) {
+        None
+    } else {
+        Some(pid)
+    }
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    std::process::Command::new("cmd")
+        .args(["/C", &format!("tasklist /FI \"PID eq {pid}\" /NH")])
+        .output()
+        .is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout).contains(&pid.to_string())
+        })
+}
+
+#[cfg(not(windows))]
+fn process_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Removes the lock file. The caller must have confirmed this is safe.
+pub fn remove_stale_lock(dir: &Path) -> Result<()> {
+    let path = dir.join(LOCK);
+    fs::remove_file(&path).map_err(io(&path))
+}
+
 impl Drop for ProjectLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);

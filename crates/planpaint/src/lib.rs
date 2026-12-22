@@ -7,7 +7,7 @@
 use planpaint_application::{PageRenderer, RenderError, render_page};
 use planpaint_domain::{AnalysisIdentity, Barrier, Point, Raster, RasterGrid, RenderIdentity};
 use planpaint_pdf_pdfium::{DocId, PdfiumRenderer, Worker};
-pub use planpaint_store_fs::ExportFormat;
+pub use planpaint_store_fs::{ExportFormat, remove_stale_lock, stale_lock_pid};
 use planpaint_store_fs::{ExportImage, FsRenderCache};
 use planpaint_vision::confidence::{self, Assessment, ConfidenceProfile};
 use planpaint_vision::{VisionError, preview};
@@ -379,7 +379,11 @@ impl Engine {
     pub fn start(dll: Option<PathBuf>) -> Result<Self> {
         let worker = match dll {
             Some(p) => Worker::start_with_path(p),
-            None => Worker::start(),
+            None if std::env::var_os("PLANPAINT_PDFIUM_DLL").is_some() => Worker::start(),
+            None => match find_pdfium_dll() {
+                Some(p) => Worker::start_with_path(p),
+                None => Worker::start(),
+            },
         }
         .map_err(pdf_err)?;
         Ok(Self { worker })
@@ -1053,4 +1057,31 @@ fn info(project: Project, pages: Vec<PageInfo>) -> ProjectInfo {
         original_name: project.source.original_name,
         pages,
     }
+}
+
+/// Searches well-known locations for `pdfium.dll`:
+/// 1. Next to the running executable.
+/// 2. `%LOCALAPPDATA%\planpaint-dev\pdfium\<version>\bin\pdfium.dll`.
+fn find_pdfium_dll() -> Option<PathBuf> {
+    let next_to_exe = std::env::current_exe().ok()?.with_file_name("pdfium.dll");
+    if next_to_exe.is_file() {
+        return Some(next_to_exe);
+    }
+    #[cfg(windows)]
+    {
+        let app_local = std::env::var_os("LOCALAPPDATA")?;
+        let pdfium_dir = PathBuf::from(app_local)
+            .join("planpaint-dev")
+            .join("pdfium");
+        let mut best: Option<PathBuf> = None;
+        for entry in std::fs::read_dir(&pdfium_dir).ok()?.flatten() {
+            let candidate = entry.path().join("bin").join("pdfium.dll");
+            if candidate.is_file() {
+                best = Some(candidate);
+            }
+        }
+        best
+    }
+    #[cfg(not(windows))]
+    None
 }

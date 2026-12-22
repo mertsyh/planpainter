@@ -37,7 +37,7 @@ pub use export::{
 };
 pub use history::{
     LOCK, MAX_HISTORY_BYTES, ProjectLock, append, append_many, load_history, load_history_at, redo,
-    redo_as, undo, undo_as,
+    redo_as, remove_stale_lock, stale_lock_pid, undo, undo_as,
 };
 pub use texture::{
     MAX_TEXTURE_FILE_BYTES, MAX_TEXTURE_PIXELS, MIN_TEXTURE_SIDE, TextureAsset, decode_texture,

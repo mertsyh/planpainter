@@ -48,15 +48,9 @@ fn install_fonts(ctx: &egui::Context) {
 }
 
 fn pdfium_path(arg: Option<PathBuf>) -> Option<PathBuf> {
-    if arg.is_some() {
-        return arg;
-    }
-    if std::env::var_os("PLANPAINT_PDFIUM_DLL").is_some() {
-        return None;
-    }
-    // Shipped next to the executable (G7 package layout).
-    let local = std::env::current_exe().ok()?.with_file_name("pdfium.dll");
-    local.is_file().then_some(local)
+    // --pdfium flag takes priority; otherwise Engine::start searches
+    // PLANPAINT_PDFIUM_DLL, the exe directory and %LOCALAPPDATA%.
+    arg
 }
 
 fn usage(message: &str) -> ! {

@@ -178,7 +178,15 @@ The maintainer started the GUI before Phase 5 (D-025 amendment, 2026-12-21). Pla
   - [x] G4.6 (2026-12-22) MCP: `list_regions` includes shapes; `list_shapes`, `paint_shape_solid`, `paint_shape_material`, `protect_shapes` tools; `paint_batch` accepts `shape_solid` and `shape_material` types.
   - [x] G4.7 (2026-12-22) Maintainer walkthrough: draw, paint, move, undo and export shapes.
   - Codex review (`docs/CODEX_G4_REVIEW.md`): 9 High; 6 fixed (PDF pages of shape paints, shape ids and owners checked in the store under the lock, protected shapes out of agents' reach, one bounded mask buffer, polygons capped at 1024 points, z orders kept per shape), 3 backlog (ink bleed into protected ink, grain axis of near-square shapes across grids, protection overlay drawn from the replayed mask).
-- **G5–G7**: see the plan; tasks are added when each phase starts.
+- **G5**: see the plan; tasks are added when the phase starts.
+- **G6 — Agent connection and live sync** (started 2026-12-22):
+  - [x] G6.1 (2026-12-22) File polling and auto-reload: `project.json` mtime checked every 500 ms; on change, `reload_studio` refreshes history, materials, scale, barriers, shapes, protection; paint layer re-requested; status bar shows agent operation count and revision.
+  - [x] G6.2 (2026-12-22) Status bar notification: external changes show "Agent: N işlem (rev R)" for agent operations; general "Dış değişiklik (rev R)" otherwise.
+  - [x] G6.3 (2026-12-22) Stale lock recovery: `stale_lock_pid` reads the PID from `project.lock`, checks if the process is alive; status bar shows "Eski kilit (pid N)" with a "Kaldır" button.
+  - [x] G6.4 (2026-12-22) Conflict handling: on write errors containing "revision" or "lock", reload studio and update known mtime so the user sees the current state.
+  - [x] G6.5 (2026-12-22) Agent tab: "⚡ Agent" in the left panel; shows ready-to-copy MCP connection commands/JSON for Claude Code, Claude Desktop and Cursor; agent permission summary.
+  - [ ] G6.6 Maintainer walkthrough: connect an agent via MCP, paint through it, verify live update in the open app within 1 s.
+- **G7**: see the plan; tasks are added when the phase starts.
 
 ## Task reporting format
 

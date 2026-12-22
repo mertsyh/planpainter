@@ -64,6 +64,7 @@ pub(super) enum LeftTab {
     Analyze,
     Scale,
     Export,
+    Agent,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -397,6 +398,77 @@ impl App {
         }
     }
 
+    /// Checks whether the project changed on disk (agent wrote via MCP).
+    /// Called every frame; polls at most once per 500 ms.
+    pub(super) fn poll_external_changes(&mut self) {
+        use std::time::Duration;
+        const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+        let Some(p) = self.project.as_mut() else {
+            return;
+        };
+        if p.studio.busy.is_some() || p.last_poll.elapsed() < POLL_INTERVAL {
+            return;
+        }
+        p.last_poll = std::time::Instant::now();
+
+        let manifest = p.dir.join("project.json");
+        let mtime = match std::fs::metadata(&manifest).and_then(|m| m.modified()) {
+            Ok(t) => t,
+            Err(_) => return,
+        };
+        // Check for stale lock regardless of mtime change.
+        if p.stale_lock.is_none() {
+            p.stale_lock = planpaint::stale_lock_pid(&p.dir);
+        }
+
+        if p.known_mtime == Some(mtime) {
+            return;
+        }
+        p.known_mtime = Some(mtime);
+        let old_rev = p.studio.history.as_ref().map(|h| h.revision);
+        let old_count = p
+            .studio
+            .history
+            .as_ref()
+            .map(|h| h.operations.len())
+            .unwrap_or(0);
+        self.reload_studio();
+        let new_rev = self
+            .project
+            .as_ref()
+            .and_then(|p| p.studio.history.as_ref().map(|h| h.revision));
+        if new_rev != old_rev
+            && let Some(p) = self.project.as_mut()
+        {
+            p.painted_requested = false;
+            let new_count = p
+                .studio
+                .history
+                .as_ref()
+                .map(|h| h.operations.len())
+                .unwrap_or(0);
+            let added = new_count.saturating_sub(old_count);
+            let agent_ops = p
+                .studio
+                .history
+                .as_ref()
+                .map(|h| {
+                    h.operations[h.operations.len().saturating_sub(added)..]
+                        .iter()
+                        .filter(|e| e.active && e.actor == "agent")
+                        .count()
+                })
+                .unwrap_or(0);
+            let rev = new_rev.unwrap_or(0);
+            self.notice = if agent_ops > 0 {
+                Some(format!("Agent: {agent_ops} işlem (rev {rev})"))
+            } else {
+                Some(format!("Dış değişiklik (rev {rev})"))
+            };
+        }
+    }
+
     /// Loads texture thumbnails for materials not yet cached.
     pub(super) fn load_texture_thumbs(&mut self, ctx: &egui::Context) {
         let Some(p) = self.project.as_mut() else {
@@ -429,7 +501,19 @@ impl App {
         };
         p.studio.busy = None;
         match outcome {
-            Err(e) => self.error = Some(format!("{what}: {e}")),
+            Err(e) => {
+                let is_conflict = e.contains("revision") || e.contains("lock");
+                self.error = Some(format!("{what}: {e}"));
+                if is_conflict {
+                    self.reload_studio();
+                    if let Some(p) = self.project.as_mut() {
+                        p.painted_requested = false;
+                        p.known_mtime = std::fs::metadata(p.dir.join("project.json"))
+                            .and_then(|m| m.modified())
+                            .ok();
+                    }
+                }
+            }
             Ok(Outcome::Message(m)) if !m.is_empty() => self.notice = Some(m),
             Ok(Outcome::Message(_)) => {}
 
@@ -485,6 +569,10 @@ impl App {
                 self.layers.paint = true;
             }
             self.reload_studio();
+            let p = self.project.as_mut().unwrap();
+            p.known_mtime = std::fs::metadata(p.dir.join("project.json"))
+                .and_then(|m| m.modified())
+                .ok();
         }
     }
 
@@ -1801,6 +1889,85 @@ impl App {
                 }),
             );
         }
+    }
+
+    pub(super) fn agent_tab(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = self.project.as_ref() else {
+            return;
+        };
+
+        ui.strong("Agent bağla");
+        ui.weak("Bir AI aracını bu projeye MCP üzerinden bağlayın.");
+        ui.add_space(8.0);
+
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|p| p.to_path_buf()));
+        let mcp_exe = exe_dir
+            .as_ref()
+            .map(|d| d.join("planpaint-mcp.exe"))
+            .unwrap_or_else(|| std::path::PathBuf::from("planpaint-mcp.exe"));
+        let root = p.dir.parent().unwrap_or(&p.dir);
+        let pdfium = exe_dir
+            .as_ref()
+            .map(|d| d.join("pdfium.dll"))
+            .unwrap_or_else(|| std::path::PathBuf::from("pdfium.dll"));
+
+        let mcp_str = mcp_exe.display().to_string().replace('\\', "\\\\");
+        let root_str = root.display().to_string().replace('\\', "\\\\");
+        let pdfium_str = pdfium.display().to_string().replace('\\', "\\\\");
+
+        ui.strong("Claude Code");
+        let claude_cmd = format!(
+            "claude mcp add planpaint -- \"{}\" --root \"{}\" --pdfium \"{}\"",
+            mcp_exe.display(),
+            root.display(),
+            pdfium.display()
+        );
+        ui.add(
+            egui::TextEdit::multiline(&mut claude_cmd.as_str())
+                .code_editor()
+                .desired_rows(2),
+        );
+        if ui.small_button("Kopyala").clicked() {
+            ui.ctx().copy_text(claude_cmd);
+        }
+
+        ui.add_space(8.0);
+        ui.strong("Claude Desktop");
+        let desktop_json = format!(
+            "{{\n  \"mcpServers\": {{\n    \"planpaint\": {{\n      \"command\": \"{mcp_str}\",\n      \"args\": [\"--root\", \"{root_str}\", \"--pdfium\", \"{pdfium_str}\"]\n    }}\n  }}\n}}"
+        );
+        ui.add(
+            egui::TextEdit::multiline(&mut desktop_json.as_str())
+                .code_editor()
+                .desired_rows(5),
+        );
+        if ui.small_button("Kopyala").clicked() {
+            ui.ctx().copy_text(desktop_json);
+        }
+
+        ui.add_space(8.0);
+        ui.strong("Cursor (.cursor/mcp.json)");
+        let cursor_json = format!(
+            "{{\n  \"mcpServers\": {{\n    \"planpaint\": {{\n      \"command\": \"{mcp_str}\",\n      \"args\": [\"--root\", \"{root_str}\", \"--pdfium\", \"{pdfium_str}\"]\n    }}\n  }}\n}}"
+        );
+        ui.add(
+            egui::TextEdit::multiline(&mut cursor_json.as_str())
+                .code_editor()
+                .desired_rows(5),
+        );
+        if ui.small_button("Kopyala").clicked() {
+            ui.ctx().copy_text(cursor_json);
+        }
+
+        ui.add_space(12.0);
+        ui.separator();
+        ui.strong("Agent izinleri");
+        ui.weak("• Sadece --root altındaki projeleri görür");
+        ui.weak("• Korunan bölgeleri boyayamaz");
+        ui.weak("• Kullanıcı işlemlerini geri alamaz");
+        ui.weak("• Metin veya etiket eklemez");
     }
 }
 

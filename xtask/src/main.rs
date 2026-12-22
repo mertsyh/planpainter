@@ -1,6 +1,9 @@
 //! Checks ADR 0005 dependency boundaries using Cargo metadata. No engine dependencies.
 
+use sha2::{Digest, Sha256};
 use std::error::Error;
+use std::io::Read as _;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use serde::Deserialize;
@@ -89,9 +92,100 @@ struct Dependency {
     kind: Option<String>,
 }
 
+const PDFIUM_VERSION: &str = "chromium-8179";
+const PDFIUM_ARCHIVE_SHA256: &str =
+    "836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6";
+const PDFIUM_DLL_SHA256: &str =
+    "b9324fe77556753e24443b8ff1d03b39a3aa01ccd6e56e7debb82922438e8965";
+
+fn setup_pdfium() -> Result<(), Box<dyn Error>> {
+    let local = std::env::var("LOCALAPPDATA")
+        .map_err(|_| "LOCALAPPDATA not set — Windows only")?;
+    let dest = PathBuf::from(&local)
+        .join("planpaint-dev")
+        .join("pdfium")
+        .join(PDFIUM_VERSION);
+    let dll = dest.join("bin").join("pdfium.dll");
+    if dll.is_file() {
+        let hash = sha256_file(&dll)?;
+        if hash == PDFIUM_DLL_SHA256 {
+            println!("PDFium already installed: {}", dll.display());
+            return Ok(());
+        }
+        println!("Existing pdfium.dll has wrong hash, re-downloading.");
+    }
+
+    let url = format!(
+        "https://github.com/ArtifexSoftware/pdfium-binaries/releases/download/{}/pdfium-win-x64.tgz",
+        PDFIUM_VERSION.replace('-', "/")
+    );
+    println!("Downloading {url}");
+
+    let archive_path = PathBuf::from(&local)
+        .join("planpaint-dev")
+        .join("pdfium")
+        .join(format!("{PDFIUM_VERSION}.tgz"));
+    std::fs::create_dir_all(archive_path.parent().unwrap())?;
+
+    let status = Command::new("curl")
+        .args(["-L", "-o"])
+        .arg(&archive_path)
+        .arg(&url)
+        .status()?;
+    if !status.success() {
+        return Err("curl failed — is curl.exe available?".into());
+    }
+
+    let hash = sha256_file(&archive_path)?;
+    if hash != PDFIUM_ARCHIVE_SHA256 {
+        std::fs::remove_file(&archive_path)?;
+        return Err(format!(
+            "Archive SHA-256 mismatch:\n  expected {PDFIUM_ARCHIVE_SHA256}\n  got      {hash}"
+        )
+        .into());
+    }
+    println!("SHA-256 verified.");
+
+    std::fs::create_dir_all(&dest)?;
+    let status = Command::new("tar")
+        .args(["xzf"])
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(&dest)
+        .status()?;
+    if !status.success() {
+        return Err("tar extraction failed".into());
+    }
+    std::fs::remove_file(&archive_path)?;
+
+    if !dll.is_file() {
+        return Err(format!("Expected {} after extraction", dll.display()).into());
+    }
+    println!("Installed: {}", dll.display());
+    Ok(())
+}
+
+fn sha256_file(path: &std::path::Path) -> Result<String, Box<dyn Error>> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
-    if !std::env::args().skip(1).eq(["check-deps"]) {
-        return Err("usage: cargo xtask check-deps".into());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["setup-pdfium"] {
+        return setup_pdfium();
+    }
+    if args != ["check-deps"] {
+        return Err("usage: cargo xtask <check-deps | setup-pdfium>".into());
     }
 
     let output = Command::new("cargo")

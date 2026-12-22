@@ -16,7 +16,7 @@ use planpaint::{
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 use studio::{LeftTab, RightTab, Studio};
 
 const SELECT: Color32 = Color32::from_rgb(230, 90, 30);
@@ -216,6 +216,12 @@ struct Project {
     running: Option<Running>,
     studio: Studio,
     shapes: shapes::Shapes,
+    /// Modification time of `project.json` when we last loaded.
+    known_mtime: Option<SystemTime>,
+    /// Last time we polled for external changes.
+    last_poll: Instant,
+    /// A stale lock was detected (the PID is dead).
+    stale_lock: Option<u32>,
 }
 
 impl Project {
@@ -404,7 +410,15 @@ impl App {
                         running: None,
                         studio: Studio::new(&name),
                         shapes: shapes::Shapes::default(),
+                        known_mtime: None,
+                        last_poll: Instant::now(),
+                        stale_lock: None,
                     });
+                    if let Some(p) = self.project.as_mut() {
+                        p.known_mtime = std::fs::metadata(p.dir.join("project.json"))
+                            .and_then(|m| m.modified())
+                            .ok();
+                    }
                     self.reload_studio();
                     if let Some(r) = newest {
                         self.load_revision(r);
@@ -825,12 +839,14 @@ impl App {
             ui.selectable_value(&mut p.studio.left, LeftTab::Analyze, "⬡ Analiz");
             ui.selectable_value(&mut p.studio.left, LeftTab::Scale, "⌗ Ölçek");
             ui.selectable_value(&mut p.studio.left, LeftTab::Export, "↗ Aktar");
+            ui.selectable_value(&mut p.studio.left, LeftTab::Agent, "⚡ Agent");
         });
         ui.separator();
         match p.studio.left {
             LeftTab::Analyze => self.analyze_panel(ui),
             LeftTab::Scale => self.scale_tab(ui),
             LeftTab::Export => self.export_tab(ui),
+            LeftTab::Agent => self.agent_tab(ui),
         }
     }
 
@@ -1050,6 +1066,19 @@ impl App {
                 }
             }
             ui.weak(&self.adapter);
+            if let Some(pid) = self.project.as_ref().and_then(|p| p.stale_lock) {
+                ui.colored_label(
+                    Color32::from_rgb(220, 160, 40),
+                    format!("Eski kilit (pid {pid})"),
+                );
+                if ui.small_button("Kaldır").clicked()
+                    && let Some(p) = self.project.as_mut()
+                {
+                    let _ = planpaint::remove_stale_lock(&p.dir);
+                    p.stale_lock = None;
+                }
+                ui.separator();
+            }
             if let Some(e) = self.error.clone() {
                 ui.colored_label(Color32::from_rgb(200, 60, 40), e);
                 if ui.small_button("✕").clicked() {
@@ -1607,6 +1636,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
         self.load_texture_thumbs(&ctx);
+        self.poll_external_changes();
         self.handle_drops(&ctx);
         self.history_keys(&ctx);
         // Set again by the list or the canvas when the pointer is on a region.
