@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="apps/planpaint-desktop/assets/planpaint.ico" width="80" alt="PlanPaint icon"/>
+  <img src="docs/logo.png" width="120" alt="PlanPaint logo"/>
 </p>
 
-<h1 align="center">PlanPaint</h1>
+<h1 align="center">Plan Painter</h1>
 
 <p align="center">
   <strong>Architectural plan painting engine</strong><br>

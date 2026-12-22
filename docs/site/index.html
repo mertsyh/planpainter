@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Plan Painter</title>
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <style>
@@ -26,7 +28,8 @@ nav{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:100;
   background:rgba(255,255,255,.8);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
   border:1px solid var(--hairline);border-radius:40px;padding:8px 8px 8px 24px;
   display:flex;align-items:center;gap:24px}
-nav .mark{font-weight:700;font-size:.9rem;letter-spacing:-.02em;white-space:nowrap}
+nav .mark{font-weight:700;font-size:.9rem;letter-spacing:-.02em;white-space:nowrap;display:flex;align-items:center;gap:8px}
+nav .mark img{width:24px;height:24px}
 nav .links{display:flex;gap:20px;font-size:.8rem;color:var(--muted)}
 nav .links a{transition:color .2s}nav .links a:hover{color:var(--fg)}
 .btn-pill{background:var(--fg);color:#fff;padding:8px 20px;border-radius:40px;font-size:.8rem;font-weight:700;letter-spacing:.02em;transition:transform .2s,box-shadow .2s;display:inline-block}
@@ -108,7 +111,7 @@ footer a{color:var(--muted);transition:color .2s}footer a:hover{color:var(--fg)}
 <body>
 
 <nav>
-  <span class="mark">PlanPaint</span>
+  <span class="mark"><img src="logo.png" alt="Logo">Plan Painter</span>
   <div class="links">
     <a href="#features">Features</a>
     <a href="#agents">Agents</a>
